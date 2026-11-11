@@ -1,0 +1,66 @@
+  resumed runs/dg_h192near_s0/dataset.pt: dataset (5057988, 42), next round 19
+== round 19/27  dataset (5057988, 42)
+   near-gate share 0.156, weight 4.0
+  bc it=    0 mse=0.00938
+  bc it=  500 mse=0.00990
+  bc it= 1000 mse=0.00998
+  bc it= 1500 mse=0.01084
+  bc it= 2000 mse=0.00978
+  bc it= 2500 mse=0.00967
+  bc it= 2999 mse=0.00910
+   EVAL(sel) success=0.977 collision=0.021 timeout=0.002 margin_mm=18.039 v_gate=1.802 t_cross=4.877
+   student states (625525, 42)
+== round 20/27  dataset (5683513, 42)
+   near-gate share 0.165, weight 4.0
+  bc it=    0 mse=0.00878
+  bc it=  500 mse=0.00873
+  bc it= 1000 mse=0.00870
+  bc it= 1500 mse=0.00937
+  bc it= 2000 mse=0.00916
+  bc it= 2500 mse=0.00976
+  bc it= 2999 mse=0.00930
+   EVAL(sel) success=0.979 collision=0.021 timeout=0.000 margin_mm=18.614 v_gate=1.796 t_cross=4.892
+   student states (629569, 42)
+== round 21/27  dataset (6313082, 42)
+   near-gate share 0.172, weight 4.0
+  bc it=    0 mse=0.00759
+  bc it=  500 mse=0.00824
+  bc it= 1000 mse=0.00876
+  bc it= 1500 mse=0.00889
+  bc it= 2000 mse=0.00798
+  bc it= 2500 mse=0.00832
+  bc it= 2999 mse=0.00877
+   EVAL(sel) success=0.988 collision=0.012 timeout=0.000 margin_mm=18.730 v_gate=1.793 t_cross=4.895
+   student states (631413, 42)
+== round 22/27  dataset (6944495, 42)
+   near-gate share 0.178, weight 4.0
+  bc it=    0 mse=0.00819
+  bc it=  500 mse=0.00818
+  bc it= 1000 mse=0.00869
+  bc it= 1500 mse=0.00763
+  bc it= 2000 mse=0.00854
+  bc it= 2500 mse=0.00812
+  bc it= 2999 mse=0.00757
+   EVAL(sel) success=0.986 collision=0.014 timeout=0.000 margin_mm=18.886 v_gate=1.805 t_cross=4.869
+   student states (629478, 42)
+== round 23/27  dataset (7573973, 42)
+   near-gate share 0.183, weight 4.0
+  bc it=    0 mse=0.00777
+  bc it=  500 mse=0.00771
+  bc it= 1000 mse=0.00737
+  bc it= 1500 mse=0.00783
+  bc it= 2000 mse=0.00778
+  bc it= 2500 mse=0.00758
+  bc it= 2999 mse=0.00773
+   EVAL(sel) success=0.988 collision=0.012 timeout=0.000 margin_mm=19.276 v_gate=1.794 t_cross=4.858
+   student states (622960, 42)
+== round 24/27  dataset (8000000, 42)
+   near-gate share 0.187, weight 4.0
+  bc it=    0 mse=0.00746
+  bc it=  500 mse=0.00731
+  bc it= 1000 mse=0.00642
+  bc it= 1500 mse=0.00737
+  bc it= 2000 mse=0.00734
+  bc it= 2500 mse=0.00784
+  bc it= 2999 mse=0.00780
+   EVAL(sel) success=0.986 collision=0.014 timeout=0.000 margin_mm=19.177 v_gate=1.810 t_cross=4.878

@@ -1,0 +1,122 @@
+"""Cost sanity check.
+
+1. hover policy  -> what does the cost look like, is the ordering
+                    success < collision < timeout preserved?
+2. a hand written geometric controller -> can the env even be solved?
+"""
+import sys
+
+sys.path.insert(0, "/home/yang/drone")
+
+import math
+
+import torch
+
+from sim.env import GapEnv
+from sim.params import Params
+from sim.quad import quat_to_R
+
+torch.manual_seed(0)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+p = Params()
+p.task.horizon = 150
+
+
+def run(pol, n=256, dmax=3.0, dmin=1.5, horizon=150, tag=""):
+    e = GapEnv(p, dev)
+    e._d_max, e._d_min = dmax, dmin
+    obs = e.reset(n)
+    tot = torch.zeros(n, device=dev)
+    first_done = torch.zeros(n, device=dev)
+    for k in range(horizon):
+        a = pol(e, obs, k)
+        obs, c, done, _ = e.step(a)
+        tot = tot + c
+        first_done = torch.where((first_done == 0) & done, torch.full_like(first_done, float(k)), first_done)
+    s = e.stat
+    nf = float(n)
+    print(f"--- {tag} d0 in [{dmin},{dmax}] n={n}")
+    print(f"    cost/episode  mean {tot.mean().item():8.2f}  min {tot.min().item():8.2f}  max {tot.max().item():8.2f}")
+    print(f"    succ {s['success'].sum().item()/nf:.3f}  coll {s['collision'].sum().item()/nf:.3f}"
+          f"  miss {s['miss'].sum().item()/nf:.3f}  tmo {s['timeout'].sum().item()/nf:.3f}")
+    print(f"    steps-to-end  mean {first_done.mean().item():.1f}")
+    return e, tot
+
+
+def hover(e, obs, k):
+    from train.policy import hover_action
+    a = torch.zeros(obs.shape[0], 4, device=obs.device)
+    a[:, 0] = hover_action(p)
+    return a
+
+
+# ---------------------------------------------------------------- baseline
+# Body-rate controller.  We cheat and read the TRUE gate pose from the env --
+# this is only a sanity check / behaviour cloning teacher, NOT the policy.
+def baseline(e, obs, k):
+    """Cascaded geometric controller: pure pursuit law -> desired velocity ->
+    desired acceleration -> thrust vector + body rates.
+
+    Reads the TRUE gate pose from the env.  This is a sanity check and a
+    behaviour-cloning teacher, not the deployable policy.
+    """
+    b = p.body
+    R = quat_to_R(e.s.q)
+    n_G = e.R_G[:, :, 0]
+    u_G = e.R_G[:, :, 1]
+    v_G = e.R_G[:, :, 2]
+
+    rel = e.s.p - e.p_G
+    d = (rel * n_G).sum(-1)                     # + when in front of the gate
+    x_u = (rel * u_G).sum(-1)
+    x_v = (rel * v_G).sum(-1)
+    v = e.s.v
+    v_u = (v * u_G).sum(-1)
+    v_v = (v * v_G).sum(-1)
+    v_f = -(v * n_G).sum(-1)                    # closing speed, + = approaching
+
+    # ---- pure pursuit along a straight funnel line --------------------
+    # CONSTANT forward speed.  If v_f were proportional to d, then
+    # tgo = d/v_f would be constant and the lateral loop degenerates into a
+    # slow exponential that never actually lands on the axis.
+    v_f_des = torch.full_like(d, p.task.v_work)
+    tgo = d.clamp_min(0.02) / v_f_des
+    # lateral velocity that lands on the centre in exactly tgo
+    v_u_des = (-x_u / tgo).clamp(-2.5, 2.5)
+    v_v_des = (-x_v / tgo).clamp(-2.5, 2.5)
+
+    tau = 0.18
+    a_u = ((v_u_des - v_u) / tau).clamp(-8.0, 8.0)
+    a_v = ((v_v_des - v_v) / tau).clamp(-8.0, 8.0)
+    a_f = ((v_f_des - v_f) / tau).clamp(-8.0, 8.0)
+
+    # desired thrust vector = gravity compensation + commanded accel
+    a_des = a_u.unsqueeze(-1) * u_G + a_v.unsqueeze(-1) * v_G + a_f.unsqueeze(-1) * (-n_G)
+    f_des = torch.stack([torch.zeros_like(d), torch.zeros_like(d),
+                         torch.full_like(d, 9.81)], -1) + a_des
+    fn = f_des.norm(dim=-1).clamp_min(1e-3)
+    zb = f_des / fn.unsqueeze(-1)
+
+    # heading: nose at the gate, roll-free with respect to zb
+    aim = -n_G
+    xd = aim - (zb * aim).sum(-1, keepdim=True) * zb
+    xd = xd / xd.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    yb = torch.cross(zb, xd, dim=-1)
+    yb = yb / yb.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    xb = torch.cross(yb, zb, dim=-1)
+    R_d = torch.stack([xb, yb, zb], dim=-1)
+
+    Re = R_d.transpose(-1, -2) @ R               # residual rotation
+    w_err = torch.stack([Re[:, 2, 1] - Re[:, 1, 2],
+                         Re[:, 0, 2] - Re[:, 2, 0],
+                         Re[:, 1, 0] - Re[:, 0, 1]], -1)
+    w_cmd = -(10.0 / 2.0) * w_err - 0.35 * e.s.w
+
+    T = (fn * b.mass * (zb * R[:, :, 2]).sum(-1).clamp_min(0.2)).clamp(0.0, b.max_thrust)
+    return torch.stack([T / b.max_thrust * 2 - 1,
+                        *(w_cmd / b.max_rate).unbind(-1)], -1).clamp(-1, 1)
+
+
+if __name__ == "__main__":
+    run(hover, n=256, tag="HOVER")
+    run(baseline, n=256, tag="BASELINE")

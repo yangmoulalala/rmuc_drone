@@ -1,0 +1,76 @@
+### k42 seed 1 cfg=cfg/tuned.json bc[] dagger[--rounds 15] Tue Nov 10 23:22:17 CST 2026
+collecting baseline rollouts on cuda ...
+  d0=[1.5,3.0]  samples (368640, 42)
+  d0=[3.0,6.0]  samples (368640, 42)
+  d0=[6.0,11.0]  samples (368640, 42)
+  d0=[11.0,15.0]  samples (368640, 42)
+  total (1474560, 42) in 76.4s
+it=    0 mse=0.03786 mae=0.1064
+it=  200 mse=0.00596 mae=0.0307
+it=  400 mse=0.00537 mae=0.0278
+it=  600 mse=0.00463 mae=0.0275
+it=  800 mse=0.00535 mae=0.0268
+it= 1000 mse=0.00496 mae=0.0268
+it= 1200 mse=0.00531 mae=0.0264
+it= 1400 mse=0.00461 mae=0.0262
+it= 1600 mse=0.00458 mae=0.0257
+it= 1800 mse=0.00548 mae=0.0254
+it= 2000 mse=0.00523 mae=0.0253
+it= 2200 mse=0.00425 mae=0.0250
+it= 2400 mse=0.00385 mae=0.0250
+it= 2600 mse=0.00458 mae=0.0248
+it= 2800 mse=0.00410 mae=0.0248
+it= 2999 mse=0.00448 mae=0.0247
+saved runs/bc_k42_s1/last.pt
+collecting teacher data ...
+  teacher samples (737280, 42) in 72.9s
+== round 0/15  dataset (737280, 42)
+  bc it=    0 mse=0.00469
+  bc it=  500 mse=0.00383
+  bc it= 1000 mse=0.00413
+  bc it= 1499 mse=0.00470
+   EVAL(sel) success=0.000 collision=0.984 timeout=0.016 margin_mm=0.000 v_gate=11.965 t_cross=1.993
+   student states (124381, 42)
+== round 1/15  dataset (861661, 42)
+  bc it=    0 mse=0.05844
+  bc it=  500 mse=0.01302
+  bc it= 1000 mse=0.01255
+  bc it= 1499 mse=0.01223
+   EVAL(sel) success=0.049 collision=0.820 timeout=0.131 margin_mm=7.054 v_gate=2.054 t_cross=4.875
+   student states (315562, 42)
+== round 2/15  dataset (1177223, 42)
+  bc it=    0 mse=0.02832
+  bc it=  500 mse=0.01945
+  bc it= 1000 mse=0.01810
+  bc it= 1499 mse=0.01910
+   EVAL(sel) success=0.090 collision=0.908 timeout=0.002 margin_mm=9.345 v_gate=1.965 t_cross=4.583
+   student states (256219, 42)
+== round 3/15  dataset (1433442, 42)
+  bc it=    0 mse=0.01875
+  bc it=  500 mse=0.01839
+  bc it= 1000 mse=0.01711
+  bc it= 1499 mse=0.01651
+   EVAL(sel) success=0.166 collision=0.834 timeout=0.000 margin_mm=9.440 v_gate=1.881 t_cross=4.894
+   student states (264832, 42)
+== round 4/15  dataset (1698274, 42)
+  bc it=    0 mse=0.01587
+  bc it=  500 mse=0.01693
+  bc it= 1000 mse=0.01611
+  bc it= 1499 mse=0.01689
+   EVAL(sel) success=0.199 collision=0.801 timeout=0.000 margin_mm=10.080 v_gate=1.890 t_cross=4.842
+   student states (266208, 42)
+== round 5/15  dataset (1964482, 42)
+  bc it=    0 mse=0.01453
+  bc it=  500 mse=0.01593
+  bc it= 1000 mse=0.01474
+  bc it= 1499 mse=0.01582
+   EVAL(sel) success=0.291 collision=0.709 timeout=0.000 margin_mm=10.534 v_gate=1.861 t_cross=4.867
+   student states (267864, 42)
+== round 6/15  dataset (2232346, 42)
+  bc it=    0 mse=0.01330
+  bc it=  500 mse=0.01432
+  bc it= 1000 mse=0.01487
+  bc it= 1499 mse=0.01526
+   EVAL(sel) success=0.449 collision=0.551 timeout=0.000 margin_mm=11.386 v_gate=1.841 t_cross=4.879
+Terminated
+### k42 seed 1 finished rc=143 Tue Nov 10 23:41:02 CST 2026

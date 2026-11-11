@@ -1,0 +1,139 @@
+### seed 1  cfg=cfg/tuned.json  rounds=15  Tue Nov 10 22:32:14 CST 2026
+collecting baseline rollouts on cuda ...
+  d0=[1.5,3.0]  samples (368640, 41)
+  d0=[3.0,6.0]  samples (368640, 41)
+  d0=[6.0,11.0]  samples (368640, 41)
+  d0=[11.0,15.0]  samples (368640, 41)
+  total (1474560, 41) in 78.3s
+it=    0 mse=0.03595 mae=0.1047
+it=  200 mse=0.00599 mae=0.0303
+it=  400 mse=0.00506 mae=0.0281
+it=  600 mse=0.00522 mae=0.0278
+it=  800 mse=0.00544 mae=0.0271
+it= 1000 mse=0.00445 mae=0.0267
+it= 1200 mse=0.00476 mae=0.0267
+it= 1400 mse=0.00484 mae=0.0261
+it= 1600 mse=0.00481 mae=0.0263
+it= 1800 mse=0.00480 mae=0.0254
+it= 2000 mse=0.00471 mae=0.0255
+it= 2200 mse=0.00441 mae=0.0255
+it= 2400 mse=0.00422 mae=0.0252
+it= 2600 mse=0.00437 mae=0.0251
+it= 2800 mse=0.00451 mae=0.0250
+it= 2999 mse=0.00430 mae=0.0251
+saved runs/bc_s1/last.pt
+collecting teacher data ...
+  teacher samples (737280, 41) in 88.7s
+== round 0/15  dataset (737280, 41)
+  bc it=    0 mse=0.00407
+  bc it=  500 mse=0.00460
+  bc it= 1000 mse=0.00441
+  bc it= 1499 mse=0.00434
+   EVAL(sel) success=0.000 collision=0.914 timeout=0.086 margin_mm=0.000 v_gate=5.887 t_cross=3.206
+   student states (217514, 41)
+== round 1/15  dataset (954794, 41)
+  bc it=    0 mse=0.06115
+  bc it=  500 mse=0.02809
+  bc it= 1000 mse=0.02552
+  bc it= 1499 mse=0.02518
+   EVAL(sel) success=0.008 collision=0.961 timeout=0.031 margin_mm=5.772 v_gate=2.072 t_cross=5.124
+   student states (288084, 41)
+== round 2/15  dataset (1242878, 41)
+  bc it=    0 mse=0.04107
+  bc it=  500 mse=0.03249
+  bc it= 1000 mse=0.03131
+  bc it= 1499 mse=0.02986
+   EVAL(sel) success=0.031 collision=0.967 timeout=0.002 margin_mm=8.221 v_gate=2.115 t_cross=4.406
+   student states (247005, 41)
+== round 3/15  dataset (1489883, 41)
+  bc it=    0 mse=0.03302
+  bc it=  500 mse=0.03115
+  bc it= 1000 mse=0.03012
+  bc it= 1499 mse=0.02955
+   EVAL(sel) success=0.123 collision=0.871 timeout=0.006 margin_mm=9.759 v_gate=2.037 t_cross=4.820
+   student states (264210, 41)
+== round 4/15  dataset (1754093, 41)
+  bc it=    0 mse=0.02788
+  bc it=  500 mse=0.03000
+  bc it= 1000 mse=0.02803
+  bc it= 1499 mse=0.02809
+   EVAL(sel) success=0.275 collision=0.719 timeout=0.006 margin_mm=11.070 v_gate=1.945 t_cross=4.970
+   student states (276949, 41)
+== round 5/15  dataset (2031042, 41)
+  bc it=    0 mse=0.02857
+  bc it=  500 mse=0.02627
+  bc it= 1000 mse=0.02623
+  bc it= 1499 mse=0.02685
+   EVAL(sel) success=0.402 collision=0.598 timeout=0.000 margin_mm=11.944 v_gate=1.916 t_cross=4.895
+   student states (269867, 41)
+== round 6/15  dataset (2300909, 41)
+  bc it=    0 mse=0.02389
+  bc it=  500 mse=0.02650
+  bc it= 1000 mse=0.02575
+  bc it= 1499 mse=0.02364
+   EVAL(sel) success=0.594 collision=0.406 timeout=0.000 margin_mm=12.751 v_gate=1.905 t_cross=4.814
+   student states (258571, 41)
+== round 7/15  dataset (2559480, 41)
+  bc it=    0 mse=0.02366
+  bc it=  500 mse=0.02379
+  bc it= 1000 mse=0.02362
+  bc it= 1499 mse=0.02328
+   EVAL(sel) success=0.637 collision=0.363 timeout=0.000 margin_mm=13.198 v_gate=1.891 t_cross=4.834
+   student states (263322, 41)
+== round 8/15  dataset (2822802, 41)
+  bc it=    0 mse=0.02247
+  bc it=  500 mse=0.02097
+  bc it= 1000 mse=0.02056
+  bc it= 1499 mse=0.02189
+   EVAL(sel) success=0.650 collision=0.350 timeout=0.000 margin_mm=13.002 v_gate=1.868 t_cross=4.875
+   student states (267737, 41)
+== round 9/15  dataset (3090539, 41)
+  bc it=    0 mse=0.02007
+  bc it=  500 mse=0.01989
+  bc it= 1000 mse=0.02012
+  bc it= 1499 mse=0.02072
+   EVAL(sel) success=0.672 collision=0.328 timeout=0.000 margin_mm=13.882 v_gate=1.869 t_cross=4.897
+   student states (269653, 41)
+== round 10/15  dataset (3360192, 41)
+  bc it=    0 mse=0.02019
+  bc it=  500 mse=0.02144
+  bc it= 1000 mse=0.01956
+  bc it= 1499 mse=0.02060
+   EVAL(sel) success=0.711 collision=0.289 timeout=0.000 margin_mm=14.036 v_gate=1.868 t_cross=4.887
+   student states (266048, 41)
+== round 11/15  dataset (3626240, 41)
+  bc it=    0 mse=0.01899
+  bc it=  500 mse=0.02052
+  bc it= 1000 mse=0.01856
+  bc it= 1499 mse=0.01838
+   EVAL(sel) success=0.719 collision=0.281 timeout=0.000 margin_mm=14.103 v_gate=1.877 t_cross=4.899
+   student states (268000, 41)
+== round 12/15  dataset (3894240, 41)
+  bc it=    0 mse=0.01825
+  bc it=  500 mse=0.01903
+  bc it= 1000 mse=0.01909
+  bc it= 1499 mse=0.01795
+   EVAL(sel) success=0.729 collision=0.271 timeout=0.000 margin_mm=14.570 v_gate=1.866 t_cross=4.875
+   student states (265581, 41)
+== round 13/15  dataset (4000000, 41)
+  bc it=    0 mse=0.01716
+  bc it=  500 mse=0.01713
+  bc it= 1000 mse=0.01784
+  bc it= 1499 mse=0.01823
+   EVAL(sel) success=0.730 collision=0.270 timeout=0.000 margin_mm=13.485 v_gate=1.873 t_cross=4.877
+   student states (267730, 41)
+== round 14/15  dataset (4000000, 41)
+  bc it=    0 mse=0.01758
+  bc it=  500 mse=0.01839
+  bc it= 1000 mse=0.01817
+  bc it= 1499 mse=0.01783
+   EVAL(sel) success=0.742 collision=0.258 timeout=0.000 margin_mm=13.558 v_gate=1.865 t_cross=4.918
+   student states (265365, 41)
+== round 15/15  dataset (4000000, 41)
+  bc it=    0 mse=0.01670
+  bc it=  500 mse=0.01709
+  bc it= 1000 mse=0.01589
+  bc it= 1499 mse=0.01693
+   EVAL(sel) success=0.738 collision=0.262 timeout=0.000 margin_mm=12.740 v_gate=1.860 t_cross=4.914
+saved runs/dg_s1/last.pt  (2446s)
+### seed 1 finished rc=0  Tue Nov 10 23:14:34 CST 2026

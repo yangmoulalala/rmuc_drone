@@ -1,0 +1,134 @@
+### rec192 seed 1 cfg=cfg/tuned.json bc[--hidden 192] dagger[--hidden 192 --rounds 20 --envs 1024 --iters 3000 --max-data 8000000 --near-weight 4 --band-mult 3 1 1 1] Wed Nov 11 00:47:29 CST 2026
+collecting baseline rollouts on cuda ...
+  d0=[1.5,3.0]  samples (368640, 42)
+  d0=[3.0,6.0]  samples (368640, 42)
+  d0=[6.0,11.0]  samples (368640, 42)
+  d0=[11.0,15.0]  samples (368640, 42)
+  total (1474560, 42) in 343.2s
+it=    0 mse=0.03706 mae=0.1002
+it=  200 mse=0.00568 mae=0.0298
+it=  400 mse=0.00523 mae=0.0284
+it=  600 mse=0.00443 mae=0.0267
+it=  800 mse=0.00515 mae=0.0272
+it= 1000 mse=0.00474 mae=0.0259
+it= 1200 mse=0.00496 mae=0.0260
+it= 1400 mse=0.00421 mae=0.0261
+it= 1600 mse=0.00420 mae=0.0250
+it= 1800 mse=0.00507 mae=0.0247
+it= 2000 mse=0.00478 mae=0.0245
+it= 2200 mse=0.00395 mae=0.0241
+it= 2400 mse=0.00354 mae=0.0242
+it= 2600 mse=0.00416 mae=0.0238
+it= 2800 mse=0.00368 mae=0.0238
+it= 2999 mse=0.00400 mae=0.0237
+saved runs/bc_rec192_s1/last.pt
+collecting teacher data ...
+  teacher samples (1474560, 42) in 769.3s
+== round 0/20  dataset (1474560, 42)
+   near-gate share 0.067, weight 4.0
+  bc it=    0 mse=0.00318
+### rec192 seed 1 (from BC) dagger[--hidden 192 --rounds 20 --envs 1024 --iters 3000 --max-data 8000000 --near-weight 4 --band-mult 3 1 1 1] Wed Nov 11 01:21:02 CST 2026
+collecting teacher data ...
+  teacher samples (1474560, 42) in 41.2s
+== round 0/20  dataset (1474560, 42)
+   near-gate share 0.067, weight 4.0
+  bc it=    0 mse=0.00315
+  bc it=  500 mse=0.00349
+  bc it= 1000 mse=0.00347
+  bc it= 1500 mse=0.00285
+  bc it= 2000 mse=0.00311
+  bc it= 2500 mse=0.00294
+  bc it= 2999 mse=0.00329
+   EVAL(sel) success=0.000 collision=0.742 timeout=0.258 margin_mm=0.000 v_gate=5.851 t_cross=3.410
+   student states (722433, 42)
+== round 1/20  dataset (2196993, 42)
+   near-gate share 0.051, weight 4.0
+  bc it=    0 mse=0.09734
+  bc it=  500 mse=0.03093
+  bc it= 1000 mse=0.03246
+  bc it= 1500 mse=0.03114
+  bc it= 2000 mse=0.02955
+  bc it= 2500 mse=0.03108
+  bc it= 2999 mse=0.02976
+   EVAL(sel) success=0.012 collision=0.918 timeout=0.070 margin_mm=5.863 v_gate=2.108 t_cross=4.924
+   student states (716321, 42)
+== round 2/20  dataset (2913314, 42)
+   near-gate share 0.075, weight 4.0
+  bc it=    0 mse=0.03764
+  bc it=  500 mse=0.03216
+  bc it= 1000 mse=0.03066
+  bc it= 1500 mse=0.02968
+  bc it= 2000 mse=0.02944
+  bc it= 2500 mse=0.02837
+  bc it= 2999 mse=0.02774
+   EVAL(sel) success=0.350 collision=0.646 timeout=0.004 margin_mm=12.975 v_gate=2.037 t_cross=4.998
+   student states (641694, 42)
+== round 3/20  dataset (3555008, 42)
+   near-gate share 0.096, weight 4.0
+  bc it=    0 mse=0.02668
+  bc it=  500 mse=0.02423
+  bc it= 1000 mse=0.02482
+  bc it= 1500 mse=0.02481
+  bc it= 2000 mse=0.02387
+  bc it= 2500 mse=0.02426
+  bc it= 2999 mse=0.02555
+   EVAL(sel) success=0.727 collision=0.271 timeout=0.002 margin_mm=14.772 v_gate=1.884 t_cross=4.705
+   student states (605512, 42)
+== round 4/20  dataset (4160520, 42)
+   near-gate share 0.116, weight 4.0
+  bc it=    0 mse=0.02263
+  bc it=  500 mse=0.02179
+  bc it= 1000 mse=0.02005
+  bc it= 1500 mse=0.02028
+  bc it= 2000 mse=0.02128
+  bc it= 2500 mse=0.02154
+  bc it= 2999 mse=0.02008
+   EVAL(sel) success=0.898 collision=0.102 timeout=0.000 margin_mm=16.146 v_gate=1.830 t_cross=4.833
+   student states (623490, 42)
+== round 5/20  dataset (4784010, 42)
+   near-gate share 0.132, weight 4.0
+  bc it=    0 mse=0.01807
+  bc it=  500 mse=0.01895
+  bc it= 1000 mse=0.01723
+  bc it= 1500 mse=0.01832
+  bc it= 2000 mse=0.01777
+  bc it= 2500 mse=0.01890
+  bc it= 2999 mse=0.01809
+   EVAL(sel) success=0.947 collision=0.053 timeout=0.000 margin_mm=17.427 v_gate=1.800 t_cross=4.855
+   student states (629608, 42)
+== round 6/20  dataset (5413618, 42)
+   near-gate share 0.144, weight 4.0
+  bc it=    0 mse=0.01525
+  bc it=  500 mse=0.01660
+  bc it= 1000 mse=0.01609
+  bc it= 1500 mse=0.01542
+  bc it= 2000 mse=0.01723
+  bc it= 2500 mse=0.01654
+  bc it= 2999 mse=0.01485
+   EVAL(sel) success=0.988 collision=0.012 timeout=0.000 margin_mm=16.997 v_gate=1.810 t_cross=4.850
+   student states (619057, 42)
+== round 7/20  dataset (6032675, 42)
+   near-gate share 0.154, weight 4.0
+  bc it=    0 mse=0.01476
+  bc it=  500 mse=0.01462
+  bc it= 1000 mse=0.01530
+  bc it= 1500 mse=0.01420
+  bc it= 2000 mse=0.01466
+  bc it= 2500 mse=0.01434
+  bc it= 2999 mse=0.01420
+   EVAL(sel) success=0.986 collision=0.014 timeout=0.000 margin_mm=17.831 v_gate=1.794 t_cross=4.876
+   student states (627271, 42)
+== round 8/20  dataset (6659946, 42)
+   near-gate share 0.162, weight 4.0
+  bc it=    0 mse=0.01341
+  bc it=  500 mse=0.01454
+  bc it= 1000 mse=0.01438
+  bc it= 1500 mse=0.01233
+  bc it= 2000 mse=0.01289
+  bc it= 2500 mse=0.01349
+  bc it= 2999 mse=0.01463
+   EVAL(sel) success=0.973 collision=0.027 timeout=0.000 margin_mm=18.232 v_gate=1.833 t_cross=4.820
+   student states (623064, 42)
+== round 9/20  dataset (7283010, 42)
+   near-gate share 0.168, weight 4.0
+  bc it=    0 mse=0.01281

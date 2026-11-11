@@ -1,0 +1,9 @@
+device=cuda  params=13732  obs=41  seg=32  ir_p=0.5  delay=55ms  dr=True  sigma_v=0.05
+initialised from runs/dagger_v3/last.pt
+  EVAL(sel, init) success=0.797 collision=0.203 timeout=0.000 margin_mm=16.314 v_gate=1.849 t_cross=4.886
+-- phase d0=[1.5,15.0] horizon=360
+it=0 d_max=15.000 loss=209.047 gnorm=776.093 bc=0.191 episodes=1107 succ=0.399 coll=0.601 tmo=0.000 succ_fresh=0.400 sec=20.376
+it=10 d_max=15.000 loss=137.089 gnorm=5032.162 bc=0.120 episodes=11335 succ=0.598 coll=0.402 tmo=0.000 succ_fresh=0.684 sec=49.978
+it=20 d_max=15.000 loss=190.020 gnorm=7331.602 bc=0.159 episodes=13146 succ=0.255 coll=0.745 tmo=0.001 succ_fresh=0.220 sec=75.017
+  EVAL(sel) success=0.377 collision=0.623 timeout=0.000 margin_mm=11.039 v_gate=2.064 t_cross=4.343
+it=30 d_max=15.000 loss=196.519 gnorm=3840.012 bc=0.177 episodes=13330 succ=0.347 coll=0.653 tmo=0.000 succ_fresh=0.354 sec=107.012

@@ -1,0 +1,218 @@
+"""Platform / task parameters.
+
+Every number marked TODO must be MEASURED on the real vehicle and camera.
+Defaults model a ~100 mm wheelbase, 2-inch prop quad.
+
+Override without touching code:
+    python -c "from sim.params import P; P=load('cfg/my.json')"
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Body:
+    # --- mass & geometry -------------------------------------------------
+    mass: float = 0.060            # kg            TODO weigh with battery
+    wheelbase: float = 0.070       # m, motor-to-motor diagonal  (measured)
+    prop_dia: float = 0.040        # m, 1.5 inch                (measured)
+    thickness: float = 0.020       # m, lowest to highest point  TODO measure
+    # half-extents of the collision box in the BODY frame.
+    # For an X quad the prop discs occupy (+-a, +-a) with a = wheelbase/(2*sqrt2).
+    # Bounding box half width = a + prop_dia/2.
+    @property
+    def arm(self) -> float:
+        """motor centre offset from the body centre, along x or y"""
+        return self.wheelbase / (2 ** 0.5) / 2
+
+    @property
+    def prop_r(self) -> float:
+        return self.prop_dia / 2
+
+    @property
+    def half_span(self) -> float:
+        """Smallest half-width of the true footprint (props at (+-a,+-a)).
+
+        The footprint is the convex hull of four discs, so its support
+        function along a body direction at angle t is a(|cos t|+|sin t|)+r.
+        This value is that support at t=0 (i.e. best case, wings level and
+        yaw aligned with the gate).
+        """
+        return self.arm + self.prop_r
+
+    @property
+    def half_span_diag(self) -> float:
+        """Worst-case half-width: support along the 45 deg diagonal."""
+        return self.arm * (2 ** 0.5) + self.prop_r
+
+    # --- actuation -------------------------------------------------------
+    max_thrust: float = 2.8        # N, total (T/W ~ 4.8)   TODO bench test
+    tau_thrust: float = 0.020      # s, motor+prop first order lag
+    tau_rate: float = 0.025        # s, BF rate loop first order approximation
+    max_rate: float = 10.0         # rad/s, command clamp
+    # --- drag (body frame acceleration) ----------------------------------
+    drag_c1: float = 0.80          # 1/s   linear
+    drag_c2: float = 0.060         # 1/m   quadratic (a = c1*v + c2*|v|*v)
+    # --- control loop -----------------------------------------------------
+    dt_ctrl: float = 1.0 / 30.0    # s, one vision frame
+    n_sub: int = 4                 # integration substeps per control step
+
+
+@dataclass
+class Camera:
+    width: int = 2560
+    height: int = 1440
+    # measured: D 90, H 81, V 51 deg  -> consistent with a 16:9 sensor, so
+    # setting hfov alone reproduces the given vertical field of view
+    hfov_deg: float = 81.0          # measured
+    tilt_deg: float = 12.0          # up-tilt of optical axis vs body x
+    # camera position in body frame (m)
+    offset_x: float = 0.020
+    offset_z: float = 0.000
+    # detection noise
+    px_noise: float = 1.5          # 1-sigma pixel noise on the centre
+    corner_px_noise: float = 1.5
+    min_blob_px: float = 2.0       # smallest detectable blob "width"
+    dropout_prob: float = 0.05
+
+    @property
+    def f(self) -> float:
+        import math
+        return (self.width / 2.0) / math.tan(math.radians(self.hfov_deg) / 2.0)
+
+
+@dataclass
+class Gate:
+    width: float = 0.140           # m
+    height: float = 0.140          # m
+    bar: float = 0.020             # m, frame bar thickness (collision depth)
+
+
+@dataclass
+class Task:
+    d_min: float = 1.5             # m, closest sampled start distance
+    d_max: float = 15.0            # m
+    cone_deg: float = 22.0         # half angle of the start "funnel"
+    yaw_err_deg: float = 12.0      # initial yaw error
+    v0_max: float = 0.30           # m/s initial speed
+    v_cap: float = 4.5             # m/s soft speed cap (cost only)
+    v_work: float = 2.0            # m/s working forward speed (baseline)
+    horizon: int = 330             # control steps (11 s @30 Hz)
+    # cost weights
+    w_time: float = 1.0
+    w_tgo: float = 1.0             # dense "estimated time to reach the gate"
+    tgo_cost_max: float = 25.0     # s, clip on the tgo cost (far / stalled)
+    w_prog: float = 0.0            # potential-based; superseded by w_tgo
+    w_bear: float = 1.0
+    w_center: float = 2.0          # coarse funnel shaping (predicted error)
+    w_margin: float = 6.0          # terminal cost on the predicted margin
+    short_cap: float = 3.0         # cap on the normalised margin shortfall
+    d_hard: float = 0.55           # m, hard cutoff on the predicted-margin term
+    w_cross: float = 20.0          # terminal cost on the TRUE crossing margin
+    margin_target: float = 0.45    # want this fraction of the best-case margin
+    l_pred: float = 0.20           # m, coarse predicted-error scale
+    d_fine: float = 0.80           # m, distance at which accuracy bites
+    tgo_max: float = 3.0           # s, clip on time-to-go extrapolation
+    w_align: float = 1.0
+    w_coll: float = 6.0
+    w_act: float = 0.2
+    w_fov: float = 1.5
+    w_speed: float = 2.0
+    # distance shaping lengths (m): cost_s = exp(-(d/L)^2)
+    d_center: float = 2.0
+    d_align: float = 1.2
+    d_coll: float = 0.35
+    coll_penalty: float = 25.0     # terminal cost, in "seconds"
+    timeout_penalty: float = 40.0  # worst outcome: never even reached the gate
+    delay_s: float = 1.0 / 30.0    # one control step of actuation delay
+    # ---- informed reset (ZJU Algorithm S1) ----------------------------
+    # With probability ir_p an episode starts mid-approach instead of at a
+    # fresh start.  This attacks the state-distribution mismatch directly:
+    # the policy quickly leaves the narrow "fresh start" slice and lives
+    # somewhere else entirely, so training only on fresh starts optimises a
+    # distribution it never sees.
+    ir_p: float = 0.5
+    ir_d_min: float = 0.45         # m, closest informed start distance
+    ir_d_max: float | None = None  # m, farthest (None = the band's dmax)
+    ir_bias: float = 2.5           # distance exponent: >1 concentrates near the gate
+    ir_frac: float = 0.30          # unused; kept for config compatibility
+    ir_spread: float = 0.55        # lateral sigma as a fraction of the cone radius
+    # ---- velocity estimation noise (simulates real sensor fusion) --------
+    sigma_v: float = 0.05          # m/s, 1-sigma velocity estimation error
+
+
+@dataclass
+class Params:
+    body: Body = field(default_factory=Body)
+    cam: Camera = field(default_factory=Camera)
+    gate: Gate = field(default_factory=Gate)
+    task: Task = field(default_factory=Task)
+
+    def to_json(self, path: str) -> None:
+        with open(path, "w") as f:
+            json.dump(_to_dict(self), f, indent=2)
+
+
+def _to_dict(dc: dataclasses.dataclass) -> dict:
+    out = {}
+    for f in dataclasses.fields(dc):
+        v = getattr(dc, f.name)
+        out[f.name] = _to_dict(v) if dataclasses.is_dataclass(v) else v
+    return out
+
+
+def load(path: str) -> Params:
+    p = Params()
+    with open(path) as f:
+        d = json.load(f)
+    for k, v in d.items():
+        sub = getattr(p, k)
+        for kk, vv in v.items():
+            setattr(sub, kk, vv)
+    return p
+
+
+if __name__ == "__main__":
+    import math
+
+    p = Params()
+    half = p.body.half_span
+    diag = p.body.half_span_diag
+    fits = 2 * diag <= p.gate.width
+    print(f"footprint span (yaw 0)     : {2*half*1000:.1f} mm")
+    print(f"footprint span (yaw 45deg) : {2*diag*1000:.1f} mm"
+          f"   {'fits' if fits else '<-- CANNOT FIT'}")
+    print(f"lateral margin (yaw 0)     : +-{(p.gate.width/2 - half)*1000:.2f} mm   <-- THE number that matters")
+    print(f"lateral margin (yaw 45deg) : +-{(p.gate.width/2 - diag)*1000:.2f} mm   (worst case)")
+    # max yaw offset while level: a(|cos|+|sin|) + r <= W/2 (only binds if !fits)
+    max_abs_cos_sin = (p.gate.width / 2 - p.body.prop_r) / p.body.arm
+    if max_abs_cos_sin >= 2 ** 0.5:
+        print(f"max yaw misalignment       : unconstrained (any yaw fits)")
+    else:
+        yaw_lim = math.degrees(math.asin(max_abs_cos_sin / 2 ** 0.5) - math.pi / 4)
+        print(f"max yaw misalignment       : +-{yaw_lim:.1f} deg (level flight)")
+    print(f"vertical margin            : +-{(p.gate.height/2 - p.body.thickness/2)*1000:.2f} mm")
+    # "yaw is unconstrained" (it FITS at any yaw) is not the same as "yaw is
+    # free" (it costs margin).  The margin falls about 0.23 mm per degree,
+    # because the 4-disc footprint is rotationally symmetric only in yaw, and
+    # tilting it sideways widens the projection.  Judge the budget at the yaw
+    # error the policy actually flies, not at yaw 0.
+    print("lateral margin vs yaw error (level flight):")
+    for yd in (0, 5, 10, 15, 25, 45):
+        a = p.body.arm
+        r = p.body.prop_r
+        t2 = p.body.thickness / 2
+        c, s = abs(math.cos(math.radians(yd))), abs(math.sin(math.radians(yd)))
+        mu = p.gate.width / 2 - (a * (c + s) + r)
+        mv = p.gate.height / 2 - (r + t2)
+        print(f"    yaw {yd:2d} deg -> margin_u {mu*1000:+7.2f} mm"
+              f"   worst {min(mu, mv)*1000:+7.2f} mm")
+    print(f"focal length        : {p.cam.f:.0f} px")
+    for d in (15, 10, 5, 3, 2, 1, 0.5):
+        print(f"  gate width @{d:5.1f} m : {p.cam.f*p.gate.width/d:7.1f} px")
+    vh = 2 * math.degrees(math.atan(math.tan(math.radians(p.cam.hfov_deg)/2) * p.cam.height/p.cam.width))
+    print(f"vertical fov        : {vh:.1f} deg")
+    print(f"corner-limit dist   : {(p.gate.height/2)/math.tan(math.radians(vh/2))*1000:.0f} mm")

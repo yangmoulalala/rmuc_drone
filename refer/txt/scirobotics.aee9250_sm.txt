@@ -1,0 +1,375 @@
+                               Supplementary Materials for
+          MonoRace: Robust monocular AI for champion-level drone racing
+
+                                         Stavrow A. Bahnam et al.
+
+
+                          Corresponding author: Robin Ferede, robinferede97@gmail.com
+
+                                        Sci. Robot. 11, eaee9250 (2026)
+                                       DOI: 10.1126/scirobotics.aee9250
+
+This PDF file includes:
+
+       Supplementary Methods
+       Supplementary Discussion
+       Fig. S1
+       Tables S1 to S5
+Supplementary Methods
+
+Extended Kalman filter
+
+We implemented an extended Kalman filter for fusing IMU measurements with position and attitude
+measurements obtained from the PnP solutions.
+   We define the state vector x ∈ R16 as:
+                                                                         ⊤
+             x = 𝑥 𝑦 𝑧 𝑣 𝑥 𝑣 𝑦 𝑣 𝑧 𝑞 𝑤 𝑞 𝑥 𝑞 𝑦 𝑞 𝑧 𝑏 𝑥 𝑏 𝑦 𝑏 𝑧 𝑏 𝑝 𝑏 𝑞 𝑏𝑟
+
+The control input vector u ∈ R6 consists of IMU measurements. As described before, we used the
+modeled acceleration instead of the acceleration measured by the accelerometer in cases where the
+accelerometer saturates.
+
+                                                           ⊤
+                                       u = 𝑎𝑥 𝑎 𝑦 𝑎 𝑧 𝑝 𝑞 𝑟
+
+The process noise vector w ∈ R12 captures IMU noise and bias drift:
+                                                                       ⊤
+             w = 𝑤 𝑥 𝑤 𝑦 𝑤 𝑧 𝑤 𝑝 𝑤 𝑞 𝑤 𝑟 𝑤 𝑏𝑥 𝑤 𝑏𝑦 𝑤 𝑏𝑧 𝑤 𝑏 𝑝 𝑤 𝑏𝑞 𝑤 𝑏𝑟
+
+The continuous-time process model is given by:
+                          p¤                               v                                   
+                                                                                       ⊤      
+                          v¤  R(q) 𝑎 𝑥 − 𝑏 𝑥 − 𝑤 𝑥   𝑎  𝑦 − 𝑏 𝑦 − 𝑤 𝑦  𝑎 𝑧 −  𝑏 𝑧 − 𝑤 𝑧    + g  
+     ¤x = f𝑐 (x, u, w) =   =  1                                                          ⊤ 
+                          q¤   2 q ⊗ 0  𝑝 − 𝑏 𝑝 − 𝑤 𝑝     𝑞 − 𝑏𝑞 − 𝑤𝑞      𝑟 − 𝑏𝑟 − 𝑤 𝑟 
+                                                                                 ⊤
+                          b¤                                                                    
+                                          𝑤 𝑏𝑥 𝑤 𝑏𝑦 𝑤 𝑏𝑧 𝑤 𝑏 𝑝 𝑤 𝑏𝑞 𝑤 𝑏𝑟                        
+                                                                                                   
+Here, p and v denote the position and velocity in the world frame, respectively, while q =
+[𝑞 𝑤 , 𝑞 𝑥 , 𝑞 𝑦 , 𝑞 𝑧 ] ⊤ represents the body orientation. The vector b𝑎 contains the accelerometer bi-
+ases and b𝜔 the gyroscope biases. Furthermore, R(q) denotes the rotation from the body frame to
+the world frame, g = [0, 0, 𝑔] ⊤ is the gravity vector, and ⊗ denotes quaternion multiplication. We
+discretized the process model using forward Euler integration to obtain the discrete state transition
+model:
+                           𝒙 𝑘+1 = f (𝒙 𝑘 , 𝒖 𝑘 , 𝒘 𝑘 ) = 𝒙 𝑘 + f𝑐 (𝒙 𝑘 , 𝒖 𝑘 , 𝒘 𝑘 ) · Δ𝑡 𝑘
+
+The measurement model corresponds to position and orientation estimates obtained from the PnP
+algorithm:
+                                                              ⊤
+                                  h(x) = 𝑥 𝑦 𝑧 𝑞 𝑤 𝑞 𝑥 𝑞 𝑦 𝑞 𝑧
+The EKF performs a prediction step for every incoming IMU measurement u 𝑘 :
+
+                                       x 𝑘+1 = f (x 𝑘 , u 𝑘 , 0)
+
+                                       P 𝑘+1 = F 𝑘 P 𝑘 F⊤𝑘 + L 𝑘 Q 𝑘 L⊤𝑘
+
+where
+                                     𝜕f                             𝜕f
+                             F𝑘 =                  ,         L𝑘 =
+                                     𝜕x x𝑘 , wk =0                  𝜕w x𝑘 , wk =0
+are the Jacobians of the process model with respect to the state and process noise, respectively, and
+Q 𝑘 is the process-noise covariance.
+   When a new PnP measurement
+
+                                                          ⊤
+                                z𝑘 = 𝑥 𝑦 𝑧 𝑞 𝑤 𝑞 𝑥 𝑞 𝑦 𝑞 𝑧
+
+becomes available, the EKF performs a measurement update. The Kalman gain is computed as
+
+                                                                        −1
+                                 K 𝑘 = P 𝑘 H⊤𝑘 H 𝑘 P 𝑘 H⊤𝑘 + R 𝑘              ,
+
+where
+                                                           𝜕h
+                                                  H𝑘 =
+                                                           𝜕x
+is the measurement Jacobian and R 𝑘 is the measurement-noise covariance. The state and covariance
+are then updated according to
+
+                                    x 𝑘+1 = x 𝑘 + K 𝑘 (z 𝑘 − h(x 𝑘 )) ,
+
+                                    P 𝑘+1 = (I − K 𝑘 H 𝑘 ) P 𝑘 .
+
+   After both the prediction and update steps, the quaternion component of the state is renormalized
+to unit norm. With the high IMU rate (2 kHz) keeping per-step rotations small, this additive
+formulation with explicit renormalization was stable and accurate throughout the competition.
+   Accurate sensor fusion in our visual-inertial pipeline requires temporal synchronization between
+the camera and the IMU data. Our system establishes this by employing a timestamping mechanism
+and compensating for transport and processing latencies using pre-calibrated delays. Upon the
+arrival of each image, the correctly timestamped sensor measurements are fused to update a
+state estimate corresponding to the image’s time of capture. To provide the flight controller with
+low-latency pose estimates, this delayed state is propagated forward using all subsequent IMU
+measurements that have not yet been fused. In SIL simulations on the A2RL competition track,
+with simulated delays of 17 ms for images and 0.5 ms for IMU data, our method reduced the
+root mean square trajectory error to 0.103 m. This represented a substantial improvement over the
+0.289 m error from a baseline approach that naively processed the image-derived pose updates with
+the most recent IMU measurements at their time of arrival.
+   The measurement noise of the PnP estimation is modeled as:
+                                 2
+                         0.02 · 𝑑gate                                                       2
+                                                                                    0.01 · 𝑑gate
+                 2                                                         2
+                𝜎pos =                         (S1)                       𝜎quat =                  (S2)
+                          𝑁𝑐2 · 𝑁𝑔                                                   𝑁𝑐2 · 𝑁𝑔
+
+   Outlier rejection is performed based on the EKF position estimate, its covariance, and the
+number of detected corners. A PnP measurement is accepted if the following condition holds:
+
+
+                                               2
+                                 xpos − xPnP       < 16 · 𝑁𝑐2 · trace(Ppos )                       (S3)
+
+where xpos is the position estimate from the EKF, xPnP is the position estimated from PnP, and Ppos
+is the position covariance matrix from the EKF.
+
+
+Implementation of the G&CNet on the flight controller
+
+The G&CNet runs at 500 Hz on the flight controller, which is built around an STM32H743
+microcontroller (ARM Cortex-M7 at 480 MHz, with 2 MB of flash and 1 MB of SRAM). We
+deployed it through indiflight, our open-source fork of Betaflight, to which we added a dedicated
+neural-control flight mode. The trained PyTorch policy was exported by a small Python script into
+a single C source file: weights and biases were written as static const float arrays (which
+the linker places in flash), and the forward pass was implemented as plain nested for-loops for
+the matrix multiplications, followed by ReLU or tanh activations. No vendor SDK or third-party
+neural-network library is needed because the policy is compact: 20 inputs, three hidden layers of
+64 units, four motor outputs (∼9,900 parameters). A single forward pass took ∼165 𝜇s (∼8% of the
+2 ms control period at 500 Hz); weights and biases occupy ∼39 kB of flash, and the layer activations
+∼0.8 kB of SRAM.
+   Other deployments at this scale have used general NN runtimes (e.g., the TFLite-Micro-based
+PX4 neural-network mode (29)), minimalist RL-specific libraries (e.g., RLtools, (26)), or embedded
+MPC solvers (e.g., TinyMPC, (16)). For a small multilayer perceptron like ours, hand-written nested
+loops are sufficient and avoid any external dependency on the flight controller.
+
+
+Supplementary Discussion
+
+Frame skip ablation study
+
+To systematically evaluate the robustness of the state estimation pipeline to image corruption,
+we performed a controlled ablation study in our SIL simulator. The SIL environment replays the
+full perception-control pipeline (gate detection, EKF, G&CNet) with a 3D-rendered race track and
+simulated drone dynamics, providing ground-truth positions for evaluation. The frame skip and gate
+map sensitivity experiments used our fastest policy (M16) to evaluate performance degradation at
+high speed.
+   We simulated image corruption by replacing camera frames with black images, preventing any
+gate detection. Two corruption modes were tested:
+
+
+Uniform frame skip. A fixed fraction of frames was uniformly corrupted (e.g., 50% means every
+other frame is black). This tests the system’s tolerance to a steady reduction in visual updates and
+is equivalent to running the perception pipeline at a lower frame rate. Table S3 shows the results
+for corruption rates from 0% to 99%. The system completed two full laps without gate collisions
+up to 95% corruption (receiving only 75 visual updates over two laps, equivalent to operating at
+approximately 4.5 fps instead of 90 fps). At 96% and above, the drone crashed due to insufficient
+visual feedback.
+
+
+Batched frame skip. To simulate the batched interference observed in real flights (see main text),
+each valid frame independently triggered a batch of 𝑏 consecutive black frames with probability
+𝑝. The expected effective corruption rate is 𝑏/(𝑏 + 1/𝑝). Table S4 shows results for batch lengths
+𝑏 ∈ {50, 75, 100, 125, 150} frames (corresponding to 0.6–1.7 s of blindness at 90 fps) and trigger
+probabilities 𝑝 ∈ {0.005, 0.01, 0.02, 0.05, 0.1}. The system tolerated batches of up to 50 frames
+(0.6 s) at all tested probabilities, corresponding to effective corruption rates as high as 83%. Longer
+batches increasingly lead to gate collisions: at 𝑏 = 100 (1.1 s), failures already appeared at 50%
+effective corruption (𝑝 = 0.01), and at 𝑏 = 150 (1.7 s) the system crashed even at the lowest tested
+probability (43% effective corruption).
+   Together, these experiments showed that the duration of continuous blindness, rather than the
+overall fraction of corrupted frames, was the dominant factor determining whether the system
+crashed. This explains why batched interference is more dangerous than uniformly distributed
+corruption at the same effective rate, and why the real-world crash occurred despite a seemingly
+survivable overall corruption rate. Additionally, the uniform results demonstrated that the pipeline
+can operate at notably lower frame rates—down to approximately 4.5 fps—with minimal loss of
+performance in simulation.
+
+
+Gate map sensitivity analysis
+
+To evaluate the system’s sensitivity to gate placement accuracy, we performed a perturbation study
+in the SIL simulator. The gate map defines the nominal gate positions and orientations; in the real
+world, gates are placed manually and may deviate from the intended layout. We simulated this by
+rendering gates at randomly perturbed positions while the state estimation pipeline retained the
+nominal gate map, creating a mismatch between expected and actual gate locations.
+   For each condition, per-gate offsets were drawn from a zero-mean Gaussian distribution with
+the specified standard deviation, applied independently to the 𝑥 and 𝑦 coordinates and the yaw
+angle. Ten runs with different seeds were performed per condition. Table S5 summarizes the
+results. The system achieved 100% success at 𝜎𝑥𝑦 = 0.10 m, but the success rate dropped sharply
+beyond this: 40% at 𝜎𝑥𝑦 = 0.20 m and 0% at 𝜎𝑥𝑦 = 0.50 m. Yaw perturbation also degraded
+performance, reducing the success rate from 70% at 𝜎𝜓 = 5◦ to 20% at 𝜎𝜓 = 15◦ . Lap times
+for successful flights remained mostly similar across conditions, but EKF position error increased
+with perturbation magnitude. The failure mechanism is visible in the PnP update count: as the gate
+offset grew, the corner detections became inconsistent with the predictions based on the EKF state,
+triggering outlier rejection and ultimately causing the state estimate to diverge. This highlights
+a limitation of the current system: gate positions must be known to within approximately 10 cm.
+In the A2RL competition, the organizers ensured precise gate placement, but future work could
+improve robustness by estimating gate map corrections online.
+Thread structure and runtime of the MonoRace onboard software
+
+The MonoRace onboard software is organized into three main threads, together with auxiliary
+threads for sensor readout and logging: (i) flight-controller communication, (ii) EKF-based state
+estimation and propagation, and (iii) vision processing. The first two threads are lightweight, operate
+at frequencies above 2000 Hz, and do not constitute computational bottlenecks. The communication
+thread handles serial input and output with the flight controller, whereas the EKF thread performs
+state prediction, visual measurement updates, and forward propagation using buffered IMU data
+or, when needed, model-based predictions during accelerometer saturation.
+   The vision thread is the computationally dominant component of the onboard pipeline. Fig. S1
+summarizes its runtime breakdown, showing that gate segmentation (GateNet) and corner detection
+(QuAdGate) account for the largest share of the computation. Because the camera operates at
+90 Hz, the vision pipeline must remain within an 11-ms per-frame budget for real-time operation.
+In practice, the runtime remained comfortably below this limit. In the rare cases where processing
+exceeds the budget, for example because of scheduling jitter in a non-real-time Linux environment,
+the next iteration discards intermediate frames and processes only the most recent available image.
+This prevents backlog accumulation and keeps the state estimate synchronized with the latest
+observations.
+   We measured the relative camera–IMU delay to be 16 ms using Kalibr (57). IMU measurements
+were assumed to be available on the flight controller with negligible additional delay. The serial
+communication delay between the Jetson Orin NX and the flight controller was measured to be
+approximately 1 ms. Rather than compensating for this communication delay using a fixed hard-
+coded value, the flight controller measures it online and compensates for it accordingly.
+                        Execution Time per Component in the Vision Thread (90 Hz)
+                                            12
+
+
+                                            10
+
+
+
+                      Execution Time (ms)
+                                             8
+
+
+                                             6
+
+
+                                             4
+
+
+                                             2
+
+
+                                             0
+                                                 Undistort   GateNet   QuadGate      PnP        Total
+
+
+Figure S1: Runtime breakdown of the 90-Hz image-processing pipeline. GateNet (segmenta-
+tion) and QuAdGate (corner detection) dominate the computational cost. The average processing
+time was 8 ms per frame, leaving margin for real-time operation at 90 Hz.
+
+
+Table S1: A2RL 2025 track gate map. Start position and gate coordinates provided by the
+competition organizers, expressed in the North-East-Down (NED) frame. The yaw angle 𝜓 specifies
+the gate orientation around the vertical axis. All gates are square, with an inner opening of 1.5 m
+and an outer size of 2.70 m.
+
+                                                             𝑥 [m]     𝑦 [m]       𝑧 [m]   𝜓 [◦ ]
+                                                    Start      8.5     −21.2      −0.145    −35
+                                                      1       14.0     −25.0       −1.47    −35
+                                                      2       30.0     −19.0       −1.47     15
+                                                      3       46.0     −22.0       −1.47    −10
+                                                      4       63.0     −20.0       −4.17      0
+                                                      5       85.0     −18.0       −4.17      0
+                                                      6       85.0     −18.0       −1.47    180
+                                                      7       68.0     −13.0       −1.47    165
+                                                      8       55.0      −7.0       −1.47    180
+                                                      9       37.0     −12.0       −1.47    180
+                                                      10      19.0      −7.0       −1.47    180
+                                                      11       9.0     −14.0       −1.47    −90
+Table S2: Mask optimization: per-flight results. Extrinsic estimation error, average position error,
+lap times, and success across 10 SIL flights with independent random extrinsic perturbations of
+U (−2◦ , 2◦ ).
+
+                                               Before optimization
+    Flight       Δ𝜙 𝑒 [◦ ] Δ𝜃 𝑒 [◦ ]   Δ𝜓 𝑒 [◦ ]   Avg pos error [m]   Lap 1 [s]   Lap 2 [s]   Success
+      1           1.39       1.85       0.22             0.11           11.01       11.02        ✓
+      2           1.50       0.02       1.30             0.21           11.93         –          ×
+      3           0.07       1.18       1.96             0.17             –           –          ×
+      4           0.67       0.55       0.98             0.14           11.25         –          ×
+      5           0.12       1.96       1.20             0.15           11.24       11.21        ✓
+      6           0.33       0.74       1.39             0.14           11.36       11.47        ✓
+      7           0.84       0.75       1.17             0.11           10.96       10.96        ✓
+      8           0.15       1.20       0.91             0.13           11.08       11.15        ✓
+      9           1.12       0.32       0.48             0.13           11.22       11.22        ✓
+      10          0.11       0.41       1.40             0.14           11.32       11.26        ✓
+     Mean         0.63       0.90       1.10             0.14           11.26       11.19       7/10
+
+                                               After optimization
+    Flight       Δ𝜙 𝑒 [◦ ] Δ𝜃 𝑒 [◦ ]   Δ𝜓 𝑒 [◦ ]   Avg pos error [m]   Lap 1 [s]   Lap 2 [s]   Success
+      1           0.60       0.12       0.94             0.07           11.00       11.00        ✓
+      2           0.59       0.31       0.83             0.07           10.98       11.00        ✓
+      3           0.87       0.22       1.25             0.07           10.98       11.02        ✓
+      4           0.22       0.09       0.41             0.07           11.00       11.02        ✓
+      5           0.62       0.20       0.80             0.07           10.99       10.99        ✓
+      6           0.50       0.06       0.72             0.07           11.03       11.05        ✓
+      7           0.33       0.05       0.70             0.08           11.02       11.06        ✓
+      8           0.18       0.18       0.36             0.09           11.03       11.04        ✓
+      9           0.55       0.01       0.83             0.07           10.99       11.03        ✓
+      10          0.45       0.20       0.25             0.08           11.03       11.07        ✓
+     Mean         0.49       0.14       0.71             0.07           11.01       11.03      10/10
+Table S3: Uniform frame skip ablation. System performance vs. fraction of corrupted camera
+frames in SIL. The system completes two laps without gate collision up to 95% corruption.
+
+   Metric               0%     50%     75%     90%     95%     96%     97%     98%     99%
+   Gates passed        22/22   22/22   22/22   22/22   22/22   5/22    7/22    6/22    6/22
+   Lap 1 [s]            7.73    7.75    7.70    7.72    7.68     –        –       –      –
+   Lap 2 [s]            7.79    7.82    7.79    7.80    7.79     –        –       –      –
+   Avg pos error [m]   0.088   0.093   0.089   0.107   0.145   0.078   0.169   0.212   0.216
+   PnP updates         1489     749     373     151      75      5       16      11      6
+Table S4: Batched frame skip ablation. System performance under batched frame skip in SIL.
+Each good frame triggers a batch of 𝑏 consecutive black frames with probability 𝑝. Batch duration
+is the dominant factor determining failure.
+
+           Metric               𝑝 = 0.005     𝑝 = 0.01   𝑝 = 0.02   𝑝 = 0.05   𝑝 = 0.1
+           Batch length 𝑏 = 50 (0.6 s)
+           Eff. corruption       20%           33%        50%        71%       83%
+           Gates passed         22/22          22/22      22/22      22/22     22/22
+           Lap 1 [s]             7.76           7.79       7.74       7.74      7.75
+           Lap 2 [s]             7.76           7.75       7.79       7.78      7.79
+           Avg pos error [m]    0.091          0.109      0.113      0.127     0.150
+           PnP updates          1136            838        694        533       284
+           Batch length 𝑏 = 75 (0.8 s)
+           Eff. corruption       27%           43%        60%        79%       88%
+           Gates passed         22/22          11/22      11/22      22/22     11/22
+           Lap 1 [s]             7.77           7.77       7.69       7.71      8.03
+           Lap 2 [s]             7.80             –          –        7.95        –
+           Avg pos error [m]    0.096          0.177      0.153      0.200     0.185
+           PnP updates          1047            401        361        393       118
+           Batch length 𝑏 = 100 (1.1 s)
+           Eff. corruption      33%            50%        67%        83%       91%
+           Gates passed         22/22          13/22      22/22      22/22     21/22
+           Lap 1 [s]             7.71           7.70       7.74       7.72      7.74
+           Lap 2 [s]             7.81             –        7.86       7.76        –
+           Avg pos error [m]    0.117          0.210      0.151      0.212     0.241
+           PnP updates           968            412        487        325       134
+           Batch length 𝑏 = 125 (1.4 s)
+           Eff. corruption      38%            56%        71%        86%       93%
+           Gates passed         22/22          12/22      11/22      8/22      7/22
+           Lap 1 [s]             7.89           7.74       7.75        –          –
+           Lap 2 [s]             7.84             –          –         –          –
+           Avg pos error [m]    0.178          0.156      0.180      0.182     0.544
+           PnP updates           874            369        306        179        49
+           Batch length 𝑏 = 150 (1.7 s)
+           Eff. corruption      43%            60%        75%        88%       94%
+           Gates passed         12/22          14/22      6/22       7/22      3/22
+           Lap 1 [s]             7.70           7.69        –          –          –
+           Lap 2 [s]               –              –         –          –          –
+           Avg pos error [m]    0.161          0.225      0.153      0.262     0.272
+           PnP updates           342            306        220        124        47
+Table S5: Gate map sensitivity analysis. System performance under Gaussian perturbation of
+gate positions (𝜎𝑥𝑦 ) and orientations (𝜎𝜓 ) in SIL. Success denotes completion of two laps without
+gate collision.
+
+      𝜎𝑥𝑦 [m]     𝜎𝜓 [◦ ]   Success   Lap 1 [s]   Lap 2 [s]   Avg pos error [m]   PnP updates
+        0.00        0       100%        7.79        7.89            0.10             1435
+        0.10        0       100%        7.83        7.90            0.17             1445
+        0.15        0        80%        7.94        8.01            0.23             1292
+        0.20        0        40%        7.99        8.07            0.29              852
+        0.25        0        20%        7.97        7.97            0.34              631
+        0.50        0         0%          –           –             0.58              371
+        0.00         5       70%        7.86        7.91            0.14             1184
+        0.00        10       40%        7.99        7.86            0.66              821
+        0.00        15       20%        7.83        7.93            0.98              590
+        0.10        5        60%        7.94        7.94            0.20             1096
+        0.15        5        50%        7.96        8.03            0.36              928
+        0.25        5        10%        8.05        8.23            0.46              604
+

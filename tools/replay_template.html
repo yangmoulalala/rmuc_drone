@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>140 mm 窄框穿越 · 3D 回放</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --bg:#0e131a; --panel:#151c25; --panel2:#1b2430; --ink:#e6ecf3; --muted:#8d9bab;
+  --rule:#26313d; --accent:#6aa2ff; --expert:#8d99a8; --gate:#e3a832;
+  --ok:#3cc29f; --bad:#ff7a63; --warn:#e2b23a;
+  --mono:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px}
+.wrap{max-width:1480px;margin:0 auto;padding:18px 18px 40px;display:flex;flex-direction:column;gap:14px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;padding-bottom:2px}
+h1{font-size:19px;margin:0;font-weight:600;letter-spacing:.01em}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.meta{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-left:auto;text-align:right;line-height:1.5}
+.top{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:14px}
+@media (max-width:1020px){.top{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:3px;display:flex;flex-direction:column;min-width:0}
+.panel>h2{font-size:11px;font-family:var(--mono);letter-spacing:.09em;text-transform:uppercase;
+  color:var(--muted);font-weight:500;margin:0;padding:9px 12px;border-bottom:1px solid var(--rule);
+  display:flex;gap:10px;align-items:baseline}
+.panel>h2 b{color:var(--ink);font-weight:500;letter-spacing:0;text-transform:none;font-size:12px}
+.panel>h2 .r{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:0;text-transform:none}
+.body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+#scene{position:relative;background:#0a0f15;border-radius:2px;overflow:hidden}
+#scene canvas{display:block;width:100%;height:100%}
+.overlay{position:absolute;font-family:var(--mono);font-size:11px;color:#9fb0c2;pointer-events:none;line-height:1.5}
+#hud{left:10px;top:9px}
+#hud b{color:#e6ecf3;font-weight:500}
+#presets{position:absolute;right:9px;bottom:9px;display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+button{font:inherit;font-family:var(--sans);font-size:12px;background:var(--panel2);color:var(--ink);
+  border:1px solid var(--rule);border-radius:2px;padding:4px 9px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#3b4b5c}
+button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:#101a26}
+#camwrap{position:relative;background:#05080b;border-radius:2px;aspect-ratio:16/9;overflow:hidden}
+#camwrap canvas{display:block;width:100%;height:100%}
+.tag{position:absolute;font-family:var(--mono);font-size:10.5px;padding:2px 6px;border-radius:2px;letter-spacing:.02em}
+#cammode{left:8px;top:8px;background:#000a;color:#cfe0f2}
+#camw{right:8px;bottom:8px;background:#000a;color:#cfe0f2}
+#camwarn{left:8px;bottom:8px;background:#000a;color:var(--warn)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--rule)}
+.cell{background:var(--panel2);padding:7px 9px;display:flex;flex-direction:column;gap:1px;min-width:0}
+.cell .k{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell .v{font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums}
+.cell .v small{font-size:10.5px;color:var(--muted);margin-left:2px}
+.marginbar{position:relative;height:22px;background:var(--panel2);border-radius:2px;overflow:hidden;border:1px solid var(--rule)}
+.marginbar .z{position:absolute;top:0;bottom:0;left:50%;transform:translateX(-50%);width:1px;background:#4a5b6e}
+.marginbar .b{position:absolute;top:0;bottom:0;border-left:1px dashed #55697e}
+.marginbar .m{position:absolute;top:2px;bottom:2px;width:3px;border-radius:1px;background:var(--ok);transform:translateX(-1px)}
+.marginbar .fill{position:absolute;top:0;bottom:0;background:#1f3a33}
+.mrow{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11px;color:var(--muted)}
+.bot{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media (max-width:1020px){.bot{grid-template-columns:1fr}}
+#plots canvas{display:block;width:100%;height:auto}
+.chips{display:flex;flex-wrap:wrap;gap:5px;padding:9px 12px;border-top:1px solid var(--rule)}
+.chip{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;
+  border:1px solid var(--rule);border-radius:2px;padding:3px 7px;cursor:pointer;background:var(--panel2);color:var(--ink)}
+.chip[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:#101a26}
+.chip i{width:7px;height:7px;border-radius:50%;display:inline-block}
+.transport{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--rule)}
+input[type=range]{-webkit-appearance:none;appearance:none;height:3px;background:var(--rule);border-radius:2px;flex:1;min-width:60px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:var(--accent);cursor:pointer}
+input[type=range]::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:var(--accent);cursor:pointer}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;font-family:var(--mono);font-size:10.5px;color:var(--muted);flex-wrap:wrap}
+.legend span{display:flex;align-items:center;gap:5px}
+.legend i{width:11px;height:2.5px;display:inline-block}
+.note{font-size:11.5px;color:var(--muted);line-height:1.6}
+kbd{font-family:var(--mono);font-size:10.5px;border:1px solid var(--rule);border-bottom-width:2px;
+  border-radius:2px;padding:0 4px;color:var(--ink);background:var(--panel2)}
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">GapEnv · closed-loop replay</div>
+      <h1>140 × 140 mm 窄框穿越 — 真实策略、真实轨迹</h1>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <div class="top">
+    <div class="panel">
+      <h2><b>3D 场景</b><span class="r" id="sceneinfo"></span></h2>
+      <div class="body">
+        <div id="scene">
+          <div class="overlay" id="hud"></div>
+          <div id="presets"></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:#6aa2ff"></i>轨迹</span>
+          <span><i style="background:#e3a832"></i>门框 140×140</span>
+          <span><i style="background:#3cc29f"></i>机体在门平面上的真实投影</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2><b>相机看到的东西</b><span class="r">2560×1440</span></h2>
+      <div class="body">
+        <div id="camwrap">
+          <canvas id="cam"></canvas>
+          <div class="tag" id="cammode"></div>
+          <div class="tag" id="camw"></div>
+          <div class="tag" id="camwarn"></div>
+        </div>
+        <div class="grid2">
+          <div class="cell"><div class="k">距门平面</div><div class="v" id="t-d">–</div></div>
+          <div class="cell"><div class="k">速度</div><div class="v" id="t-v">–</div></div>
+          <div class="cell"><div class="k">横向 / 竖向偏移</div><div class="v" id="t-yz">–</div></div>
+          <div class="cell"><div class="k">推力 / 角速率</div><div class="v" id="t-tw">–</div></div>
+        </div>
+        <div>
+          <div class="mrow" style="justify-content:space-between;margin-bottom:4px">
+            <span>穿越余量</span><span id="t-mg" style="color:var(--ink)">–</span>
+          </div>
+          <div class="marginbar" id="mbar">
+            <div class="fill" id="mfill"></div>
+            <div class="b" id="mb-l"></div><div class="b" id="mb-r"></div>
+            <div class="z"></div>
+            <div class="m" id="mmark"></div>
+          </div>
+          <div class="mrow" style="justify-content:space-between;margin-top:4px">
+            <span>–30 mm</span><span>±20.4 实际预算</span><span>+30 mm</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bot">
+    <div class="panel">
+      <h2><b>余量随时间</b><span class="r">越靠近门越窄</span></h2>
+      <div class="body" id="plots"><canvas id="p1" width="900" height="230"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2><b>门平面内的收敛</b><span class="r">(y, z) 毫米</span></h2>
+      <div class="body"><canvas id="p2" width="520" height="440"></canvas></div>
+    </div>
+    <div class="panel">
+      <h2><b>说明</b></h2>
+      <div class="body">
+        <p class="note" id="story"></p>
+        <div class="legend" style="gap:10px">
+          <span><kbd>空格</kbd> 播放/暂停</span>
+          <span><kbd>←</kbd><kbd>→</kbd> 单步</span>
+          <span><kbd>1</kbd>–<kbd>5</kbd> 视角</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="chips" id="chips"></div>
+    <div class="transport">
+      <button id="play">暂停</button>
+      <span class="mono" id="clock" style="color:var(--muted);font-size:11.5px">0.00 s</span>
+      <input type="range" id="scrub" min="0" max="1" value="0">
+      <span class="mono" id="frameno" style="color:var(--muted);font-size:11.5px">0/0</span>
+      <span style="width:8px"></span>
+      <button id="spd">1.0×</button>
+    </div>
+  </div>
+</div>
+
+<script>/*__THREE__*/</script>
+<script>
+const D = __DATA__;
+const F = D.gate, B = D.body, C = D.cam;
+const MM = 1e3;
+
+/* ------------------------------------------------------------------ state */
+const st = { ep: 0, fi: 0, playing: true, speed: 1, preset: 0, acc: 0, last: 0 };
+const PRESETS = ["跟随", "侧视", "俯视", "过门特写", "机载"];
+
+const OUTCOL = { success: "#3cc29f", collision: "#ff7a63", timeout: "#e2b23a" };
+const OUTNAME = { success: "成功", collision: "撞框", timeout: "超时" };
+
+/* ------------------------------------------------------------------ three */
+const sceneEl = document.getElementById("scene");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+sceneEl.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f15);
+const camera = new THREE.PerspectiveCamera(45, 1.6, 0.01, 200);
+camera.up.set(0, 0, 1);                        // gate frame: z = gate "up"
+
+scene.add(new THREE.HemisphereLight(0xbfd4ee, 0x1a2028, 1.15));
+const key = new THREE.DirectionalLight(0xffffff, 1.9); key.position.set(1.2, -1.6, 2.2); scene.add(key);
+const rim = new THREE.DirectionalLight(0x88aaff, 0.75); rim.position.set(-1.5, 1.4, -0.8); scene.add(rim);
+
+/* gate frame: aperture 140x140, bar cross-section 20x20, in the y-z plane */
+const gateGrp = new THREE.Group(); scene.add(gateGrp);
+const barMat = new THREE.MeshStandardMaterial({ color: 0xe3a832, roughness: .42, metalness: .25,
+                                                emissive: 0x3a2703, emissiveIntensity: 1 });
+function bar(sy, sz, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(F.bar, sy, sz), barMat);
+  m.position.set(0, y, z); gateGrp.add(m); return m;
+}
+bar(F.w + 2 * F.bar, F.bar, 0, F.h / 2 + F.bar / 2);
+bar(F.w + 2 * F.bar, F.bar, 0, -F.h / 2 - F.bar / 2);
+bar(F.bar, F.h, F.w / 2 + F.bar / 2, 0);
+bar(F.bar, F.h, -F.w / 2 - F.bar / 2, 0);
+
+/* aperture outline + faint plane grid */
+const apGeo = new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(0, -F.w / 2, -F.h / 2), new THREE.Vector3(0, F.w / 2, -F.h / 2),
+  new THREE.Vector3(0, F.w / 2, F.h / 2), new THREE.Vector3(0, -F.w / 2, F.h / 2),
+  new THREE.Vector3(0, -F.w / 2, -F.h / 2)]);
+scene.add(new THREE.Line(apGeo, new THREE.LineBasicMaterial({ color: 0x6f8ba8 })));
+
+const gridMat = new THREE.LineBasicMaterial({ color: 0x243040, transparent: true, opacity: .55 });
+const gp = [];
+for (let i = -4; i <= 4; i++) {
+  const s = i * 0.035;
+  gp.push(new THREE.Vector3(0, s, -0.14), new THREE.Vector3(0, s, 0.14));
+  gp.push(new THREE.Vector3(0, -0.14, s), new THREE.Vector3(0, 0.14, s));
+}
+scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(gp), gridMat));
+
+/* ground grid for depth cue (large, subtle) */
+const gg = [];
+for (let i = -6; i <= 16; i++) { gg.push(new THREE.Vector3(i, -2, -1), new THREE.Vector3(i, 2, -1)); }
+for (let j = -4; j <= 4; j++) { gg.push(new THREE.Vector3(-6, j, -1), new THREE.Vector3(16, j, -1)); }
+const gridLines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(gg),
+  new THREE.LineBasicMaterial({ color: 0x1a2530 }));
+scene.add(gridLines);
+
+/* drone */
+const drone = new THREE.Group(); scene.add(drone);
+const discMat = new THREE.MeshStandardMaterial({ color: 0x9fc4f5, transparent: true, opacity: .34,
+  roughness: .8, side: THREE.DoubleSide, emissive: 0x123048, emissiveIntensity: .8 });
+const discEdge = new THREE.LineBasicMaterial({ color: 0x7fb3ee, transparent: true, opacity: .85 });
+const plateMat = new THREE.MeshStandardMaterial({ color: 0x2c3a4a, roughness: .55, metalness: .35 });
+const plate = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.052, B.thickness), plateMat);
+drone.add(plate);
+const arms = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(B.arm, B.arm, 0), new THREE.Vector3(-B.arm, -B.arm, 0),
+  new THREE.Vector3(B.arm, -B.arm, 0), new THREE.Vector3(-B.arm, B.arm, 0)]),
+  new THREE.LineBasicMaterial({ color: 0x51667d }));
+drone.add(arms);
+const discs = [];
+for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+  const g = new THREE.CircleGeometry(B.prop_r, 32);
+  const m = new THREE.Mesh(g, discMat);
+  m.position.set(sx * B.arm, sy * B.arm, 0);
+  drone.add(m); discs.push(m);
+  const pts = [];
+  for (let i = 0; i <= 32; i++) {
+    const a = 2 * Math.PI * i / 32;
+    pts.push(new THREE.Vector3(B.prop_r * Math.cos(a), B.prop_r * Math.sin(a), 0));
+  }
+  const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), discEdge);
+  ln.position.copy(m.position); drone.add(ln);
+}
+/* nose marker so the yaw is readable */
+const nose = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.016, 12),
+  new THREE.MeshStandardMaterial({ color: 0x6aa2ff, emissive: 0x2a5fa8, emissiveIntensity: 1.4 }));
+nose.rotation.z = -Math.PI / 2; nose.position.set(B.arm + 0.012, 0, 0); drone.add(nose);
+
+/* trajectory trail */
+const TRAIL_N = 4000;
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_N * 3), 3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x6aa2ff, transparent: true, opacity: .95 }));
+trail.frustumCulled = false; scene.add(trail);
+
+/* ghost of the whole trajectory, faint */
+const ghostGeo = new THREE.BufferGeometry();
+ghostGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_N * 3), 3));
+const ghost = new THREE.Line(ghostGeo, new THREE.LineBasicMaterial({ color: 0x33506e, transparent: true, opacity: .55 }));
+ghost.frustumCulled = false; scene.add(ghost);
+
+/* silhouette: the TRUE projected outline on the gate plane */
+const SIL_N = 25;
+const silGeo = new THREE.BufferGeometry();
+silGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(SIL_N * 3), 3));
+const silLine = new THREE.Line(silGeo, new THREE.LineBasicMaterial({ color: 0x3cc29f, transparent: true, opacity: .95 }));
+silLine.frustumCulled = false; scene.add(silLine);
+const silFillGeo = new THREE.BufferGeometry();
+silFillGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(SIL_N * 3), 3));
+silFillGeo.setIndex(Array.from({ length: SIL_N - 2 }, (_, i) => [0, i + 1, i + 2]).flat());
+const silFill = new THREE.Mesh(silFillGeo, new THREE.MeshBasicMaterial({
+  color: 0x3cc29f, transparent: true, opacity: .18, side: THREE.DoubleSide, depthWrite: false }));
+silFill.frustumCulled = false; scene.add(silFill);
+
+/* crossing marker */
+const crossMark = new THREE.Group(); scene.add(crossMark);
+const crossRing = new THREE.Mesh(new THREE.RingGeometry(0.0045, 0.0072, 24),
+  new THREE.MeshBasicMaterial({ color: 0x3cc29f, side: THREE.DoubleSide }));
+crossMark.add(crossRing);
+crossMark.visible = false;
+
+/* ------------------------------------------------------------- helpers */
+function cur() { return D.episodes[st.ep]; }
+function frames() { return cur().frames; }
+function fr() { const f = frames(); return f[Math.min(st.fi, f.length - 1)]; }
+
+function setTrail(geo, pts, n) {
+  const a = geo.attributes.position;
+  for (let i = 0; i < n && i < TRAIL_N; i++) {
+    a.setXYZ(i, pts[i][0], pts[i][1], pts[i][2]);
+  }
+  a.needsUpdate = true;
+  geo.setDrawRange(0, Math.min(n, TRAIL_N));
+  geo.computeBoundingSphere();
+}
+
+/* gate frame -> world (= gate frame). p is [x,y,z] */
+function toV3(p) { return new THREE.Vector3(p[0], p[1], p[2]); }
+
+/* ------------------------------------------------------- camera presets */
+const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
+function applyCamera() {
+  const f = fr(), p = f.pw, R = f.Rb;                 // R[j][k]: body axis k in gate frame
+  const xb = new THREE.Vector3(R[0][0], R[1][0], R[2][0]);
+  const zb = new THREE.Vector3(R[0][2], R[1][2], R[2][2]);
+  const pos = toV3(p);
+  const toGate = new THREE.Vector3(-p[0], -p[1], -p[2]);
+  const dist = toGate.length();
+  const fwd = dist > 1e-6 ? toGate.clone().normalize() : new THREE.Vector3(-1, 0, 0);
+
+  if (st.preset === 0) {           // chase: behind and above, looking down the approach
+    camera.near = 0.01;
+    const back = Math.max(0.35, Math.min(1.1, dist * 0.10));
+    camera.position.copy(pos).addScaledVector(fwd, -back).addScaledVector(new THREE.Vector3(0, 0, 1), back * 0.45);
+    tmpV.copy(pos).addScaledVector(fwd, Math.min(dist * 0.9, 4.5));
+    camera.lookAt(tmpV);
+    camera.fov = 52;
+  } else if (st.preset === 1) {    // side: shows the funnel
+    camera.near = 0.02;
+    const mid = Math.max(1.6, Math.min(8, dist * 0.55));
+    camera.position.set(mid, -Math.max(1.4, mid * 1.15), Math.max(0.9, mid * 0.42));
+    camera.lookAt(mid * 0.92, 0, 0);
+    camera.fov = 46;
+  } else if (st.preset === 2) {    // top
+    camera.near = 0.02;
+    const mid = Math.max(1.6, Math.min(8, dist * 0.55));
+    camera.position.set(mid, 0, Math.max(1.2, mid * 1.5));
+    camera.lookAt(mid * 0.9, 0, 0);
+    camera.fov = 46;
+  } else if (st.preset === 3) {    // gate closeup: the money shot
+    camera.near = 0.002;
+    const d = 0.34;
+    camera.position.set(d, -0.20, 0.115);
+    camera.lookAt(0, 0, 0);
+    camera.fov = 34;
+  } else {                          // onboard, with the 12 deg camera up-tilt
+    camera.near = 0.006;
+    const t = C.tilt * Math.PI / 180;
+    const dir = xb.clone().multiplyScalar(Math.cos(t)).addScaledVector(zb, Math.sin(t)).normalize();
+    camera.position.copy(pos).addScaledVector(xb, 0.02);
+    camera.up.copy(zb);
+    camera.lookAt(pos.clone().add(dir));
+    camera.fov = 58;
+    camera.updateProjectionMatrix();
+    return;
+  }
+  camera.up.set(0, 0, 1);
+  camera.fov = camera.fov;
+  camera.updateProjectionMatrix();
+}
+
+/* --------------------------------------------------------------- scene */
+function drawScene() {
+  const e = cur(), f = fr(), fs = frames();
+  const p = f.pw;
+
+  /* onboard view sits INSIDE the airframe, so the body would fill the screen */
+  drone.visible = st.preset !== 4;
+
+  drone.position.set(p[0], p[1], p[2]);
+  const m = new THREE.Matrix4().set(
+    f.Rb[0][0], f.Rb[0][1], f.Rb[0][2], p[0],
+    f.Rb[1][0], f.Rb[1][1], f.Rb[1][2], p[1],
+    f.Rb[2][0], f.Rb[2][1], f.Rb[2][2], p[2],
+    0, 0, 0, 1);
+  drone.matrixAutoUpdate = false;
+  drone.matrix.copy(m);
+
+  /* trail: hidden onboard (the camera IS the trail head) */
+  trail.visible = st.preset !== 4;
+  const upTo = Math.min(st.fi + 1, fs.length);
+  const tp = [];
+  for (let i = 0; i < upTo; i++) tp.push(fs[i].pw);
+  setTrail(trailGeo, tp, tp.length);
+
+  /* full ghost */
+  const gp2 = fs.map(x => x.pw);
+  setTrail(ghostGeo, gp2, gp2.length);
+
+  /* silhouette, only near the gate where it means something */
+  const showSil = Math.abs(f.x) < 2.2;
+  silLine.visible = silFill.visible = showSil;
+  if (showSil) {
+    const a = silGeo.attributes.position, b2 = silFillGeo.attributes.position;
+    const k = 1e-3;
+    for (let i = 0; i < f.sil.length; i++) {
+      const y = f.y + f.sil[i][0] * k, z = f.z + f.sil[i][1] * k;
+      a.setXYZ(i, 0.0004, y, z);
+      b2.setXYZ(i, 0.0004, y, z);
+    }
+    a.setXYZ(f.sil.length, 0.0004, f.y + f.sil[0][0] * k, f.z + f.sil[0][1] * k);
+    b2.setXYZ(f.sil.length, 0.0004, f.y + f.sil[0][0] * k, f.z + f.sil[0][1] * k);
+    a.needsUpdate = b2.needsUpdate = true;
+    silGeo.setDrawRange(0, f.sil.length + 1);
+    silFillGeo.setDrawRange(0, f.sil.length + 1);
+    silGeo.computeBoundingSphere(); silFillGeo.computeBoundingSphere();
+    silLine.material.opacity = 0.95;
+  }
+
+  /* crossing marker */
+  const cr = e.cross;
+  crossMark.visible = !!cr && st.fi >= fs.length - 1;
+  if (crossMark.visible) {
+    crossMark.position.set(0, cr.eu / MM, cr.ev / MM);
+    crossRing.material.color.set(OUTCOL[e.outcome] || "#3cc29f");
+  }
+
+  gridLines.visible = st.preset !== 3;
+
+  renderer.render(scene, camera);
+
+  document.getElementById("sceneinfo").textContent =
+    `${PRESETS[st.preset]} · 视野 ${camera.fov.toFixed(0)}°`;
+}
+
+/* ---------------------------------------------------------- camera view */
+const camCv = document.getElementById("cam");
+const cctx = camCv.getContext("2d");
+function drawCam() {
+  const f = fr();
+  const W = camCv.width, H = camCv.height;
+  cctx.fillStyle = "#05080b"; cctx.fillRect(0, 0, W, H);
+
+  /* faint sensor grid */
+  cctx.strokeStyle = "#101a22"; cctx.lineWidth = 1;
+  for (let i = 1; i < 8; i++) {
+    cctx.beginPath(); cctx.moveTo(W * i / 8, 0); cctx.lineTo(W * i / 8, H); cctx.stroke();
+    cctx.beginPath(); cctx.moveTo(0, H * i / 6); cctx.lineTo(W, H * i / 6); cctx.stroke();
+  }
+  cctx.strokeStyle = "#1b2a36";
+  cctx.beginPath(); cctx.moveTo(W / 2, 0); cctx.lineTo(W / 2, H); cctx.stroke();
+  cctx.beginPath(); cctx.moveTo(0, H / 2); cctx.lineTo(W, H / 2); cctx.stroke();
+
+  const sx = W / C.width, sy = H / C.height;
+  const px = f.px;
+  const inView = px.every(q => q[0] > -1e9);
+
+  const det = f.quad ? "quad" : (f.blob ? "blob" : "none");
+  document.getElementById("cammode").textContent =
+    det === "quad" ? "4 边拟合 → 矩形 + 法向" :
+    det === "blob" ? "只有色块质心（给不出法向/尺度）" : "无检测";
+
+  /* apparent width in PROCESSING pixels */
+  let wproc = 0;
+  if (det !== "none") {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = px[i], b = px[(i + 1) % 4];
+      sum += Math.hypot(a[0] - b[0], a[1] - b[1]);
+    }
+    wproc = (sum / 4) / (C.width / C.proc_width);
+    document.getElementById("camw").textContent = `门表观宽度 ${wproc.toFixed(1)} px（处理分辨率 ${C.proc_width}）`;
+    document.getElementById("camwarn").textContent =
+      wproc < 15 ? "低于 15 px：只能当色块用" : "";
+  } else {
+    document.getElementById("camw").textContent = "";
+    document.getElementById("camwarn").textContent =
+      f.x > 0 ? "门太小 / 丢帧" : "";
+  }
+
+  if (det === "none") return;
+
+  /* the gate polygon, clamped to the sensor */
+  const cl = (q) => [Math.max(-W * 2, Math.min(W * 3, q[0] * sx)),
+                     Math.max(-H * 2, Math.min(H * 3, q[1] * sy))];
+  const poly = px.map(cl);
+
+  if (det === "quad") {
+    cctx.beginPath();
+    cctx.moveTo(poly[0][0], poly[0][1]);
+    for (let i = 1; i < 4; i++) cctx.lineTo(poly[i][0], poly[i][1]);
+    cctx.closePath();
+    cctx.fillStyle = "rgba(227,168,50,.16)";
+    cctx.fill();
+    cctx.strokeStyle = "#e3a832"; cctx.lineWidth = Math.max(1.2, W / 700);
+    cctx.stroke();
+    /* corners */
+    cctx.fillStyle = "#ffd27a";
+    for (const q of poly) {
+      cctx.beginPath(); cctx.arc(q[0], q[1], Math.max(2, W / 420), 0, 7); cctx.fill();
+    }
+    /* normal arrow from the perceived n_b, projected roughly to screen */
+    const nb = f.nb;
+    if (Math.hypot(nb[0], nb[1], nb[2]) > 1e-3) {
+      const cxp = poly.reduce((s, q) => s + q[0], 0) / 4;
+      const cyp = poly.reduce((s, q) => s + q[1], 0) / 4;
+      const L = Math.max(18, W * 0.055);
+      const ax = cxp + nb[1] * L, ay = cyp - nb[2] * L;
+      cctx.strokeStyle = "#6aa2ff"; cctx.lineWidth = Math.max(1, W / 900);
+      cctx.beginPath(); cctx.moveTo(cxp, cyp); cctx.lineTo(ax, ay); cctx.stroke();
+      cctx.beginPath(); cctx.arc(cxp, cyp, Math.max(1.6, W / 600), 0, 7);
+      cctx.fillStyle = "#6aa2ff"; cctx.fill();
+    }
+  } else {
+    /* blob: a small dot at the measured centre */
+    const cxp = (f.uv[0] * 0.5 + 0.5) * W, cyp = (0.5 - f.uv[1] * 0.5) * H;
+    cctx.beginPath(); cctx.arc(cxp, cyp, Math.max(2.2, W / 300), 0, 7);
+    cctx.fillStyle = "#e3a832"; cctx.fill();
+    cctx.strokeStyle = "rgba(227,168,50,.5)";
+    cctx.beginPath(); cctx.arc(cxp, cyp, Math.max(6, W / 90), 0, 7); cctx.stroke();
+  }
+
+  /* dropout */
+  if (!f.blob) {
+    cctx.fillStyle = "rgba(255,122,99,.10)"; cctx.fillRect(0, 0, W, H);
+  }
+}
+
+/* ------------------------------------------------------------- telemetry */
+function drawTelemetry() {
+  const f = fr(), e = cur();
+  document.getElementById("t-d").innerHTML = `${f.x.toFixed(2)}<small>m</small>`;
+  document.getElementById("t-v").innerHTML = `${f.v.toFixed(2)}<small>m/s</small>`;
+  document.getElementById("t-yz").innerHTML =
+    `${(f.y * MM).toFixed(0)} / ${(f.z * MM).toFixed(0)}<small>mm</small>`;
+  document.getElementById("t-tw").innerHTML =
+    `${(f.T / 2.8).toFixed(2)}<small>T/W</small> ${f.w.map(w => w.toFixed(1)).join(" ")}`;
+
+  const mg = f.mg;
+  const near = Math.abs(f.x) < 1.2;          // margin only means something near the plane
+  const el = document.getElementById("t-mg");
+  el.textContent = near ? `${mg > 0 ? "+" : ""}${mg.toFixed(1)} mm` : "远距，无意义";
+  el.style.color = !near ? "var(--muted)" : mg > 20 ? "var(--ok)" : mg > 0 ? "var(--warn)" : "var(--bad)";
+
+  const RANGE = 30;
+  const pct = (v) => Math.max(0, Math.min(100, (v + RANGE) / (2 * RANGE) * 100));
+  const mark = document.getElementById("mmark");
+  mark.style.left = pct(Math.max(-RANGE, Math.min(RANGE, mg))) + "%";
+  mark.style.background = !near ? "#4a5b6e" :
+    mg > 20 ? "var(--ok)" : mg > 0 ? "var(--warn)" : "var(--bad)";
+  const fill = document.getElementById("mfill");
+  fill.style.opacity = near ? 1 : 0.15;
+  const a = pct(0), b = pct(Math.max(-RANGE, Math.min(RANGE, mg)));
+  fill.style.left = Math.min(a, b) + "%";
+  fill.style.width = Math.abs(b - a) + "%";
+  document.getElementById("mb-l").style.left = pct(-20.4) + "%";
+  document.getElementById("mb-r").style.left = pct(20.4) + "%";
+
+  document.getElementById("hud").innerHTML =
+    `<b>${OUTNAME[e.outcome] || ""}</b> · 第 ${st.fi + 1}/${frames().length} 帧<br>` +
+    `t = ${f.t.toFixed(2)} s &nbsp; 距门 ${f.x.toFixed(2)} m<br>` +
+    `速度 ${f.v.toFixed(2)} m/s &nbsp; 余量 ${near ? mg.toFixed(1) + " mm" : "—"}`;
+}
+
+/* ---------------------------------------------------------------- plots */
+function axis(ctx, W, H, pad, xr, yr, xlab, ylab, yticks) {
+  ctx.strokeStyle = "#26313d"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b);
+  ctx.stroke();
+  ctx.font = "10.5px ui-monospace,monospace"; ctx.fillStyle = "#8d9bab";
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const [v, lab] of yticks) {
+    const y = pad.t + (H - pad.t - pad.b) * (1 - (v - yr[0]) / (yr[1] - yr[0]));
+    if (y < pad.t - 1 || y > H - pad.b + 1) continue;
+    ctx.strokeStyle = "#1c2632";
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillText(lab, pad.l - 6, y);
+  }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  ctx.fillText(xlab, (pad.l + W - pad.r) / 2, H - pad.b + 5);
+  ctx.save(); ctx.translate(11, (pad.t + H - pad.b) / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillText(ylab, 0, 0); ctx.restore();
+}
+
+function drawMarginPlot() {
+  const cv = document.getElementById("p1"), ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const e = cur(), fs = frames();
+  if (!fs.length) return;
+  const pad = { l: 46, t: 12, r: 10, b: 26 };
+  const T = fs[fs.length - 1].t || 1;
+  const yLo = -30, yHi = 32;
+  const X = (t) => pad.l + (W - pad.l - pad.r) * (t / T);
+  const Y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - yLo) / (yHi - yLo));
+
+  axis(ctx, W, H, pad, [0, T], [yLo, yHi], "t / s", "余量 mm",
+    [[-25.25, "−25"], [-20.4, "−20"], [0, "0"], [20.4, "+20"], [25.25, "+25"]]);
+
+  /* the two budget bands (behind everything else) */
+  ctx.fillStyle = "rgba(60,194,159,.10)";
+  ctx.fillRect(pad.l, Y(20.4), W - pad.l - pad.r, Y(0) - Y(20.4));
+  ctx.fillStyle = "rgba(255,122,99,.07)";
+  ctx.fillRect(pad.l, Y(0), W - pad.l - pad.r, Y(-20.4) - Y(0));
+  ctx.setLineDash([4, 3]); ctx.strokeStyle = "#55697e";
+  for (const v of [20.4, -20.4, 25.25, -25.25]) {
+    ctx.beginPath(); ctx.moveTo(pad.l, Y(v)); ctx.lineTo(W - pad.r, Y(v)); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  /* margin is only meaningful near the plane: fade the far part */
+  const near2 = (f) => Math.abs(f.x) < 1.2;
+  ctx.beginPath();
+  fs.forEach((f, i) => { const x = X(f.t), y = Y(Math.max(yLo, Math.min(yHi, f.mg)));
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.strokeStyle = "#6aa2ff"; ctx.globalAlpha = .28; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  let started = false;
+  fs.forEach((f, i) => {
+    if (!near2(f)) { started = false; return; }
+    const x = X(f.t), y = Y(Math.max(yLo, Math.min(yHi, f.mg)));
+    started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    started = true;
+  });
+  ctx.strokeStyle = "#6aa2ff"; ctx.lineWidth = 1.8; ctx.stroke();
+
+  /* crossing point */
+  if (e.cross) {
+    const cx = X(e.cross.t), cy = Y(Math.max(yLo, Math.min(yHi, e.cross.mg)));
+    ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7);
+    ctx.fillStyle = OUTCOL[e.outcome]; ctx.fill();
+    ctx.strokeStyle = "#0e131a"; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.font = "10.5px ui-monospace,monospace"; ctx.fillStyle = OUTCOL[e.outcome];
+    ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+    ctx.fillText(`${e.cross.mg.toFixed(1)} mm`, cx - 7, cy - 3);
+  }
+
+  /* playhead */
+  const f = fr();
+  const hx = X(f.t);
+  ctx.strokeStyle = "#ffffff"; ctx.globalAlpha = .35; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, H - pad.b); ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath(); ctx.arc(hx, Y(Math.max(yLo, Math.min(yHi, f.mg))), 3.4, 0, 7);
+  ctx.fillStyle = "#fff"; ctx.fill();
+}
+
+function drawFunnelPlot() {
+  const cv = document.getElementById("p2"), ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const e = cur(), fs = frames();
+  if (!fs.length) return;
+
+  /* symmetric extent: show the aperture plus the whole approach spread */
+  let ext = 0.075;
+  for (const f of fs) ext = Math.max(ext, Math.abs(f.y), Math.abs(f.z));
+  const start = fs[0];
+  ext = Math.max(ext, Math.abs(start.y), Math.abs(start.z));
+  ext = Math.min(ext * 1.08, 4.2);
+  const cx = W / 2, cy = H / 2, S = Math.min(W, H) / (2 * ext);
+
+  /* aperture */
+  ctx.fillStyle = "rgba(227,168,50,.10)";
+  ctx.strokeStyle = "#e3a832"; ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.rect(cx - (F.w / 2) * S, cy + (F.h / 2) * S, F.w * S, -(F.h * S));
+  ctx.fill(); ctx.stroke();
+
+  /* axes */
+  ctx.strokeStyle = "#1c2632"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(W, cy);
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
+
+  /* path */
+  ctx.beginPath();
+  fs.forEach((f, i) => { const x = cx + f.y * S, y = cy - f.z * S;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.strokeStyle = "#33506e"; ctx.lineWidth = 1.2; ctx.stroke();
+
+  /* travelled part */
+  ctx.beginPath();
+  for (let i = 0; i <= Math.min(st.fi, fs.length - 1); i++) {
+    const f = fs[i], x = cx + f.y * S, y = cy - f.z * S;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.strokeStyle = "#6aa2ff"; ctx.lineWidth = 2; ctx.stroke();
+
+  /* silhouette at crossing */
+  if (e.cross && e.cross.Rb) {
+    const Rb = e.cross.Rb;
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i++) {
+      const th = 2 * Math.PI * i / 48, dy = Math.cos(th), dz = Math.sin(th);
+      const xb = [Rb[0][0], Rb[1][0], Rb[2][0]], yb = [Rb[0][1], Rb[1][1], Rb[2][1]],
+            zb = [Rb[0][2], Rb[1][2], Rb[2][2]];
+      const dxb = dy * xb[1] + dz * xb[2], dyb = dy * yb[1] + dz * yb[2], dzb = dy * zb[1] + dz * zb[2];
+      const h = B.arm * (Math.abs(dxb) + Math.abs(dyb))
+        + B.prop_r * Math.sqrt(Math.max(1 - dzb * dzb, 1e-6)) + (B.thickness / 2) * Math.abs(dzb);
+      const y = (e.cross.eu / MM) + h * dy, z = (e.cross.ev / MM) + h * dz;
+      const X = cx + y * S, Y = cy - z * S;
+      i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(60,194,159,.20)"; ctx.fill();
+    ctx.strokeStyle = "#3cc29f"; ctx.lineWidth = 1.6; ctx.stroke();
+  }
+
+  /* current silhouette */
+  const f = fr();
+  if (Math.abs(f.x) < 2.2) {
+    ctx.beginPath();
+    for (let i = 0; i <= f.sil.length; i++) {
+      const q = f.sil[i % f.sil.length];
+      const X = cx + (f.y + q[0] / MM) * S, Y = cy - (f.z + q[1] / MM) * S;
+      i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
+    }
+    ctx.strokeStyle = "#3cc29f"; ctx.lineWidth = 1.2; ctx.setLineDash([3, 2]); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  /* current position */
+  ctx.beginPath(); ctx.arc(cx + f.y * S, cy - f.z * S, 3.6, 0, 7);
+  ctx.fillStyle = "#6aa2ff"; ctx.fill();
+  ctx.strokeStyle = "#0e131a"; ctx.lineWidth = 1.2; ctx.stroke();
+
+  /* scale label */
+  ctx.font = "10.5px ui-monospace,monospace"; ctx.fillStyle = "#8d9bab";
+  ctx.textAlign = "left"; ctx.textBaseline = "top";
+  ctx.fillText(`±${(ext * MM).toFixed(0)} mm`, 8, 8);
+  ctx.textAlign = "right";
+  ctx.fillText(`起点 (${(start.y * MM).toFixed(0)}, ${(start.z * MM).toFixed(0)}) mm`, W - 8, 8);
+}
+
+/* ------------------------------------------------------------------ UI */
+function buildChips() {
+  const box = document.getElementById("chips");
+  box.innerHTML = "";
+  D.episodes.forEach((e, i) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.setAttribute("aria-pressed", i === st.ep ? "true" : "false");
+    const d0 = e.frames.length ? Math.hypot(e.frames[0].x, e.frames[0].y, e.frames[0].z) : 0;
+    b.innerHTML = `<i style="background:${OUTCOL[e.outcome] || "#888"}"></i>` +
+      `#${i + 1} · ${d0.toFixed(1)} m · ${OUTNAME[e.outcome] || "?"}` +
+      (e.cross ? ` · ${e.cross.mg.toFixed(0)} mm` : "");
+    b.onclick = () => selectEp(i);
+    box.appendChild(b);
+  });
+}
+
+function buildPresets() {
+  const box = document.getElementById("presets");
+  box.innerHTML = "";
+  PRESETS.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.textContent = p;
+    b.setAttribute("aria-pressed", i === st.preset ? "true" : "false");
+    b.onclick = () => { st.preset = i; buildPresets(); render(); syncHash(); };
+    box.appendChild(b);
+  });
+}
+
+function selectEp(i) {
+  st.ep = i; st.fi = 0; st.acc = 0;
+  const n = frames().length;
+  const sc = document.getElementById("scrub");
+  sc.max = Math.max(0, n - 1); sc.value = 0;
+  buildChips(); render(); syncHash();
+}
+
+/* #ep=3&f=120&p=4  -> deep link to a specific episode / frame / preset */
+function syncHash() {
+  history.replaceState(null, "", `#ep=${st.ep}&f=${st.fi}&p=${st.preset}`);
+}
+function loadHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  const ep = +h.get("ep") || 0;
+  st.preset = Math.min(PRESETS.length - 1, Math.max(0, (+h.get("p") || 0)));
+  st.ep = Math.min(D.episodes.length - 1, Math.max(0, ep));
+  st.fi = Math.min(frames().length - 1, Math.max(0, (+h.get("f") || 0)));
+  document.getElementById("scrub").max = frames().length - 1;
+}
+
+/* ------------------------------------------------------------------ loop */
+function render() {
+  applyCamera();
+  drawScene();
+  drawCam();
+  drawTelemetry();
+  drawMarginPlot();
+  drawFunnelPlot();
+  const f = fr(), fs = frames();
+  document.getElementById("clock").textContent = f.t.toFixed(2) + " s";
+  document.getElementById("frameno").textContent = `${st.fi + 1}/${fs.length}`;
+  document.getElementById("scrub").value = st.fi;
+}
+
+function tick(ts) {
+  if (!st.last) st.last = ts;
+  const dt = Math.min(0.1, (ts - st.last) / 1000);
+  st.last = ts;
+  if (st.playing) {
+    st.acc += dt * st.speed * 30;      // 30 control frames per second = real time
+    const n = frames().length;
+    if (st.acc >= 1) {
+      const step = Math.floor(st.acc);
+      st.acc -= step;
+      st.fi += step;
+      if (st.fi >= n) {
+        st.fi = n - 1;
+        st.playing = false;
+        document.getElementById("play").textContent = "播放";
+      }
+      render(); syncHash();
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+/* ---------------------------------------------------------------- boot */
+function resize() {
+  const r = sceneEl.getBoundingClientRect();
+  renderer.setSize(r.width, r.height, false);
+  camera.aspect = r.width / r.height;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", () => { resize(); render(); });
+
+document.getElementById("play").onclick = (ev) => {
+  if (st.fi >= frames().length - 1) st.fi = 0;
+  st.playing = !st.playing;
+  ev.target.textContent = st.playing ? "暂停" : "播放";
+  st.last = 0;
+};
+document.getElementById("scrub").oninput = (ev) => {
+  st.fi = +ev.target.value; st.playing = false;
+  document.getElementById("play").textContent = "播放";
+  render(); syncHash();
+};
+const SPEEDS = [1, 0.5, 0.25, 2, 4];
+let sp = 0;
+document.getElementById("spd").onclick = (ev) => {
+  sp = (sp + 1) % SPEEDS.length;
+  st.speed = SPEEDS[sp];
+  ev.target.textContent = st.speed.toFixed(2).replace(/0$/, "") + "×";
+};
+addEventListener("keydown", (ev) => {
+  if (ev.key === " ") {
+    ev.preventDefault(); document.getElementById("play").click(); return;
+  }
+  if (ev.key === "ArrowRight") { st.fi = Math.min(frames().length - 1, st.fi + 1); st.playing = false; render(); syncHash(); }
+  if (ev.key === "ArrowLeft") { st.fi = Math.max(0, st.fi - 1); st.playing = false; render(); syncHash(); }
+  const n = parseInt(ev.key);
+  if (n >= 1 && n <= PRESETS.length) { st.preset = n - 1; buildPresets(); render(); syncHash(); }
+});
+
+document.getElementById("meta").innerHTML =
+  `策略 <span style="color:#6aa2ff">${D.meta.ckpt}</span> · ${D.meta.cfg}<br>` +
+  `起点 ${D.meta.dmin}–${D.meta.dmax} m · fresh start · 完整 horizon<br>` +
+  `评测种子 ${D.meta.seed} · ${D.meta.n} 段 · ${D.meta.frames_total} 帧`;
+
+document.getElementById("story").innerHTML =
+  `这些轨迹是把<b style="color:#e6ecf3">真实策略</b>放进 <code>GapEnv</code> 跑出来的，` +
+  `不是示意动画：位置来自 <code>env.s.p</code>，门来自 <code>env.p_G/R_G</code>，` +
+  `绿色投影用 <code>env._aperture</code> 的同一个支撑函数算的，` +
+  `相机面板画的是 <code>env.perc</code> 实际给出的四角像素。` +
+  `结局计数与 <code>train/bptt.evaluate</code> 逐位一致（<code>tools/check_replay.py</code>）。<br><br>` +
+  `门内净宽 140 mm，机体横向投影 <b style="color:#e6ecf3">89.5 mm</b>（yaw 0°）/ ` +
+  `<b style="color:#e6ecf3">110.0 mm</b>（yaw 45°）。` +
+  `所以余量只有 ±25 mm 量级，实际飞行姿态下约 ±20.4 mm。<br><br>` +
+  `切到 <b>“过门特写”</b> 看最后 30 cm：绿色就是那 ±20 mm。` +
+  `切到 <b>“机载”</b> 看门怎么从一个点长满画面——12 m 处它只有约 17 个处理像素宽，` +
+  `这也是为什么远距只能做色块、给不出法向。`;
+
+/* size the camera canvas to its CSS box */
+const camBox = document.getElementById("camwrap");
+const fitCam = () => {
+  const r = camBox.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio, 2);
+  camCv.width = Math.round(r.width * dpr);
+  camCv.height = Math.round(r.height * dpr);
+};
+addEventListener("resize", () => { fitCam(); render(); });
+
+fitCam(); resize(); buildChips(); buildPresets();
+if (location.hash) { loadHash(); buildChips(); buildPresets(); }
+else { st.ep = 0; st.fi = 0; }
+document.getElementById("scrub").max = frames().length - 1;
+document.getElementById("scrub").value = st.fi;
+render();
+if (!location.hash) { st.playing = true; }   // a shared deep link opens paused at that frame
+requestAnimationFrame(tick);
+</script>
+</html>

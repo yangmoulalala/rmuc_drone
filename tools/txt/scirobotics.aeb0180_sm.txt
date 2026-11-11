@@ -1,0 +1,959 @@
+Supplementary Materials for
+Precise aggressive aerial maneuvers with sensorimotor policies
+Tianyue Wu et al.
+Corresponding author: Fei Gao, fgaoaa@zju.edu.cn
+Sci. Robot. 11, eaeb0180 (2026)
+DOI: 10.1126/scirobotics.aeb0180
+
+The PDF file includes:
+Supplementary Methods
+Figs. S1 to S15
+Tables S1 to S4
+Algorithm S1
+Legends for movies S1 to S5
+References (65–70)
+Other Supplementary Material for this manuscript includes the following:
+Movies S1 to S5
+Data file S1
+
+Supplementary Methods
+Problem formulation
+We formulate the control problem addressed in this research in this section. The quadrotor vehicle is
+modeled as a single rigid body. The collider C(·) of this rigid body, which depends on its current state
+xk in the special Euclidean group (SE(3)), is used to determine whether a collision occurs between
+the quadrotor and its environment. The quadrotor is treated as a discrete-time dynamical system
+with continuous states and control inputs. The objective of this control problem is to determine the
+optimal control sequence that guides the quadrotor through a plane P g without collision. A closed
+region with geometry G forms the only passable space on the plane, referred to as the gap in this
+research. Accordingly, the free space is divided into three distinct components: the passable region
+F g on P g , the initial space F 0 where the quadrotor starts, and the target region F 1 . These spatial
+relations are illustrated in Fig. S7.
+Since the passable region on the plane can be quite narrow, the quadrotor must adjust its attitude
+to leverage a momentary tilted attitude and its asymmetric body geometry to traverse the plane
+without collision. The goal of this research is to develop closed-loop policies to solve this control
+problem, which is formulated as follows:
+∃ T < ∞, subject to:
+x0 = xinit , xk+1 = xk + f (xk , uk ),
+C (xk ) ∈ F := F g ∪ F 0 ∪ F 1 , ∀k,
+
+(1)
+
+C (x0 ) ∈ F 0 , C (xT ) ∈ F 1 ,
+uk ∼ π(·|o0:k ).
+Here, f (·) is the system’s discrete-time dynamics function, {uk } is the control sequence along time
+as the decision variable, π is the policy for decision-making conditioned on historical observations
+o0:k .
+
+Reward Formulas
+We formulate the reward function based on the geometric relationship illustrated in Fig. S7.
+Specifically, we define a coordinate axis X g that is perpendicular to the plane of the gap to be
+traversed. For consecutive gap traversal, X g represents the coordinate axis established on the gap
+to be traverse next. The origin of this axis, denoted as Og , is the point where the axis intersects the
+gap plane. The reward function after each control step is the sum of the following components.
+Traversing reward
+
+
+λtraver · I |xgk | ≤ lC and C (xk ) ∈ F · (min(lC , xgk ) − max(−lC , xgk−1 )),
+
+(2)
+
+where I [·] is the indicator function, xg represents the 1-axis coordinate along the X g axis, and lC > 0
+is a threshold determined by the size of the collider, which is set to 0.2m in our implementation.
+Rather than rewarding only upon full traversal, the agent can earn this reward when the quadrotor is
+either close to or actively traversing the gap plane. For rolled gap traversal, we set λtraver as 10, while
+
+for pitched gap traversal, λtraver = 10 · cθ to scale this reward, where cθ = exp(−|θk − θg | 20°).
+We add the specialized factor cθ to encourage the quadrotor to pitch the vehicle to adapt to the
+tilted angle of the gap; otherwise, training tends to result in a conservative policy. We analyze the
+difference between pitched gap traversal and the rolled one: the quadrotor can still successfully
+pass through the gap with a relatively large pitch misalignment, whereas the traversal demonstrates
+lower tolerance for roll misalignment.
+Shaping reward
+λshaping · I [xgk < 0] · (∥pk−1 − pg ∥ − ∥pk − pg ∥) ,
+
+(3)
+
+where pg is the geometric center of the passable region to be traversed next and λshaping = 0.3.
+Smoothness penalty
+−
+
+4
+X
+i=1
+
+(i)
+
+λmag(i) ak
+
+−
+
+4
+X
+i=1
+
+(i)
+
+(i)
+
+λvar(i) ak − ak−1 ,
+
+(4)
+
+where λmag (i) , λvar (i) greater than 0 are the penalty coefficients for the magnitude and variation
+of action components. These penalties are used to encourage a natural and smooth motion. In our
+implementation, [λmag (0) , λmag (1) , λmag (2) , λmag (3) ] = [0.04/(m/s2 ), 0.05/rad, 0.04 /rad, 0.02/rad], and
+[λvar (0) , λvar (1) , λvar (2) , λvar (3) ] = [0.06/(m/s2 ), 0.015/rad, 0.01/rad, 0.00/rad].
+Distillation regularization
+
+
+b|x
+b|x
+λdistill · I xgk < −lapproach · (⟨ν k , ν gk ⟩ − ⟨ν k−1 , ν gk−1 ⟩),
+
+(5)
+
+where ν b|x represents the direction of the quadrotor’s body x-axis (the directed centerline of the
+field of view, or FoV), and ν g denotes the direction pointing from the quadrotor’s body to the center
+of the gap geometry. In our implementation, λdistill is set as 0.15 for rolled gap traversal and 0.1 for
+the pitched one. The parameter lapproach is a manually defined threshold used to switch between this
+reward and the subsequent regularization reward. In our implementation, lapproach is set to 0.6m,
+though values in the range of 0.4m to 0.8m yield similar performance. This term keeps the gap
+within the FoV during approach, reducing the observation discrepancy between gap-point and pixel
+inputs at distillation time.
+Approaching and traversing regularization
+
+
+
+b|x
+b|x
+I xgk ≥ −lapproach · (λv (⟨v k , ng ⟩ − ⟨v k−1 , ng ⟩) − λθ |θk − θg | − λψ |ψk − ψ g |),
+
+(6)
+
+b|x
+
+where v k represents the quadrotor’s velocity in the body frame, and ng is the normalized vector
+indicating the positive direction of X g . This term regularizes approach and traversal behavior:
+the quadrotor is expected to traverse the gap with a velocity perpendicular to the gap plane while
+maintaining its nose oriented toward the plane. Without this specification, the quadrotor’s behavior
+can result in a larger discrepancy between the success rates observed in real-world experiments and
+simulations. In our implementation, for rolled gaps, λv is set as 0.375, and λθ and λϕ are set as 0.25
+and 0.5, respectively, where the unit of the angle in this formula is rad. For pitched gap traversal,
+these weights are 0.8 times the above values.
+
+Quadrotor dynamics model
+The quadrotor is considered a rigid body that is actuated by four propellers, which generate four
+parallel lift forces f1 , f2 , f3 , and f4 . The state of the quadrotor is described by s = [p, q, v, ω], and
+its simplified kinematic equations are expressed as:
+ṗ = v, v̇ = R(q)(z B − f drag ) + g,
+1
+q̇ = [ω]× · q, ω̇ = J−1 (τ − ω × Jω).
+2
+
+(7)
+
+Here, p, v, and q = [qw , qx , qy , qz ] denote the position, linear velocity, and unit quaternion of the
+quadrotor expressed in the world frame, respectively. R(q) represents the rotation matrix computed
+from quaternion q. ω = [ωx , ωy , ωz ] is the body rate of the quadrotor. The notation [·]× indicates
+the skew-symmetric matrix form of a vector. g = [0, 0, −9.81]T is the constant gravitational
+acceleration, and J is the inertia matrix. z B = [0, 0, T ]T represents the mass-normalized thrust
+in the quadrotor’s body frame, and τ = [τx , τy , τz ] is the body torque. Once the mass-normalized
+lift forces [f1 , f2 , f3 , f4 ] are determined, the collective thrust T and body torque τ can be directly
+calculated using the Newton-Euler equations. In our simulation, the drag force f drag is modeled
+as f drag = d ⊙ v b + k ⊙ |v b | ⊙ v b , where d = [dx , dy , dz ]T and k = [kx , ky , kz ]T are the linear
+and quadratic drag coefficient vectors, respectively, v b is the linear velocity in the quadrotor’s body
+frame, |v b | = [|vbx |, |vby |, |vbz |]T denotes the element-wise absolute value, and ⊙ represents the
+Hadamard (element-wise) product.
+
+Low-Level control of the quadrotor system
+Collective thrust and bodyrates control interface
+In the presented system, the control commands the policy output are the collective thrust and
+bodyrates, a widely used interface that is supported by the common flight controllers. This control
+interface is demonstrated to not only exploit the maneuverability of the system without position or
+velocity feedback, but also facilitates the sim-to-real transfer compared to direct control of the singlemotor thrust (64). In particular, in the presented system, the onboard computer transmits the desired
+thrust T to the PX4 flight controller as a throttle T̂ ∈ [0, 1]. A precise thrust mapping relationship is
+
+then devised for each aircraft, modified from the official PX4 Autopilot documentation (36), which
+is presented in the following.
+T = λ1 V
+
+λ2
+
+
+
+2
+
+
+
+λ3 T̂ + (1 − λ3 )T̂ ,
+
+(8)
+
+where V is the current battery voltage and λi for i = 1, 2, 3 is the system parameters to be calibrated.
+Accurate calibration of λi is crucial, as the policy outputs mass-normalized thrust in simulation but
+requires throttle conversion for real-world execution.
+We implement a thrust model calibration technique as follows. Incremental payloads are attached
+to the drone, and the voltage and throttle under hover conditions controlled by a ProportionalIntegral-Derivative (PID) controller are recorded continuously, from a fully charged state to battery
+depletion. At a hovering state, the drone’s weight is considered the effective thrust. Then, we employ
+MATLAB’s curve fitting toolbox (https://www.mathworks.com/products/curvefitting.html) to fit
+the parameters. The specific parameters and the fitting results are shown in Fig. S8.
+Optical flow-based control in recovery mode
+We use Position Mode of the PX4 Autopilot flight controller (36) to achieve attitude recovery and
+hovering. The optical flow module, including a downward-facing camera and Time of Flight (ToF)
+distance sensor, is required by the flight controller firmware.
+
+Quadrotor platform setup
+The quadrotor features a 250 mm wheelbase diameter and has a total mass of 820 g. It is powered by
+four F60PROV brushless motors rated at 2550 KV (kv2550. https://store.tmotor.com/product/f60p
+rov-fpv-motor.html), each paired with 5-inch propellers to achieve a thrust-to-weight ratio of 5.81.
+The aircraft incorporates an NxtPX4v2 flight controller (https://micoair.cn/docs/nxtpx4) integrated
+with a four-in-one electronic speed controller (http://www.hikrc.com/pd.jsp?fromColId=103&id=62
+# pp=103 435) rated for up to 60A continuous current. For perception, the system employs a
+Hikrobotics MV-CB013-A0UM-S monocular camera (https://www.hikrobotics.com/cn/machinevis
+ion/productdetail/?id=9706) and an Upixels optical flow sensor with integrated time-of-flight
+(ToF) ranging capability (http://www.upixels.com/hnyx2019/vip doc/15917119.html). We select
+
+NVIDIA Orin NX (37), a computer tailored for embedded and edge systems, as the onboard
+computer to implement the control policy.
+
+Procedure of informed reset
+To reset the quadrotor to informative states at the start of an episode, we first construct an offline
+dataset containing states generated through trajectory optimization (12). Specifically, this dataset is
+created by uniformly sampling the gap’s pose and the quadrotor’s initial position within the defined
+task space, ensuring comprehensive coverage of the entire task space. We observe that the employed
+trajectory optimization method is highly effective in planning feasible and smooth trajectories in
+most cases for single-gap traversal, using a conservatively designed SFC visualized in Fig. S9.
+More specifically, the SFC consists of 2n + 1 polyhedrons that constrain the 2n + 1 segments of
+the resulting polynomial trajectory, where n is the number of gaps to be traversed. All trajectories
+are generated with zero initial velocity, as we observe that non-zero velocities can cause trajectory
+distortion and infeasibility due to the local nature of the optimizer and the optimization formulation
+of the SE(3) planner (12).
+After constructing the informative state dataset, we introduce a probability p = 0.5 for the
+training program to randomly sample a state as the quadrotor’s initial state, including its position,
+velocity, and attitude, along a trajectory in the dataset, with the corresponding gap pose.
+
+Validation under learned segmentation as noisier landmark observations
+The main results rely on illuminated frames for robust color-threshold segmentation, limiting
+applicability to simplified settings that allows focused validation of the end-to-end control approach.
+To evaluate robustness under more realistic perceptual conditions, we test the same policy on a
+non-illuminated rectangular gap in visually diverse backgrounds where color segmentation fails.
+Selected rollouts are shown in Movie S5.
+A lightweight segmentation model consisted of MobileNetv3 encoder (65) and Atrous Spatial
+Pyramid Pooling (ASPP) module (66) is trained and deployed for the experiments. The network is
+ported to TensorRT, and inference takes an average of 4 ms on the onboard device. As the deployment environments are unseen during model training and the labeled data is limited, the learned
+
+segmentation produces notably imperfect outputs like larger mask edge errors, false positives from
+background clutter (the top panel of Fig. S2B), and occasional incomplete landmark observations
+(the middle and bottom panels of Fig. S2B) compared to the illuminated-gap setup.
+Results presented in Fig. S2C demonstrate that at a relatively close range (2-4 meters), the policy
+succeeds in most trials with noisy masks with the gap’s orientation equal to or greater than 60°.
+At longer ranges or under skewed perspectives, however, failures increase as segmentation quality
+degrades, leading to suboptimal early-phase trajectories whose errors accumulate into the final
+traversal. Nevertheless, these results validate that the learned control behaviors tolerate realistic
+segmentation noise, a necessary prerequisite for extension to more general perception systems.
+
+Segmentation model implementation
+Network architecture
+Our network adopts an encoder-decoder architecture for real-time gap segmentation on resourceconstrained devices, as illustrated in Fig. S3. It comprises a MobileNetV3-Small (65) backbone (in
+particular, mobilenet v3 small implemented in PyTorch) , a simplified ASPP module (66) with
+five parallel branches, and a decoder that fuses high-level ASPP features with low-level backbone
+features.
+Training
+The model is supervised with a multi-component loss function combining Cross-Entropy (CE) loss,
+Morphological loss, and Dice loss with weights of 1.0, 0.1, and 0.3, respectively. The Morphological
+loss computes Mean Squared Error (MSE) between morphologically-transformed predictions and
+targets, where erosion is implemented as -max pool2d(-x) and dilation as max pool2d(x) using
+a 5×5 kernel, then combined Morphological loss as Lmorph = 0.5 · Lerosion + 0.5 · Ldilation . The Dice
+loss optimizes the Dice coefficient with a smoothing factor of 1e-5. The model is optimized using
+the Adam optimizer with a fixed learning rate of 0.0005 over 400 epochs. Training employs a batch
+size of 128.
+
+Implementation and discussion of the baseline systems
+Implementation
+The trajectory optimization method in Baseline 1 (12) is previously described in the Procedure of
+Informed Reset section, which is implemented using the open-source code (https://github.com/ZJUFAST-Lab/GCOPTER). The maximum speed constraint and bodyrate constraint are aligned with
+the demonstrated policies in the Result section. The tracking controller is implemented as in (67),
+which is a carefully tuned PID controller.
+The approach trajectory (see Section II-C of (14)) generation method in Baseline 2 is implemented with the open-source code (https://github.com/markwmuller/RapidQuadrocopterTrajectori
+es), the official implementation of the trajectory planner employed (42). This planner requires the
+specification of an initial state, a terminal state, and the trajectory execution time. Dynamic constraints, including maximum and minimum thrust as well as bodyrate limits, cannot be imposed
+during trajectory optimization. Therefore, the approach to finding feasible trajectories involves
+sampling execution times and verifying trajectory feasibility. In our implementation, we design a
+sampling method as follows: given an initial execution time guess tapproach , the planner samples
+between αmin and αmax times of tapproach at a resolution of r. The initial value of tapproach , that is,
+the execution time of the first planned trajectory, is manually tuned. Subsequently, the planner sets
+tapproach ’s initial value to the remaining execution time of the currently executed trajectory at the
+current timestamp when replanning is triggered. If no feasible trajectory is found within this time
+window, the controller continues to execute the last trajectory. Replanning is attempted immediately
+after each visual feedback update. In the planner, the feasible net thrust range is set from 0.41 (4
+m/s²) to 2.04 (20 m/s²) times the acceleration due to gravity, while bodyrate is set at 8 rad/s.
+This limit is chosen because we observe that 6 rad/s notably constrained the system’s replanning
+capability. Throughout all experiments, αmin and αmax are set to 50% and 200%, respectively, and
+r is 5%. The traverse trajectories are generated by solving the problem (6) in (14) using the NLopt
+library (http://ab-initio.mit.edu/nlopt). The parameters v0,max and dmin are set as 4 m/s and 0.3 m,
+respectively. The trajectories are tracked using the same PID controller as in Baseline 1.
+Both state estimation approaches, motion capture-based and vision-based, operate within an
+absolute global coordinate frame. For the motion capture system, this frame is established by
+
+the motion capture infrastructure; for vision-based estimation, it is defined relative to the static
+gap landmark. Each system provides 6D pose estimates (by motion capture system or the PnP
+algorithm implemented in OpenCV (https://opencv.org/)) that are fused with onboard IMU data
+using Extended Kalman Filtering (EKF) similar to (68). The fusion produces estimates of position,
+velocity, and yaw angle. Roll and pitch estimates, however, are obtained directly from the flight
+controller’s onboard IMU processing without fusion. These direct roll and pitch estimates are treated
+as sufficiently accurate, as experimental observations show they differ from motion capture-fused
+attitude measurements by less than 1° on average, indicating these attitude components are not the
+dominant error source in the system.
+A discussion on the trajectory generation methods
+Both planners face fundamental trade-offs that constrain their online planning capabilities. Wang et
+al.’s planner (12) formulates the problem under full SE(3) constraints but requires numerical optimization on a nonconvex optimization whose quality depends on manually designed corridors and
+the optimization’s initial guess. As a result, solution quality is severely influenced by the corridor
+design and can easily fail with a non-zero initial velocity and acceleration. The trajectory planning
+method employed in Falanga’s system (42) achieves efficient computation by specifying a termination state without explicitly imposing collision-avoidance and dynamical feasibility constraints,
+while such a formulation inherently fails to guarantee the solution’s feasibility.
+To investigate the planning limitations of (14), we simulate the planner under varying state
+estimation noise levels, motivated by the experimental findings in the Performance Evaluation
+with Reference Baseline Systems section. Following (14), state estimation uncertainty is modeled to
+increase quadratically with distance from the gap. Simulation results (Fig. S10) reveal that even when
+considering only position and yaw estimation inaccuracy, the planned trajectories themselves can
+result in collisions with the gap frame without trajectory tracking errors. The collision probability
+increases with longer initial distances from the gap, larger gap orientation angles, and higher noise
+levels. This failure mode arises because the planning formulation cannot generate dynamically
+feasible corrective trajectories when attempting to leverage the improved state estimates available
+near the gap where visual accuracy is highest. Consequently, the system must rely on the last
+successfully computed trajectory, which is planned at a greater distance where state estimates
+
+contain more uncertainty and may be not a collision-free trajectory.
+
+Ablation study in position-only constrained setup
+In this section, we trained privileged-information-based policies with only positional constraints
+in a consecutive traversal scenario, mimicking standard drone racing setups. Specifically, we set
+the centers of the positional constraint ranges to coincide with the centers of the narrow gaps in
+Tracks 4 and 5 (detailed in the Table S1). The drone’s center is constrained within a 5cm radius ring
+when passing through the gate plane, corresponding to the tolerance along the quadrotor’s height
+during narrow gap traversal. We evaluated this position-only constrained policy both in its native
+training setting and in the consecutive narrow gap scenario and also the gap traversal policies in
+these position-only constrained track.
+Results (Fig. S10) demonstrate that position-only constrained policies fail to traverse most
+narrow gaps, with the sole exception of the first gap on Track 5, and are unable to complete a
+gap track. This single highly successful gap traversal (as noted in Fig. S10(B)) occurs largely by
+coincidence: despite the policy’s unawareness of the full SE(3) constraints, the drone’s traversal
+pose happens to closely match the gap’s tilted orientation, with attitude errors often within 10°.
+However, when attempting the second or third narrow gaps on Track 5, attitude errors frequently
+reach 20°, resulting in failure. Conversely, policies trained strictly under narrow-gap geometric
+constraints exhibit considerable success rates when evaluated on tracks requiring only positional
+constraints. Failures in this reverse evaluation primarily occur because the SE(3)-constrained
+policies learn a wider displacement tolerance along the gap’s long edge, causing some otherwise
+successful trajectories to violate the strict 5 cm positional constraint at the center.
+
+HIL experiments on varying gap sizes
+We also conduct hardware-in-the-loop experiments configuring gaps of varying dimensions to
+compare privileged information-based policies, vision-based policies, and Baseline 1. Fig. S12
+displays the statistical success rates for each method in different setups (detailed in the figure
+caption).
+
+How tight is too tight for the SE(3) constraints?
+We can characterize the tightness of the SE(3) constraints by the size of the navigable geometric
+region and the magnitude of the gap’s tilt angle. By comparing the performance of the RL policies
+against the trajectory planner baseline using privileged states, we observe in Fig. S12 that the success
+rates of both systems are sensitive to constraint tightness. Under relatively loose constraints, that
+is, with the 23cm×69cm gap, the performance difference between the two approaches is minimal;
+when the gap dimensions are reduced to 14cm×42cm with an 80°tilt, both systems fail completely.
+However, for the Baseline 1, a gap of 17cm×51cm already proves excessively stringent, while the
+RL policy maintains far better performance in this regime. This indicates that the threshold for “too
+tight” differs substantially between the methods.
+What primarily contributes to the traversal challenge: SE(3) constraints, vision, or both?
+By comparing the middle and right panels of Fig. S12, we observe that while vision-based and
+state-based RL policies perform similarly for the 23cm×69cm gap, their success rates diverge at
+60°and 80°tilts in the challenging 17cm×51cm setup. At the extreme 14cm×42cm dimension,
+both policies exhibit low success rates. These results indicate a compounded effect: as geometric
+constraints tighten progressively, the vision-based aspect of the task acts as the primary performance
+bottleneck, until the geometric constraints become so stringent that both approaches fail regardless
+of the sensing modality. Furthermore, comparing Fig. 7B and Fig. 7C reveals that relying only on
+onboard sensing negatively affects the traditional modular trajectory planner much more severely
+than it affects the learned policies.
+
+Implementation of simulation and domain randomization
+Dynamics and observation simulation method
+We develop our dynamics simulation for training based on the open-source Flightmare simulator (63), utilizing CPU multiprocessing to compute transition function during both the RL and distillation stages. Gap point observations and other state information required in the RL stage are generated using the CPU, while the binary image observations needed for the distillation stage are computed on the GPU, implemented with the NVIDIA Warp library (https://github.com/nvidia/warp).
+
+For non-curved gaps, such as rectangular or triangular gaps, we triangulate the gap instance and
+perform ray tracing with the Warp library. If the ray distance for a pixel is less than 10 meters, the
+pixel value is set to 1, indicating the pixel is on the gap mask; otherwise, the pixel value is set to 0.
+For curved gaps, such as elliptical or arch-shaped gaps, we create a large rectangular gap plane and
+perform ray tracing. A pixel value is set to 1 only if the intersection of the ray corresponding to the
+pixel and the plane satisfies the geometric equation of the gap.
+Implementation and parameters of domain randomization
+Perturbation force: At each control step, the program applies a random perturbation force with
+probability pf if the following conditions are met: first, no current perturbation force is being applied
+to the quadrotor, second, the quadrotor’s distance from the gap plane exceeds 1.5m, and, third the
+angular velocity of the quadrotor is below 3 rad/s. If a perturbation force is applied, it lasts 20 control
+steps. The perturbation force is generated by uniformly sampling a three-dimensional acceleration
+vector in the global frame af (in m/s2 ) within a range of (0, axmax ], (0, aymax ], and (0, azmax ] for
+the x, y, and z dimensions, respectively. In our implementation, this sampling method ensures
+that the perturbation effectively challenges the quadrotor’s control response without violating
+system constraints. In our implementation, for single gap traversal, pf = 0.1, axmax = 2m/s2 ,
+aymax = 1m/s2 , and azmax = 1m/s2 , for RL training, while axmax = 1.5m/s2 for the distillation stage.
+For consecutive gap traversal, in the distillation stage, pf = 0.05, axmax = 1m/s2 , aymax = 0.5m/s2 ,
+and azmax = 0.5m/s2 , while the parameter setup of the RL stage is consistent with the one of single
+gap traversal.
+Response randomization: Once the current response is computed according to the method in
+the Response simulation for the flight controller section, it is then multiplied with a random factor
+c := [c(0) , c(1) , c(2) , c(3) ]. The same c lasts for nc times of policy outputs, where nc is uniformly
+sampled from a range of [30, 90] in our implementation, until it is updated as a new value. The
+parameter representing response latency, that is, h(0) donating thrust latency, h(1) ∼ h(3) donating
+bodyrate latency, are randomized at 40%, 30%, respectively.
+Air drag: We largely randomize the air drag coefficients at 50%.
+
+Failure modes in dynamic gap traversal
+The Reactive dynamic gap traversal demonstrates that policies merely trained on static gaps can
+traverse moving gaps through reactive control, with performance largely enhanced by domain
+randomization during training. However, since the policy cannot predict future gap motion and
+is not explicitly trained on dynamic scenarios, its behavior is purely reactive—responding to
+instantaneous observations without anticipating motion patterns. This reactive nature reveals its
+fundamental limitations and creates exploitable failure modes.
+A critical failure case occurs when the gap’s motion pattern changes abruptly as the quadrotor
+approaches. While the policy can react to the updated gap position based on relative visual observations, the tight SE(3) constraints may prevent finding a feasible traversal solution when the
+change occurs too close to the gap. To demonstrate this, we design experiments where the gap
+moves laterally at constant velocity ∥vgap ∥ = 1 m/s along the y-axis until the quadrotor-gap distance
+decreases to threshold dmin , at which point the gap halts abruptly: vgap = I[d > dmin ] · [0, 1, 0] m/s,
+where I[·] is the indicator function and d is the distance between the gap center and the quadrotor.
+The gap maintains constant height throughout. Initial conditions match those in Fig. 3C. and Fig.
+S13 visualizes trajectories for different dmin .
+Results show that collision depends critically on when the motion change occurs. For large
+dmin (for instance, 2 m, middle panel in Fig. S13), the quadrotor has sufficient reaction time and
+distance to adapt its maneuvers, successfully traversing the now-stationary gap. For very small dmin
+(for instance, 0.5 m, rightmost panel), the motion change occurs so late that the quadrotor’s state
+remains well-aligned with the gap despite the halt, also enabling successful traversal. However,
+intermediate dmin values (for instance, 1 m, leftmost panel) create a critical failure zone: the motion
+change occurs close enough that geometric constraints prevent corrective maneuvering, yet far
+enough that the quadrotor’s position alignment is broken. This mismatch leads to collision with the
+gap plane.
+A second fundamental failure mode arises from the quadrotor’s limited directional control
+authority during traversal. When passing through narrow gaps at tilted orientations, the vehicle’s
+attitude constraints restrict acceleration to specific directions. Gaps moving fast inevitably cause
+positional constraint violations and collisions. As shown in Fig. 3C, successful traversal requires gap
+
+speeds below certain values for different tilted orientations of the gap. These speed limits represent
+fundamental boundaries of the reactive approach and cannot be overcome without explicit training
+or planning on specified high-speed dynamic scenarios.
+
+Failure modes in consecutive gap traversal
+Training failures in exploration from scratch
+As expected, when the feasible solution space become narrow in consecutive gap tracks, for instance,
+with narrower inter-gap spacing or larger orientation differences between adjacent gaps, RL training
+can fail to discover feasible policies even with informed reset (IR), as demonstrated in Fig. S14. This
+failure mode exposes a fundamental tension in RL for the precise aggressive flight problem at hand:
+as task difficulty increases, two effects compound—first, the planner itself struggles, providing
+lower-quality reference trajectories with more frequent collisions, and, second, the actual feasible
+solution space shrinks—that make exploration even harder.
+A pragmatic workaround is curriculum-based initialization: training a policy on a slightly
+easier track configuration that shares structural similarity, then use its weights to initialize training
+on the target track. Fig. S14 shows a successful example where this bootstrapping enables fast
+convergence. We postpone the description of experiment setup in the caption of Fig. S14. However,
+this approach lacks principled scalability because finding appropriate initialization policies requires
+manual trial-and-error, and the structural similarity requirements are poorly understood. Ultimately,
+scaling up training, developing principled curricula, or enhancing exploration capabilities of the
+training algorithm will be necessary.
+Deployment failures due to sim-to-real performance gap
+Even when policy training succeeds, policies may complete tracks in simulation yet fail in physical
+deployment. This failure mode becomes probable on tracks with refined behavior, such as Track 5
+in the Consecutive Narrow Gap Traversal section, which demands coordinated lateral corrections
+between gaps and attitude changes approaching 70°. Fig. S14 visualizes representative failure trials
+in HIL experiments.
+One of the reasons for the increased deployment fragility on consecutive tracks compared
+
+to single gap traversal can by temporal trajectory shift accumulation coupled with diminishing
+recovery margins. For instance, the quadrotor’s state after the first gap becomes an increasingly
+poor match for the simulated state distribution the policy is trained on, making subsequent gaps
+progressively more challenging. However, as evident from the trajectories, the simulation and real
+quadrotor states shows no substantial differences after traversing the first gap, yet failure occurs at
+the second gap or third gap. Therefore, we hypothesize another two contributing factors. First, the
+policy’s internal representation of the situation—maintained through recurrent processing of the
+observation history—may diverge between simulation and deployment even when instantaneous
+states appear similar due to distribution shift. Second, consecutive gap traversal inherently provides
+less room for error than single gap scenarios. When approaching a single gap, the policy can recover
+from small mistakes by adjusting the approach trajectory. However, in consecutive scenarios, the
+constrained exit states from the previous passed gap can narrow the feasible solution space for
+traversing the next gap. Under these circumstances, the influences of policies’ suboptimality on
+success is greatly magnified.
+
+Performance under different speed constraints
+The main results in this work are obtained with a soft speed constraint of 4 m/s (see the Reward
+Formulas section). To understand this choice, we evaluate policies trained under different speed
+limits: 3 m/s, 4 m/s, 5 m/s, and unconstrained (where peak speeds reach approximately 6.5 m/s).
+Both simulation and HIL results are presented in Fig. S15.
+The results reveal several notable patterns. The RL policies with privileged state information
+maintain consistently high success rates as speed limits are relaxed, indicating that precise maneuvering is achievable at higher speeds when accurate state feedback is available. However, the
+performance gap between vision-based distilled policies and RL policies widens progressively as
+speed increases. This degradation likely stems from two interrelated factors: First, the policy must
+infer motion information such as velocity from temporal visual sequences, but faster motion reduces
+the information can be captured per unit flight distance with a fixed observation frequency of 60
+Hz. Second, higher flight speeds reduce the temporal margins available for correcting trajectory
+deviations, thereby amplifying the influences of both perception uncertainty and imitation errors
+
+from the distillation process.
+As expected, real-world performance also degrades as speed increases. Beyond the policies’
+performance degradation in simulation, higher speeds amplify the effects of inaccurate system and
+sensor dynamics in the simulator under a low control tolerance. While domain randomization mitigates some of these effects, residual distribution mismatches become more consequential at elevated
+speeds. The chosen 4 m/s constraint thus represents a practical balance between demonstrating aggressive maneuvering capabilities and maintaining robust real-world deployment, primarily driven
+by vision system limitations and sim-to-real transfer considerations rather than fundamental control
+constraints.
+
+Policies unification
+In the Results section, we train separate policies for different task variants such as single gap
+traversal and consecutive gap traversal. In this section, we attempt to unify multiple policies. In the
+Traversal through a Rectangular Narrow Gap with Low Clearances section, we develop distinct
+RL policies for traversing rolled gaps and pitched gaps, as directly merging these two task spaces in
+RL training is challenging. Here we employ the well-known multi-expert distillation method (69)
+to distill the two RL policies and obtain a unified, deployable vision-based policy.
+During distillation, the student policy learns to mimic the appropriate expert based on the gap
+orientation: when encountering a rolled gap, it imitates the rolled-gap expert; for pitched gaps, it
+follows the pitched-gap expert. This approach can be extended to any number of task subsets by
+training corresponding expert policies.
+Simulation results are presented in Table S4. The unified policy achieves performance comparable to the separate specialist policies in most cases. However, at a pitch of 20°, we observe
+a relatively large drop in the success rate of the unified policy. We hypothesize this degradation
+likely occurs because moderately pitched gaps represent boundary regions between the two expert
+domains. At these boundaries, visual observations may sometimes be ambiguous, making it difficult
+for the unified policy to reliably determine which expert behavior to follow.
+
+Fig S1: Simulation trajectories of traversal through gaps with various geometries. Results are
+shown for gaps with ellipse shape (A), diamond shape (B), and arch shape (C).
+
+Fig S2: Narrow gap traversal with learned segmentation in different visual backgrounds.
+(A) Autonomous rollouts with 3 different visual backgrounds with different gap orientations. (B)
+Flawed segmentation results during flight, where the labeled numbers in the panels correspond to
+the snapshots of the quadrotor marked in (A). (C) Records of experimental success, with each point
+indicating the approximately measured horizontal (X-Y) starting position. Among these trials, the
+gap orientation is greater than or equal to 60° and the gap is positioned at (0,0), and the gap plane
+lies in x = 0 plane. Red points denote successful trials, whereas white indicate unsuccessful ones.
+
+Fig S3: The detailed neural network architecture of the lightweight segmentation model. “C”,
+“K”, “S”, and “P” are the input channel, kernel size, stride length, the padding, respectively, of the
+(2D) CNN. “BN” is batch normalization. “Avg Pooling” is global average pooling. “Bilinear Up”
+is bilinear upsampling. “feature[0]” represents the first feature in the feature stack (in a form of the
+Sequential data structure of PyTorch) output by the MobileNetv3 encoder.
+
+Fig S4: Test points and selected results of the ablation study in the Key ingredients for policy
+learning and sim-to-real transfer section. (A) The test point layout for a pose of gap. (B) Results
+of the ablation on a gap with a 60°orientation. (C) Results of the ablation on a gap with an 80°
+orientation. Sectors of different colors represent whether different configurations can successfully
+traverse the narrow gap at the corresponding test point; if successful, the color sector is present at
+that point, and vice versa if unsuccessful.
+
+ReLU
+
+Linear
+
+Linear
+
+Quadrotor State
+Last Action
+
+ELU
+
+D=128
+
+ReLU
+
+D=42 D=256
+Linear
+
+Linear
+
+Max Pooling
+
+ReLU
+
+Linear
+
+D=128 D=64
+
+Linear
+
+Gap Points
+
+D=3
+
+D=102
+
+Action/Value
+
+(A)
+
+D=134 D=134 D=96
+L=1
+
+Linear
+
+Linear
+
+GRU
+
+Hidden State
+D=96
+
+Linear
+
+Roll+Pitch
+Last Action
+
+Linear
+
+Image
+
+C=32 C=48 C=64
+K=4 K=3
+K=6
+S=2 S=2
+S=4
+P=1 P=1
+P=1
+
+Conv
+ELU
+Conv
+ELU
+Conv
+ELU
+Conv
+
+C=1
+K=8
+S=4
+P=2
+
+Action
+Termination Prediction
+
+(B)
+Fig S5: Detailed neural network architectures in for the policies. (A) The neural network architecture of the actor and critic used in RL training. “D” is the input dimension of the corresponding
+linear layer. (B) The neural network architecture of the deployed policy in distillation. “C”, “K”,
+“S”, and “P” are the input channel, kernel size, stride length, the padding, respectively, of the (2D)
+CNN. D and L are the input dimension and layer number of the GRU, respectively. “D” labeled
+after the hidden state is its dimension.
+
+Fig S6: Technical comparison between this work and vision-based drone racing (25). The two
+ellipses represent the technical components of the two research. The overlapping area indicates
+commonalities or similarities between the two works, while the non-overlapping area represents
+their differences.
+
+Fig S7: Illustration of the geometry relationship of the problem studied in this research. A
+coordinate system is established with its axis parallel to the normal vector of the gap plane P g to
+facilitate a clear description of the reward functions.
+
+Fig S8: Throttle-thrust mapping parameters calibration. The black points represent recorded
+calibration data, while the colorful surface illustrates the final fitting results. We list the relevant
+information about the calibration in a table.
+
+3
+
+(A)
+3
+1
+rectangle
+2
+
+(B)
+3
+1
+triangle
+
+2
+
+(C)
+3
+
+1
+2
+
+7
+
+5
+4
+
+6
+
+Fig S9: Visualization of the SFC layout and planned SE(3) trajectory. The numbers labeled on
+the picture represent the indices of the convex polyhedrons that make up the SFC. (A) The SFC
+and a planned trajectory for traversal through a planar rectangular passable region. (B) The SFC
+and a planned trajectory for traversal through a planar triangular passable region. (C) The SFC and
+a planned trajectory for traversal through three consecutive passable regions on planes.
+
+Fig S10: Trajectory generation performance of the planner in (14) under simulated state
+estimation noise. Figures (A), (B), and (C) visualize the replanned trajectories under different state
+estimation errors, where the initial distance to the gap plane X0 is 2.5 m. Trajectories replanned
+at different times during flight are represented by distinct colors, while the yellow trajectory at the
+end of the final successfully planned trajectory denotes the traverse trajectory described in (14).
+Here, the yaw estimation noise is simulated as nψ (d) = U (−εd2 , εd2 )(°), and position error is
+simulated as np (d) = [U (−δd2 , δd2 ), U(−δd2 , δd2 ), U(−δd2 , δd2 )](m) where d is the distance from
+the quadrotor to the gap center (unit: meters), ε and δ are noise-level coefficients, and U(·) represents
+uniform distribution. Figure (D) shows success rates under different state estimation error levels.
+The corresponding value X0 at the start point, the tilted angle ϕgap of the gap, and the noise
+coefficients are labeled in the figures.
+
+Fig S11: Ablation study on SE(3) constraints in policy learning and track configuration. (A)
+Success rates of policies trained with and without full SE(3) constraints, evaluated on Track 4 and
+Track 5 under both SE(3) and position-only success criteria (see Ablation study in position-only
+constrained setup section for details). “Succ n Gap(s)” denotes the success rate of traversing n
+consecutive gap(s) within the track. (B) Trajectory visualization of a position-only constrained
+policy on Track 5. Although the policy is trained without awareness of full SE(3) constraints, the
+drone successfully traverses the first gap by coincidence, while subsequent gaps result in collision.
+69
+
+Fig S12: Success rates of different approaches across gaps of varying size and tilt angle. Each
+cell reports the number of successful traversals out of 6 trials for a given gap dimension (height ×
+width) and tilt angle combination, corresponding to test points 1–6 defined in Fig. S3.
+
+Fig S13: Autonomous rollout trajectories with abrupt halting moving gap. The top row of
+images illustrate the 3D trajectories with dmin being 1 m (left), 2m (middle) and 0.5 m (right),
+respectively. The bottom row of images are the corresponding X-Y view of the trajectories.
+
+Fig S14: Failure modes of consecutive gap traversal. (A) Policy learning with Informed Reset
+on a more challenging variant of Track 5 (see Table S1, where the second and third gaps are
+positioned at x-ranges of 1.1∼1.2 m and 2.3∼2.4 m, respectively. Success rate evolution curves
+compare training from scratch (donated as “from scratch”) versus curriculum-based initialization
+using the policy trained on the original Track 5 (donated as “resume”). (B) Sim-to-real performance
+degradation on Track 5. Left and right panels show representative failure cases where the quadrotor
+collides with the short edge of the second and third gaps, respectively.
+
+Fig S15: Policy performance with 60° tilted gap under different speed constraints. The legend
+”sim” means performance in simulation whereas ”real” means real-world performance.
+
+Table S1: Training configurations for different tracks in the Traversal through consecutive
+narrow gaps with low clearances section. The x-direction of the following coordinate information
+is defined as the normal direction of the gap plane, with the positive direction pointing from one side
+of the starting position to the other. The positive direction of the z-axis is opposite to the direction
+of gravity and, together with the positive directions of the x-axis and y-axis, forms a right-handed
+coordinate system. Assume that the ground on which the frame is placed is perpendicular to the
+direction of gravity and that each gap plane is parallel to each other. The following coordinate
+information contains the distribution range of the x, y, and z axis coordinates.
+Track
+
+Gap
+
+Position (m)
+
+Gap roll (rad)
+
+Track 1
+
+Gap 1
+Gap 2
+
+(0, 0, 1.5)
+(0.80 ∼ 0.90, −0.05 ∼ 0.05, 1.45 ∼ 1.55)
+
+π/4.3 ∼ π/3.7
+π/7 ∼ π/6
+
+Track 2
+
+Gap 1
+Gap 2
+
+(0, 0, 1.5)
+(0.85 ∼ 0.95, −0.10 ∼ 0.00, 1.35 ∼ 1.45)
+
+π/3.3 ∼ π/2.7
+π/6.5 ∼ π/5.5
+
+Track 3
+
+Gap 1
+Gap 2
+
+(0, 0, 1.5)
+(1.30 ∼ 1.40, −0.75 ∼ −0.65, 1.45 ∼ 1.55)
+
+π/4.3 ∼ π/3.7
+−π/5.8 ∼ −π/6.2
+
+Track 4
+
+Gap 1
+Gap 2
+Gap 3
+
+(0, 0, 1.5)
+(1.00 ∼ 1.10, −0.10 ∼ 0.00, 1.35 ∼ 1.45)
+(1.80 ∼ 1.85, 0.00 ∼ 0.05, 1.35 ∼ 1.40)
+
+π/4 ∼ π/3.5
+−π/18 ∼ −π/36
+−π/3.7 ∼ −π/4.3
+
+Track 5
+
+Gap 1
+Gap 2
+Gap 3
+
+(0, 0, 1.5)
+(1.3 ∼ 1.4, −0.70 ∼ −0.60, 1.40 ∼ 1.45)
+(2.7 ∼ 2.8, −0.05 ∼ 0.05, 1.45 ∼ 1.55)
+
+π/4.3 ∼ π/3.7
+−π/5.8 ∼ −π/6.2
+π/4.3 ∼ π/3.7
+
+Track 6
+
+Gap 1
+Gap 2
+Gap 3
+
+(0, 0, 1.5)
+(0.9 ∼ 0.95, −0.45 ∼ −0.40, 1.45 ∼ 1.55)
+(1.75 ∼ 1.8, −0.05 ∼ 0.00, 1.45 ∼ 1.55)
+
+π/6.2 ∼ π/5.8
+−π/5.8 ∼ −π/6.2
+π/6.2 ∼ π/5.8
+
+Table S2: Geometry of the gaps in the Traversal through narrow passable regions with various
+geometries section. The 2D coordinates in the table describe the geometric parameters of the
+passable region corresponding to each gap.
+Gap
+
+Triangle
+
+Parallelogram
+
+Ellipse
+
+Diamond
+
+Arch
+
+Geometry
+
+Table S3: Hyperparameter setup of policy optimization algorithms. The annotation (single/consecutive) indicates that the parameters for the single gap traversal task and the consecutive
+gap traversal are different.
+PPO
+Hyperparameter
+# of envs
+λGAE
+Actor learning rate
+State normalization trick (70)
+# of rollout steps of each env
+between networks updates
+
+Value
+2048
+0.95
+0.0003
+True
+
+Hyperparameter
+batch size
+Reward discount
+Critic learning rate
+Gradient clip norm (70)
+
+Value
+100000 (steps)
+0.99
+0.0005
+1.5
+
+200
+
+# of envs (single/consecutive)
+learning rate (single/consecutive)
+
+DAgger
+275/200
+batch size (single/consecutive)
+# of rollout steps of each env
+0.0002/0.0001
+between network updates
+
+# of learning epochs
+in each network update
+
+3
+
+Gradient clip norm
+
+25/22 (envs)
+135/180
+3.0
+
+Table S4: Success rates of unified and separate student policies at various tilt angles. Starting from
+the second column, each column represents the success rates at the specified tilt angle.
+Policy
+
+Roll 30°
+
+Roll 60°
+
+Roll 80°
+
+Pitch 20°
+
+Pitch 45°
+
+Pitch 60°
+
+Unified
+Separate
+
+100%
+100%
+
+95.7%
+97.5%
+
+88.6%
+92.3%
+
+90.8%
+100%
+
+76.8%
+81.8%
+
+74.4%
+76.8%
+
+Algorithm S1 Online Learning in MDP with Informed Reset
+Require: informative states buffer B including quadrotor’s states and gap poses, task space D,
+informative state sampling probability p, horizon H, maximum iteration number kmax , . . .
+Ensure: policy π
+1: for iteration k ∈ 0, 1, . . . , kmax do
+2:
+for step i ∈ 0, 1, . . . , H do
+3:
+rollout π (k) to get (si , ai , ri , donei ) sample
+4:
+append the sample to rollout buffer Bπ
+5:
+if donei then
+6:
+if u ∈ U(0, 1) < p then
+7:
+sample a state from B to reset the agent and environment // informed reset
+8:
+else
+9:
+randomly sample a state and gap pose in D to reset the agent and the environment
+10:
+end if
+11:
+end if
+12:
+end for
+13:
+update π (k) (and value network V if necessary) using data in Bπ
+14: end for
+15: return π
+
+Movie Legends
+Movie S1. Experiments of traversal through a rectangular gap.
+Movie S2. Experiments of traversal through a dynamic gap.
+Movie S3. Experiments of traversal through consecutive gaps.
+Movie S4. Experiments of traversal through gaps with various geometries.
+Movie S5. Experiments of traversal through narrow gaps with visually diverse backgrounds.
+
+
