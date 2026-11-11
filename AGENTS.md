@@ -346,6 +346,11 @@ tools/   40+ 诊断脚本，见 docs/03 附录的索引表；另有：
            collect_viz.py + build_report.py + report_template.html   → runs/report.html
            replay.py + build_replay.py + replay_template.html        → runs/replay.html（3D 逐帧回放）
            check_replay.py   断言 replay 的结局计数与 train/bptt.evaluate 逐位一致
+deploy/  obs_state.py(42维观测状态机参考实现) policy.c(无依赖前向, 1.5KB scratch)
+         export_c.py(权重→C 数组, fp32/int8 per-channel) policy_bench.c
+         test_obs.py / test_c.sh / test_exact.py / test_conventions.py /
+         test_closed_loop.py / test_ab.py   ← 四层验证
+         README.md(数据契约：42 维逐通道 + 输出 + 待办)
 cfg/     tuned.json（**当前唯一调过的超参集**）
 docs/    01_framework.md  02_policy_design.md(2026-11-11 已按当前状态重写) 03_paper_review.md 04_fixes_applied.md 05_review_fixes.md
 refer/   三篇参考论文 + txt/（pdftotext -layout 抽取）
@@ -456,8 +461,12 @@ wsl -e bash /home/yang/drone/tools/xxx.sh
 
 ## 10. 变更纪律（写给下一个 AI）
 
-- **没有 git**。改之前先 `cp x.py x.py.bak_<日期>`；比对用
-  `diff -u --strip-trailing-cr`（文件是 CRLF，否则整文件都算改动）。
+- **有 git 了（2026-11-11 起）**。第一个提交 `baseline` 是部署前的完整工作树，
+  之前的 `*.bak_*` 保留作历史参考，但新改动请用 git：
+  `git add -p` / `git diff` / `git checkout -- x.py`。
+  注意工作树里 `sim/`、`tools/` 是 **CRLF**，`deploy/`、`docs/`、`AGENTS.md` 是 **LF**；
+  手动比对仍要 `diff -u --strip-trailing-cr`，否则整文件都算改动。
+  `.venv/`、`runs/*/{dataset,last,best}.pt`、`deploy/*.h`、`deploy/golden_*` 已 gitignore。
 - 改完 `sim/` 或 `train/`：先删 `__pycache__`，再跑
   `python -m tools.costcheck` 和 `python -m tools.costorder`，
   确认"成功 < 撞 < 超时"没被破坏，再看训练。

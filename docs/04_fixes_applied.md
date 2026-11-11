@@ -161,7 +161,14 @@ python tools/seedspread.py
 - **建议**: 先做传统基线，成功率 > 60% 再训学习策略
 
 ### 2. 部署问题（低优先级）
-- SG2002: 缺 INT8 量化、ONNX 导出、C 代码生成
+- ~~SG2002: 缺 INT8 量化、ONNX 导出、C 代码生成~~ **已解决（2026-11-11）**：
+  新增 `deploy/` 目录，含 `obs_state.py`（42 维观测状态机参考实现）、
+  `policy.c`（无依赖前向，1.5 KB scratch）、`export_c.py`（权重导出 fp32/int8
+  per-channel）、四层验证脚本与 `deploy/README.md`（数据契约）。
+  部署路径闭环与 PyTorch 吻合到 0.005（3 种子，n=384，held-out）。
+  **结论：不需要 NPU**，CPU FP32 每帧 0.35–0.88 ms（预算 1–3%）；
+  量化实测 INT8 权重 per-channel 掉 1.4 点、per-tensor 掉 6.8 点、
+  连激活一起量化掉 13 点 ⇒ 用 FP32。
 - 先让仿真工作，再谈部署
 
 ### 3. 实验验证缺失
