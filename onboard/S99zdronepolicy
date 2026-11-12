@@ -1,0 +1,14 @@
+#!/bin/sh
+
+case "$1" in
+    start)
+        /oem/drone/start_policy.sh
+        ;;
+    stop)
+        /oem/drone/stop_policy.sh
+        ;;
+    restart)
+        /oem/drone/stop_policy.sh
+        /oem/drone/start_policy.sh
+        ;;
+esac

@@ -72,7 +72,7 @@ class Camera:
     # camera position in body frame (m)
     offset_x: float = 0.020
     offset_z: float = 0.000
-    # The front-end runs on the ISP-downscaled image (docs/02 Sec.2), so every
+    # The front-end runs on the ISP-downscaled image (docs/policy-design.md), so every
     # pixel quantity below is in PROCESSING pixels (proc_width wide), not in
     # sensor pixels.  Noise in sensor pixels = value * width / proc_width.
     proc_width: int = 1280
@@ -138,7 +138,7 @@ class Task:
     timeout_penalty: float = 40.0  # worst outcome: never even reached the gate
     # TOTAL command latency: image exposure -> motors.  One control step
     # (dt_ctrl) is structural (ZOH); the remainder is applied as a fractional
-    # delay inside the step.  docs/01 estimates 55-60 ms end to end.
+    # delay inside the step.  The original design estimated 55-60 ms end to end.
     delay_s: float = 0.055         # TODO measure (M0)
     delay_jitter_s: float = 0.008  # uniform +- per episode
     # ---- domain randomisation (per episode, uniform +-fraction) ----------

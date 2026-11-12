@@ -566,7 +566,7 @@ class GapEnv:
         o_dot = o_dot.clamp(-15.0, 15.0)
 
         # Add velocity estimation noise to simulate real sensor fusion errors.
-        # The terminal error budget is dominated by σ_v·t_open (docs/01:1.3),
+        # The terminal error budget is dominated by σ_v·t_open (docs/policy-design.md),
         # so training with ideal velocity and deploying with real estimation
         # would cause a 3-5x success rate drop.  The noise magnitude tracks
         # what visual-inertial fusion achieves at 1-4 m/s (MonoRace: < 0.05).

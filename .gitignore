@@ -15,13 +15,13 @@ runs/*/best.pt
 runs/*/*.log
 runs/*/*.html
 
-# --- deploy generated artifacts (regenerate with deploy/export_c.py) ---
-deploy/policy.h
-deploy/policy_fp32.h
-deploy/policy_int8.h
-deploy/golden_*.npz
-deploy/golden_*.txt
-deploy/poltest*
+# --- local deployment dependencies and generated files ---
+.toolchains/
+onboard/build/
+artifacts/
+work/
+*.bak_*
+*.backup
 
 # --- large binary reference data (238 MB CAD file) ---
 # The PDFs stay: docs/03 cites them by name and they are small enough.

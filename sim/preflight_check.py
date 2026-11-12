@@ -47,7 +47,7 @@ def check_feasibility(p: Params, verbose=True) -> dict:
         yaw_lim_rad = math.asin(max_abs_cos_sin / (2 ** 0.5)) - math.pi / 4
         yaw_lim_deg = math.degrees(yaw_lim_rad)
 
-    # --- margin vs yaw (the ~0.23 mm/deg slope from docs/03) ---
+    # --- margin vs yaw (the ~0.23 mm/deg slope from docs/research-notes.md) ---
     margin_at_yaw = {}
     for yd in (0, 5, 10, 15, 20, 25, 45):
         rad = math.radians(yd)
@@ -77,7 +77,7 @@ def check_feasibility(p: Params, verbose=True) -> dict:
     corner_limit_m = (g.height / 2) / math.tan(vfov_rad / 2)
 
     # --- error budget at working speed ---
-    # From docs/01:1.3 and docs/02:1.3
+    # See docs/policy-design.md
     # σ_y ≈ σ_p + σ_v·t_open + 0.5·σ_a·t_open² + σ_ψ·d_commit
     d_blind = 0.10  # m, when gate leaves FOV
     sigma_p = 0.004  # m, position noise
@@ -319,11 +319,11 @@ def main():
             print(f"Loaded measured parameters from {args.cfg}")
         except FileNotFoundError:
             print(f"{Colors.RED}Error: config file not found: {args.cfg}{Colors.END}")
-            print(f"Run M0 measurements first (see M0_CHECKLIST.md)")
+            print(f"Run M0 measurements first (see docs/hardware-calibration.md)")
             sys.exit(1)
     else:
         print(f"{Colors.YELLOW}Using DEFAULT parameters (not measured).{Colors.END}")
-        print(f"To check YOUR hardware, complete M0_CHECKLIST.md and run:")
+        print(f"To check YOUR hardware, complete docs/hardware-calibration.md and run:")
         print(f"  python sim/preflight_check.py --cfg M0_measured.json\n")
         p = Params()
 

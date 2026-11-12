@@ -3,7 +3,7 @@
 Used as
   * the sanity check that the environment is solvable,
   * the reference "traditional baseline" every learned policy is compared to
-    (docs/02 Sec.6), and
+    (docs/research-notes.md), and
   * a source of states for observation normalisation / behaviour cloning.
 
 It is NOT deployable: it reads true position and velocity.  A deployable

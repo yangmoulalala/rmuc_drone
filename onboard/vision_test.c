@@ -1,0 +1,155 @@
+#include "vision.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define NV12_SIZE (VISION_WIDTH * VISION_HEIGHT * 3 / 2)
+
+static unsigned char frame[NV12_SIZE];
+
+static void fill_nv12(int yy, int u, int v)
+{
+    int i;
+    memset(frame, yy, VISION_WIDTH * VISION_HEIGHT);
+    for (i = VISION_WIDTH * VISION_HEIGHT; i < NV12_SIZE; i += 2) {
+        frame[i] = (unsigned char)u;
+        frame[i + 1] = (unsigned char)v;
+    }
+}
+
+static void black_rect(int x0, int y0, int x1, int y1)
+{
+    int x, y;
+    for (y = y0; y <= y1; ++y)
+        for (x = x0; x <= x1; ++x)
+            frame[y * VISION_WIDTH + x] = 18;
+}
+
+static int expect(const char *name, int want_valid, float want_cx, float want_cy)
+{
+    VisionConfig cfg;
+    VisionDetection d;
+    int ok;
+    vision_default_config(&cfg);
+    cfg.require_lamps = 0;
+    vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+    ok = d.valid == want_valid;
+    if (want_valid)
+        ok = ok && d.cx > want_cx - 1.0f && d.cx < want_cx + 1.0f &&
+             d.cy > want_cy - 1.0f && d.cy < want_cy + 1.0f;
+    printf("%-24s valid=%d box=%d,%d-%d,%d fill=%.3f yellow=%.3f contrast=%.1f %s\n",
+           name, d.valid, d.x0, d.y0, d.x1, d.y1, d.fill,
+           d.yellow_ratio, d.contrast, ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+static int test_file(const char *path, int expected)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    VisionConfig cfg;
+    VisionDetection d;
+    if (!f) { perror(path); return 1; }
+    n = fread(frame, 1, sizeof(frame), f);
+    fclose(f);
+    if (n != sizeof(frame)) {
+        fprintf(stderr, "%s: expected %u bytes, got %u\n", path,
+                (unsigned)sizeof(frame), (unsigned)n);
+        return 1;
+    }
+    vision_default_config(&cfg);
+    vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+    printf("%-24s valid=%d box=%d,%d-%d,%d center=%.1f,%.1f fill=%.3f yellow=%.3f contrast=%.1f %s\n",
+           path, d.valid, d.x0, d.y0, d.x1, d.y1, d.cx, d.cy, d.fill,
+           d.yellow_ratio, d.contrast, d.valid == expected ? "PASS" : "FAIL");
+    return d.valid == expected ? 0 : 1;
+}
+
+static void colour_rect(int x0,int y0,int x1,int y1,int yy,int u,int v)
+{
+    int x,y;
+    for(y=y0;y<=y1;++y) for(x=x0;x<=x1;++x) {
+        int uv=VISION_WIDTH*VISION_HEIGHT+(y/2)*VISION_WIDTH+(x&~1);
+        frame[y*VISION_WIDTH+x]=(unsigned char)yy;
+        frame[uv]=(unsigned char)u; frame[uv+1]=(unsigned char)v;
+    }
+}
+
+static void lamp(int x,int y,int length,int brightness,int purple)
+{
+    colour_rect(x-5,y-length/2-2,x+5,y+length/2+2,70,purple?170:128,128);
+    colour_rect(x-2,y-length/2,x+2,y+length/2,brightness,128,128);
+}
+
+static int expect_lamps(const char *name,int valid,float cy)
+{
+    VisionConfig cfg; VisionDetection d;
+    int ok;
+    vision_default_config(&cfg);
+    vision_detect_nv12(frame,VISION_WIDTH,VISION_HEIGHT,&cfg,&d);
+    ok=d.valid==valid && (!valid || (d.lamp_pair && !d.quad_ok &&
+       fabsf(d.cx-160.0f)<1 && fabsf(d.cy-cy)<1));
+    printf("%-28s valid=%d pair=%d center=%.1f,%.1f length=%.1f %s\n",
+           name,d.valid,d.lamp_pair,d.cx,d.cy,d.lamp_length_px,ok?"PASS":"FAIL");
+    return !ok;
+}
+
+int main(int argc, char **argv)
+{
+    int rc = 0;
+    if (argc == 3)
+        return test_file(argv[1], atoi(argv[2]));
+
+    fill_nv12(195, 42, 151);
+    black_rect(110, 75, 209, 164);
+    rc |= expect("yellow + black rectangle", 1, 159.5f, 119.5f);
+
+    fill_nv12(110, 80, 75);
+    black_rect(110, 75, 209, 164);
+    rc |= expect("green + black rectangle", 0, 0.0f, 0.0f);
+
+    fill_nv12(195, 42, 151);
+    rc |= expect("yellow without target", 0, 0.0f, 0.0f);
+
+    fill_nv12(195, 42, 151);
+    black_rect(20, 115, 299, 122);
+    rc |= expect("yellow + thin stripe", 0, 0.0f, 0.0f);
+
+    fill_nv12(195, 42, 151);
+    black_rect(140, 100, 153, 127);
+    rc |= expect("yellow + narrow clutter", 0, 0.0f, 0.0f);
+
+    fill_nv12(195, 42, 151);
+    black_rect(130, 100, 171, 114);
+    rc |= expect("yellow + wide clutter", 0, 0.0f, 0.0f);
+
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,1); lamp(185,110,30,250,1);
+    rc |= expect_lamps("purple-white pair",1,110);
+    /* Dimmer purple reflections must not beat the physical markers. */
+    lamp(135,180,35,210,1); lamp(185,180,35,210,1);
+    rc |= expect_lamps("pair plus table reflections",1,110);
+    fill_nv12(30,128,128);
+    lamp(135,180,35,210,1); lamp(185,180,35,210,1);
+    rc |= expect_lamps("reflections alone",0,0);
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,1);
+    rc |= expect_lamps("single light",0,0);
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,0); lamp(185,110,30,250,0);
+    rc |= expect_lamps("white lights without purple",0,0);
+    fill_nv12(170,128,128);
+    lamp(135,110,30,250,1); lamp(185,110,30,250,1);
+    rc |= expect_lamps("pair without black board",0,0);
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,1); lamp(185,140,30,250,1);
+    rc |= expect_lamps("misaligned lights",0,0);
+    fill_nv12(30,128,128);
+    lamp(135,110,40,250,1); lamp(185,110,12,250,1);
+    rc |= expect_lamps("different length lights",0,0);
+    fill_nv12(195,42,151); black_rect(110,75,209,164);
+    rc |= expect_lamps("black board without lamps",0,0);
+    return rc;
+}
