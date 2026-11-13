@@ -17,8 +17,8 @@ import paramiko
 from PIL import Image, ImageDraw, ImageFont
 
 
-WIDTH = 320
-HEIGHT = 240
+WIDTH = 640
+HEIGHT = 480
 FRAME_BYTES = WIDTH * HEIGHT * 3 // 2
 
 
@@ -48,9 +48,9 @@ class PreviewState:
             self.condition.notify_all()
 
 
-def nv12_to_rgb(frame):
-    y = np.frombuffer(frame, dtype=np.uint8, count=WIDTH * HEIGHT).reshape(HEIGHT, WIDTH)
-    uv = np.frombuffer(frame, dtype=np.uint8, offset=WIDTH * HEIGHT).reshape(HEIGHT // 2, WIDTH)
+def nv12_to_rgb(frame, width=WIDTH, height=HEIGHT):
+    y = np.frombuffer(frame, dtype=np.uint8, count=width * height).reshape(height, width)
+    uv = np.frombuffer(frame, dtype=np.uint8, offset=width * height).reshape(height // 2, width)
     u = uv[:, 0::2].repeat(2, axis=0).repeat(2, axis=1).astype(np.float32) - 128.0
     v = uv[:, 1::2].repeat(2, axis=0).repeat(2, axis=1).astype(np.float32) - 128.0
     yf = y.astype(np.float32)
@@ -62,9 +62,16 @@ def nv12_to_rgb(frame):
 
 def parse_header(line):
     fields = line.decode("ascii").strip().split()
-    if len(fields) not in (14, 28, 53) or fields[0] != "FRAME" or int(fields[13]) != FRAME_BYTES:
+    if len(fields) not in (14, 28, 53) or fields[0] != "FRAME":
         raise ValueError("invalid frame header")
+    frame_bytes = int(fields[13])
+    dimensions = {320 * 240 * 3 // 2: (320, 240),
+                  640 * 480 * 3 // 2: (640, 480)}
+    if frame_bytes not in dimensions:
+        raise ValueError("unsupported frame dimensions")
+    width, height = dimensions[frame_bytes]
     meta = {
+        "width": width, "height": height, "frame_bytes": frame_bytes,
         "number": int(fields[1]),
         "valid": int(fields[2]),
         "x0": int(fields[3]), "y0": int(fields[4]),
@@ -99,24 +106,25 @@ def read_exact(channel, size):
 
 
 def make_jpeg(frame, meta):
-    rgb = nv12_to_rgb(frame)
+    width, height = meta.get("width", WIDTH), meta.get("height", HEIGHT)
+    rgb = nv12_to_rgb(frame, width, height)
     image = Image.fromarray(np.rot90(rgb, 2), "RGB")
     draw = ImageDraw.Draw(image)
     if meta["valid"]:
-        x0 = WIDTH - 1 - meta["x1"]
-        y0 = HEIGHT - 1 - meta["y1"]
-        x1 = WIDTH - 1 - meta["x0"]
-        y1 = HEIGHT - 1 - meta["y0"]
-        def polygon(coords, colour, width):
-            points = [(WIDTH-1-coords[k], HEIGHT-1-coords[k+1])
+        x0 = width - 1 - meta["x1"]
+        y0 = height - 1 - meta["y1"]
+        x1 = width - 1 - meta["x0"]
+        y1 = height - 1 - meta["y0"]
+        def polygon(coords, colour, stroke_width):
+            points = [(width-1-coords[k], height-1-coords[k+1])
                       for k in range(0, len(coords), 2)]
-            draw.line(points+[points[0]],fill=colour,width=width)
+            draw.line(points+[points[0]],fill=colour,width=stroke_width)
         if meta.get('board_quad') and meta.get('lamp_pair'):
             polygon(meta['board_quad'],(255,40,40),2)
         else:
             draw.rectangle((x0, y0, x1, y1), outline=(255, 40, 40), width=2)
-        cx = WIDTH - 1 - meta["cx"]
-        cy = HEIGHT - 1 - meta["cy"]
+        cx = width - 1 - meta["cx"]
+        cy = height - 1 - meta["cy"]
         draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=(40, 255, 80))
         if meta.get("lamp_pair"):
             if meta.get('lamp_quads'):
@@ -125,7 +133,7 @@ def make_jpeg(frame, meta):
             else:
                 for k in (0, 4):
                     a,b,c,d = meta["lamp_boxes"][k:k+4]
-                    draw.rectangle((WIDTH-1-c,HEIGHT-1-d,WIDTH-1-a,HEIGHT-1-b),
+                    draw.rectangle((width-1-c,height-1-d,width-1-a,height-1-b),
                                    outline=(80,220,255),width=1)
     label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
              f"area {meta['area']}  fill {meta['fill']:.2f}\n"
@@ -158,7 +166,7 @@ def run_reader(channel, state):
             if not line.startswith(b"FRAME "):
                 continue
             meta = parse_header(line)
-            frame = read_exact(channel, FRAME_BYTES)
+            frame = read_exact(channel, meta["frame_bytes"])
             if frame is None:
                 raise OSError("Incomplete camera frame")
             state.publish(make_jpeg(frame, meta), frame, meta)
@@ -264,8 +272,8 @@ def main():
     parser.add_argument("--user", default="root")
     parser.add_argument("--password", default="luckfox")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--every", type=int, default=2,
-                        help="send every Nth camera frame (default: 2)")
+    parser.add_argument("--every", type=int, default=4,
+                        help="send every Nth camera frame (default: 4)")
     args = parser.parse_args()
     if args.every < 1:
         parser.error("--every must be positive")

@@ -46,6 +46,14 @@ typedef struct {
     unsigned replies;
     unsigned errors;
     unsigned rc_ack_count;
+    uint64_t last_rc_ack_ms;
+    float battery_volts;
+    int battery_cells, battery_valid;
+    uint64_t last_battery_ms;
+    uint8_t rc_expo, yaw_expo, rates[3], deadband, yaw_deadband;
+    uint8_t rate_dynamics[6];
+    int tuning_valid, deadband_valid, dynamics_valid;
+    uint64_t last_tuning_ms, last_deadband_ms, last_dynamics_ms;
 } MspClient;
 
 int msp_open(MspClient *msp, const char *device);

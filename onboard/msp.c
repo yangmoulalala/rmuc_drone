@@ -55,7 +55,7 @@ static void handle_message(MspClient *msp)
     msp->last_rx_ms = now;
     ++msp->replies;
     msp->last_message_length = msp->length;
-    if(msp->command==MSP_SET_RAW_RC)++msp->rc_ack_count;
+    if(msp->command==MSP_SET_RAW_RC){++msp->rc_ack_count;msp->last_rc_ack_ms=now;}
 
     if (msp->command == MSP_API_VERSION && msp->length >= 3) {
         msp->api_major = p[1];
@@ -108,6 +108,20 @@ static void handle_message(MspClient *msp)
         for (i = 0; i < msp->rc_count; ++i)
             msp->rc[i] = (uint16_t)p[i * 2] | ((uint16_t)p[i * 2 + 1] << 8);
         msp->last_rc_ms = now;
+    } else if (msp->command == 0x2002 && msp->length >= 24) {
+        /* MSP2_INAV_ANALOG: flags, voltage uint16 in 0.01 V, ... */
+        msp->battery_cells=p[0]>>4;
+        msp->battery_volts=((unsigned)p[1]|((unsigned)p[2]<<8))*0.01f;
+        msp->battery_valid=1;msp->last_battery_ms=now;
+    } else if (msp->command == 111 && msp->length >= 11) {
+        msp->rc_expo=p[1];memcpy(msp->rates,p+2,3);msp->yaw_expo=p[10];
+        msp->tuning_valid=1;msp->last_tuning_ms=now;
+    } else if (msp->command == 125 && msp->length >= 5) {
+        msp->deadband=p[0];msp->yaw_deadband=p[1];
+        msp->deadband_valid=1;msp->last_deadband_ms=now;
+    } else if (msp->command == 0x2060 && msp->length == 6) {
+        memcpy(msp->rate_dynamics,p,6);
+        msp->dynamics_valid=1;msp->last_dynamics_ms=now;
     } else if (msp->command == MSP_RX_MAP && msp->length >= 4) {
         unsigned n = msp->length < sizeof(msp->rc_map) ?
                      msp->length : sizeof(msp->rc_map);
@@ -237,7 +251,14 @@ static int msp_send_v1(MspClient *msp, uint16_t command,
 
 int msp_send_request(MspClient *msp, uint16_t command)
 {
-    return msp_send_v1(msp, command, NULL, 0);
+    if(command<=255)return msp_send_v1(msp, command, NULL, 0);
+    {
+        uint8_t packet[9]={'$','X','<',0,(uint8_t)command,(uint8_t)(command>>8),0,0,0};
+        int i;
+        if(msp->fd<0)return -1;
+        for(i=3;i<8;++i)packet[8]=crc8_dvb_s2(packet[8],packet[i]);
+        return write(msp->fd,packet,sizeof(packet))==(ssize_t)sizeof(packet)?0:-1;
+    }
 }
 
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8])

@@ -3,8 +3,12 @@
 
 #include <stdint.h>
 
-#define VISION_WIDTH 320
-#define VISION_HEIGHT 240
+#ifndef VISION_WIDTH
+#define VISION_WIDTH 640
+#endif
+#ifndef VISION_HEIGHT
+#define VISION_HEIGHT 480
+#endif
 
 typedef struct {
     int valid;

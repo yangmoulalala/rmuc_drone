@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-EVERY=${1:-2}
+EVERY=${1:-4}
 PIDFILE=${2:?session pidfile required}
 case "$PIDFILE" in /run/drone-preview-*.pid) ;; *) exit 2;; esac
 LOCK=/run/drone-preview.lock
@@ -18,8 +18,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 echo $$ > "$PIDFILE"
+. /oem/drone/camera_config.sh
 /oem/drone/prepare_camera.sh
-/oem/drone/drone_shadow --output shadow --stream-every "$EVERY" \
+/oem/drone/drone_shadow "$@" --log-every 120 --output shadow --stream-every "$EVERY" \
     --log /tmp/drone-preview.log --status /tmp/drone-preview.status &
 child=$!
 wait "$child"

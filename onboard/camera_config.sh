@@ -1,0 +1,21 @@
+#!/bin/sh
+# Sourced by service/preview/preparation. Sets capture arguments in caller's $@.
+CAMERA_MODE=${DRONE_CAMERA_MODE:-raw10}
+if [ -r /oem/drone/camera_mode ]; then
+    IFS= read -r CAMERA_MODE < /oem/drone/camera_mode || [ -n "$CAMERA_MODE" ]
+fi
+case "$CAMERA_MODE" in
+    raw10) CAMERA_DEVICE=/dev/video0 ;;
+    nv12) CAMERA_DEVICE=/dev/video12 ;;
+    *) echo "Invalid camera mode: $CAMERA_MODE" >&2; exit 2 ;;
+esac
+set -- --device "$CAMERA_DEVICE" --pixel-format "$CAMERA_MODE" --policy-hz 70 --rc-hz 70
+camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_640x480
+if [ -r "$camera_intrinsics_file" ]; then
+    IFS=' ' read -r camera_fx camera_fy camera_cx camera_cy camera_extra < "$camera_intrinsics_file" || true
+    [ -n "$camera_fx" ] && [ -n "$camera_fy" ] && [ -n "$camera_cx" ] &&
+        [ -n "$camera_cy" ] && [ -z "$camera_extra" ] || {
+        echo 'camera_intrinsics must contain: fx fy cx cy (pixels, current mode)' >&2; exit 2;
+    }
+    set -- "$@" --fx "$camera_fx" --fy "$camera_fy" --cx "$camera_cx" --cy "$camera_cy"
+fi

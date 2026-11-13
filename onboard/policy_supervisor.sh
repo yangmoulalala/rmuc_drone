@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 BASE=/oem/drone
+. "$BASE/camera_config.sh"
 SUP=/run/drone-policy-supervisor.pid
 PIDFILE=/run/drone-policy.pid
 LOCK=/run/drone-policy.lock
@@ -30,14 +31,14 @@ trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 echo $$ > "$SUP"
 while :; do
-    if [ ! -e /dev/video12 ] || [ ! -e /dev/ttyS4 ] || [ -d /run/drone-preview.lock ]; then
+    if [ ! -e "$CAMERA_DEVICE" ] || [ ! -e /dev/ttyS4 ] || [ -d /run/drone-preview.lock ]; then
         sleep 2
         continue
     fi
     rm -f /tmp/drone-policy.status
     if ! "$BASE/prepare_camera.sh"; then sleep 2; continue; fi
     echo "$(date) starting guarded policy"
-    nice -n 5 "$BASE/drone_shadow" --device /dev/video12 --uart /dev/ttyS4 \
+    "$BASE/drone_shadow" "$@" --uart /dev/ttyS4 --log-every 120 \
         --log /tmp/drone-policy.log --status /tmp/drone-policy.status --output policy \
         --target-width 0.135 --target-height 0.125 >/tmp/drone-policy.stderr 2>&1 &
     child=$!

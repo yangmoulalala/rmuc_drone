@@ -3,6 +3,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define PIXELS (VISION_WIDTH * VISION_HEIGHT)
 #define FALLBACK_ERODE 9
@@ -140,22 +143,50 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
     Lamp lamps[32];
     int count=0, x, y, i, j;
     float best=0.0f;
-    memset(seen_buf,0,PIXELS);
-    for(y=0;y<VISION_HEIGHT;++y) for(x=0;x<VISION_WIDTH;++x) {
-        int uv=PIXELS+(y/2)*VISION_WIDTH+(x&~1);
-        mask_buf[y*VISION_WIDTH+x] = p[y*VISION_WIDTH+x]>=190 &&
-            p[uv]>=122 && p[uv+1]>=108;
+    /* NV12 chroma is shared by four pixels. Read and classify it once per
+     * cell; retain the original per-pixel luma threshold and scan order. */
+    for(y=0;y<VISION_HEIGHT;y+=2) {
+        x=0;
+#ifdef __ARM_NEON
+        for(;x+16<=VISION_WIDTH;x+=16) {
+            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
+            uint8x8x2_t chroma=vld2_u8(p+uv);
+            uint8x8_t colour=vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(122)),
+                                       vcge_u8(chroma.val[1],vdup_n_u8(108)));
+            uint8x8x2_t repeated=vzip_u8(colour,colour);
+            uint8x16_t mask=vcombine_u8(repeated.val[0],repeated.val[1]);
+            vst1q_u8(mask_buf+at,vshrq_n_u8(vandq_u8(mask,
+                vcgeq_u8(vld1q_u8(p+at),vdupq_n_u8(190))),7));
+            vst1q_u8(mask_buf+at+VISION_WIDTH,vshrq_n_u8(vandq_u8(mask,
+                vcgeq_u8(vld1q_u8(p+at+VISION_WIDTH),vdupq_n_u8(190))),7));
+        }
+#endif
+        for(;x<VISION_WIDTH;x+=2) {
+            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
+            int colour=p[uv]>=122 && p[uv+1]>=108;
+            mask_buf[at] = colour && p[at]>=190;
+            mask_buf[at+1] = colour && p[at+1]>=190;
+            mask_buf[at+VISION_WIDTH] = colour && p[at+VISION_WIDTH]>=190;
+            mask_buf[at+VISION_WIDTH+1] = colour && p[at+VISION_WIDTH+1]>=190;
+        }
     }
     for(y=1;y<VISION_HEIGHT-1;++y) for(x=1;x<VISION_WIDTH-1;++x) {
         int start=y*VISION_WIDTH+x, hot=0, n=0;
+        /* Most of the image is not a white core. Skip empty runs before
+         * setting up component accumulators, without discarding any pixel. */
+        if(x+4<=VISION_WIDTH-1) {
+            uint32_t four;
+            memcpy(&four,mask_buf+start,sizeof(four));
+            if(!four){x+=3;continue;}
+        }
+        if(!mask_buf[start]) continue;
         int x0=x,x1=x,y0=y,y1=y;
         unsigned head=0,tail=0;
         float sx=0,sy=0,sxx=0,syy=0,sxy=0,sum=0;
         float cx,cy,a,b,c,angle,major,minor,length,width,purple=0;
         float t0=1e9f,t1=-1e9f,w0=1e9f,w1=-1e9f,vx,vy;
         Lamp lamp;
-        if(!mask_buf[start] || seen_buf[start]) continue;
-        seen_buf[start]=1; queue_buf[tail++]=(uint32_t)start;
+        mask_buf[start]=0; queue_buf[tail++]=(uint32_t)start;
         while(head<tail) {
             int q=(int)queue_buf[head++],px=q%VISION_WIDTH,py=q/VISION_WIDTH,k;
             int neighbors[4]={q-1,q+1,q-VISION_WIDTH,q+VISION_WIDTH};
@@ -169,8 +200,8 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
                 int nq=neighbors[k];
                 if(nq<0 || nq>=PIXELS || (k==0 && px==0) ||
                    (k==1 && px==VISION_WIDTH-1)) continue;
-                if(mask_buf[nq] && !seen_buf[nq]) {
-                    seen_buf[nq]=1; queue_buf[tail++]=(uint32_t)nq;
+                if(mask_buf[nq]) {
+                    mask_buf[nq]=0; queue_buf[tail++]=(uint32_t)nq;
                 }
             }
         }

@@ -7,11 +7,17 @@
 | 实时识别预览 | `live_preview.py` |
 | 板端SSH命令 | `board_ssh.py` |
 | RV1103 CPU/内存/帧率实测 | `benchmark_board.py --seconds 60` |
+| 109 g时序策略受保护台架更新/自动回滚 | `deploy_onboard.py`（先`make -C onboard arm`） |
+| 板端退出/卡死及预览恢复验收 | `test_board_runtime.py --out artifacts/new-recovery`；仅限未ARM/FAILSAFE台架 |
+| 当前640模式棋盘内参采集/求解 | `calibrate_camera.py`；使用`.venv`及`requirements-calibration.txt`，详见硬件标定说明 |
 | 几何回归（合成+固定真实样本） | `test_rotated_geometry.py` |
 | 后台训练/恢复 | `launch.sh` → `dg_variant.sh`；已有BC模型用`dg_from_bc.sh` |
 | 留出评估 | `eval_seeds.py`、`eval.py` |
-| 结果报告 | `collect_viz.py`、`build_report.py`、`report_template.html` |
-| 轨迹回放 | `replay.py`、`build_replay.py`、`check_replay.py`、`replay_template.html` |
+| 640×480／70 FPS硬件同步复测 | `eval_camera_cadence.py --out artifacts/new-camera-eval --n 2048` |
+| 70 Hz时序、完整延迟及机载C一致性回归 | `test_camera_cadence.py` |
+| 最新相机同步成果网页 | `build_report.py` → `runs/report.html`；模板`camera_report_template.html`，直接读取保存的640/70评估 |
+| 历史60 g结果报告 | `build_report.py --legacy --out runs/report-legacy-20261111.html`；`collect_viz.py`、`report_template.html` |
+| 最新640/70时序候选轨迹回放 | `replay.py` → `replay.json`，`check_replay.py`核对计数/几何，再用`build_replay.py`生成`runs/replay.html` |
 | 代价与环境诊断 | `costcheck.py`、`costorder.py`、`costterms.py`、`costbreak.py`、`determinism.py` |
 | 穿门误差与失败画像 | `crosserr.py`、`failstart.py`、`bias.py`、`outcome.py` |
 | 梯度诊断 | `gradcheck.py`、`gradhorizon.py`、`gradsplit.py`、`gradterms.py`、`gradtimeline.py`、`dircheck.py` |

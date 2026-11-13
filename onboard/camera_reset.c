@@ -5,8 +5,8 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <linux/videodev2.h>
-int main(void) {
- int fd=open("/dev/video12",O_RDWR|O_NONBLOCK);
+int main(int argc,char **argv) {
+ int fd=open(argc>1?argv[1]:"/dev/video12",O_RDWR|O_NONBLOCK);
  enum v4l2_buf_type t=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
  struct v4l2_requestbuffers r;
  if(fd<0){perror("open"); return 1;}

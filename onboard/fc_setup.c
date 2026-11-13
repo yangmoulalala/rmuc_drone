@@ -41,6 +41,10 @@ int main(int argc,char **argv)
    }
  } else {fprintf(stderr,"Cannot read override mask\n");return 1;}
  query(&m,111,"rc_tuning");query(&m,38,"board_alignment");query(&m,105,"rc");
+ if(argc==2 && !strcmp(argv[1],"--read-adaptation")){
+   query(&m,125,"rc_deadband");query(&m,0x2060,"rate_dynamics");query(&m,0x2002,"analog");
+   puts("read_only_adaptation_probe=1");
+ }
  if(argc==2 && !strcmp(argv[1],"--reboot")){
    if(exchange(&m,68,NULL,0)){fprintf(stderr,"reboot acknowledgement unavailable\n");return 1;}
    puts("disarmed_fc_reboot_acknowledged=1");msp_close(&m);return 0;

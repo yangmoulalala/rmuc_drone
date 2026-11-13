@@ -8,6 +8,8 @@ static float hidden1[POLICY_HIDDEN];
 static float hidden2[POLICY_HIDDEN];
 static float normalized[POLICY_OBS_DIM];
 
+int policy_observation_dim(void) { return POLICY_OBS_DIM; }
+
 static void dense_tanh(int rows, int cols, const float *weights,
                        const float *bias, const float *input, float *output)
 {
