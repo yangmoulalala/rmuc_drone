@@ -20,7 +20,7 @@
 - 本轮数值、映射、MSPv2和历史回归、ARM构建、板端TERM/STOP恢复和640预览恢复通过；证据`artifacts/onboard-adaptation-20261113/`。当前约70 FPS/约68 Hz策略RC，仍FAILSAFE/未ARM/内参缺失，0.66V/0S被拒绝。`tools/deploy_onboard.py`只在台架更新并备份回滚。`tools/calibrate_camera.py`已实现棋盘采集/求解，但无真实棋盘图、未部署标定。不得称本次完成飞行适配或将73.93%称真机成功率。
 
 - Luckfox Pico Mini RV1103，ARMv7/uClibc，约33.6 MB RAM；板端路径 `/oem/drone`。
-- 用户2026-11-12报告实机起飞总重109 g、轴距90 mm、含桨扫掠范围最大边长110 mm、飞控居中、相机pitch 12°、1S 550 mAh。独立仿真配置`cfg/hardware-109g.json`已迁移已知值，外廓用110 mm保守方形包围盒；桨径、厚度及最大推力仍未测，不能把旧默认值称实测。机载转换与时序权重已接入但未实飞。ANGLE手飞黑匣子与硬件仿真结果统一见`docs/hardware-calibration.md`。
+- 用户2026-11-12报告实机起飞总重109 g、轴距90 mm、含桨扫掠范围最大边长110 mm、飞控居中、相机pitch 12°、1S 550 mAh；2026-11-13最新确认相机已改为上仰14°。当前`onboard/obs.c`及s44训练/历史配置仍按12°，14°观测适配与评估未完成，不能将棋盘内参加载当成安装角适配。独立仿真配置`cfg/hardware-109g.json`保存历史已知值，外廓用110 mm保守方形包围盒；桨径、厚度及最大推力仍未测，不能把旧默认值称实测。机载转换与时序权重已接入但未实飞。操作步骤、ANGLE手飞黑匣子与硬件仿真记录统一见`docs/hardware-calibration.md`。
 - iNAV 10.0.0 / MSP API 2.6 / BFG4；UART `/dev/ttyS4`，115200 8N1。
 - 用户2026-11-13确认两段手飞已接MTF02光流＋激光测距，但数据准确性未保证。navVel可作为未独立标定的导航估计记录，不能当硬件最大速度真值；证据见`artifacts/flight-speed-audit-20261113/`。
 - 相机SC3336默认`/dev/video0`，640×480 CIF RAW10、stride1024、三个mmap缓冲，NEON转NV12后识别；启动前停rkipc（最多等待15秒）、复位缓冲并选640模式，再设置VBLANK34。`camera_mode=nv12`可回退ISP路径。
