@@ -12,8 +12,14 @@ runs/*/dataset.pt
 runs/*/dataset.pt.tmp
 runs/*/last.pt
 runs/*/best.pt
+runs/*/round-*.pt
 runs/*/*.log
 runs/*/*.html
+runs/*/candidate/policy_test
+runs/*/candidate/*.log
+runs/*/candidate/thrust_map_test
+# Keep the small selected checkpoint required by runs/replay.json.
+!runs/hw109_temporal_20261113_s44/best.pt
 
 # --- local deployment dependencies and generated files ---
 .toolchains/

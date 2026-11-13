@@ -10,6 +10,9 @@ baseline what it would have done in those states, and retrain on the union.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
+import json
 import os
 import sys
 import time
@@ -26,11 +29,12 @@ from sim.params import Params, load
 
 def baseline(env, obs, k):
     return expert_action(env)
-from train.policy import Policy
+from train.policy import Policy, hover_action
 
 BANDS = ((1.5, 3.0), (3.0, 6.0), (6.0, 11.0), (11.0, 15.0))
 
 
+@torch.no_grad()
 def baseline_dataset(params, device, n_envs, steps, seed=0):
     """(obs, action) pairs from the geometric teacher, over all bands."""
     Xs, Ys = [], []
@@ -39,16 +43,21 @@ def baseline_dataset(params, device, n_envs, steps, seed=0):
         env = GapEnv(params, device)
         env._d_max, env._d_min = dmax, dmin
         obs = env.reset(n_envs, horizon=steps)
+        alive = torch.ones(n_envs, dtype=torch.bool, device=device)
         for k in range(steps):
             a = baseline(env, obs, k)
-            Xs.append(obs)
-            Ys.append(a)
+            # Finished episodes continue integrating inside the vectorised env.
+            # Those post-terminal states are not part of a flight to imitate.
+            Xs.append(obs[alive])
+            Ys.append(a[alive])
             obs, _, done, _ = env.step(a)
-            if done.all():
+            alive &= ~done
+            if not alive.any():
                 break
     return torch.cat(Xs), torch.cat(Ys)
 
 
+@torch.no_grad()
 def dagger_round(params, pol, device, n_envs, steps, seed=0, band_mult=(1, 1, 1, 1)):
     """Roll out the student, label the states it actually visits.
 
@@ -114,6 +123,8 @@ def main():
     ap.add_argument("--out", type=str, default="runs/dagger")
     ap.add_argument("--cfg", type=str, default=None)
     ap.add_argument("--init", type=str, default=None, help="start from a BC checkpoint")
+    ap.add_argument('--init-student-data', action='store_true',
+                    help='New task: collect initial student states under the NEW configuration before fitting')
     ap.add_argument("--resume", type=str, default=None,
                     help="run dir of a previous DAgger run: loads its last.pt AND its "
                          "aggregated dataset (dataset.pt), so the student states "
@@ -134,6 +145,10 @@ def main():
                     metavar=("B1_5_3", "B3_6", "B6_11", "B11_15"),
                     help="student episodes per distance band, as a multiple of --envs")
     args = ap.parse_args()
+    if args.init and args.resume:
+        ap.error('--init starts a new task; --resume continues an existing dataset; choose one')
+    if args.init_student_data and (not args.init or args.resume):
+        ap.error('--init-student-data requires a new task with --init')
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(args.seed)
@@ -142,16 +157,41 @@ def main():
     args.steps = params.task.horizon
     os.makedirs(args.out, exist_ok=True)
     ds_path = os.path.join(args.out, "dataset.pt")
+    if not args.resume and os.path.exists(ds_path):
+        ap.error('output already contains a dataset; use --resume or a new --out')
+    effective_cfg = dataclasses.asdict(params)
+    manifest = dict(args=vars(args), effective_cfg=effective_cfg,
+                    torch=torch.__version__, device=device,
+                    gpu=torch.cuda.get_device_name() if device == 'cuda' else None,
+                    init_sha256=None, source_sha256={})
+    if args.init:
+        with open(args.init, 'rb') as f:
+            manifest['init_sha256'] = hashlib.sha256(f.read()).hexdigest()
+    for path in (__file__, 'sim/env.py', 'sim/params.py', 'sim/quad.py',
+                 'sim/expert.py', 'sim/camera.py', 'sim/thrust.py', 'train/policy.py'):
+        with open(path, 'rb') as f:
+            manifest['source_sha256'][path] = hashlib.sha256(f.read()).hexdigest()
+    if not args.resume:
+        with open(os.path.join(args.out, 'training-manifest.json'), 'w') as f:
+            json.dump(manifest, f, indent=2)
+        params.to_json(os.path.join(args.out, 'config.json'))
 
     t0 = time.time()
     round0 = 0
-    pol = Policy(hidden=args.hidden).to(device)
+    pol = Policy(hidden=args.hidden, hover_a=hover_action(params)).to(device)
     if args.resume:
         # Without this, every restart rebuilt the dataset from teacher data only
         # and round 0 was plain BC on the old weights -- which is known to fail
         # in closed loop (AGENTS.md Sec.7 #15): v3 round 0 fell 31.8% -> 7.6%.
         src = os.path.join(args.resume, "dataset.pt")
         ds = torch.load(src, map_location=device, weights_only=False)
+        if ds.get('effective_cfg') is not None:
+            # New optional fields may have been added with compatible defaults.
+            saved_cfg = dataclasses.asdict(Params())
+            for section, values in ds['effective_cfg'].items():
+                saved_cfg[section].update(values)
+            if saved_cfg != effective_cfg:
+                raise ValueError('resume config differs from the configuration that generated labels')
         X, Y, round0 = ds["X"], ds["Y"], ds["round"] + 1
         if ds.get("cfg") != args.cfg:
             print(f"  WARNING: dataset was collected with cfg={ds.get('cfg')}, "
@@ -167,6 +207,11 @@ def main():
         if args.init:
             pol.load_state_dict(torch.load(args.init, map_location=device,
                                            weights_only=False)["state_dict"])
+            if args.init_student_data:
+                xs, ys = dagger_round(params, pol, device, args.envs, args.steps,
+                                      seed=S+100, band_mult=args.band_mult)
+                X, Y = torch.cat([X, xs]), torch.cat([Y, ys])
+                print(f'  new-task initial student states {tuple(xs.shape)}', flush=True)
         else:
             with torch.no_grad():     # fixed for the whole run; same rule as bptt.py
                 pol.obs_mean.copy_(X.mean(0))
@@ -177,7 +222,8 @@ def main():
         # written to a temp file first so an interrupted save cannot leave a
         # truncated dataset.pt behind
         tmp = ds_path + ".tmp"
-        torch.save({"X": X, "Y": Y, "round": r, "cfg": args.cfg, "seed": args.seed}, tmp)
+        torch.save({"X": X, "Y": Y, "round": r, "cfg": args.cfg, "seed": args.seed,
+                    "effective_cfg": effective_cfg}, tmp)
         os.replace(tmp, ds_path)
 
     best = -1.0
@@ -203,8 +249,12 @@ def main():
         m = evaluate(params, policy_fn(pol), device, n=512)
         pol.train()
         print("   EVAL(sel) " + " ".join(f"{k}={v:.3f}" for k, v in m.items()), flush=True)
-        ck = {"state_dict": pol.state_dict(), "hidden": args.hidden, "eval_sel": m, "round": r}
+        ck = {"state_dict": pol.state_dict(), "hidden": args.hidden, "eval_sel": m, "round": r,
+              "cfg": args.cfg, "effective_cfg": effective_cfg, "seed": args.seed}
         torch.save(ck, os.path.join(args.out, "last.pt"))
+        torch.save(ck, os.path.join(args.out, f'round-{r:03d}.pt'))
+        with open(os.path.join(args.out, 'metrics.jsonl'), 'a') as f:
+            f.write(json.dumps(dict(round=r, samples=len(X), seconds=time.time()-t0, **m)) + '\n')
         if m["success"] > best:
             best = m["success"]
             torch.save(ck, os.path.join(args.out, "best.pt"))

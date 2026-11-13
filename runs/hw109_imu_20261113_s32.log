@@ -1,0 +1,66 @@
+collecting teacher data ...
+  teacher samples (268629, 42) in 17.0s
+  new-task initial student states (311070, 42)
+== round 0/6  dataset (579699, 42)
+   near-gate share 0.189, weight 4.0
+  bc it=    0 mse=0.02302
+  bc it=  500 mse=0.01116
+  bc it= 1000 mse=0.01050
+  bc it= 1500 mse=0.01041
+  bc it= 1999 mse=0.01056
+   EVAL(sel) success=0.016 collision=0.881 timeout=0.104 margin_mm=5.224 v_gate=2.017 t_cross=5.445 thrust_local_fraction=0.584 thrust_saturation_fraction=0.000 mean_rc_us=1630.313
+   student states (388288, 42)
+== round 1/6  dataset (967987, 42)
+   near-gate share 0.171, weight 4.0
+  bc it=    0 mse=0.04386
+  bc it=  500 mse=0.01999
+  bc it= 1000 mse=0.01920
+  bc it= 1500 mse=0.01895
+  bc it= 1999 mse=0.01910
+   EVAL(sel) success=0.141 collision=0.848 timeout=0.012 margin_mm=5.315 v_gate=2.264 t_cross=4.439 thrust_local_fraction=0.735 thrust_saturation_fraction=0.000 mean_rc_us=1670.031
+   student states (291821, 42)
+== round 2/6  dataset (1259808, 42)
+   near-gate share 0.179, weight 4.0
+  bc it=    0 mse=0.02585
+  bc it=  500 mse=0.02179
+  bc it= 1000 mse=0.02060
+  bc it= 1500 mse=0.02036
+  bc it= 1999 mse=0.02051
+   EVAL(sel) success=0.441 collision=0.555 timeout=0.004 margin_mm=5.494 v_gate=1.912 t_cross=4.783 thrust_local_fraction=0.757 thrust_saturation_fraction=0.000 mean_rc_us=1670.900
+   student states (314384, 42)
+== round 3/6  dataset (1574192, 42)
+   near-gate share 0.187, weight 4.0
+  bc it=    0 mse=0.02126
+  bc it=  500 mse=0.02023
+  bc it= 1000 mse=0.02090
+  bc it= 1500 mse=0.02016
+  bc it= 1999 mse=0.02070
+   EVAL(sel) success=0.330 collision=0.670 timeout=0.000 margin_mm=4.550 v_gate=1.842 t_cross=4.838 thrust_local_fraction=0.792 thrust_saturation_fraction=0.000 mean_rc_us=1667.944
+   student states (312956, 42)
+== round 4/6  dataset (1887148, 42)
+   near-gate share 0.193, weight 4.0
+  bc it=    0 mse=0.01945
+  bc it=  500 mse=0.02023
+  bc it= 1000 mse=0.01927
+  bc it= 1500 mse=0.01838
+  bc it= 1999 mse=0.01880
+   EVAL(sel) success=0.457 collision=0.543 timeout=0.000 margin_mm=5.200 v_gate=1.836 t_cross=4.794 thrust_local_fraction=0.804 thrust_saturation_fraction=0.000 mean_rc_us=1669.807
+   student states (306427, 42)
+== round 5/6  dataset (2193575, 42)
+   near-gate share 0.198, weight 4.0
+  bc it=    0 mse=0.01893
+  bc it=  500 mse=0.01850
+  bc it= 1000 mse=0.01848
+  bc it= 1500 mse=0.01903
+  bc it= 1999 mse=0.01871
+   EVAL(sel) success=0.537 collision=0.463 timeout=0.000 margin_mm=5.457 v_gate=1.819 t_cross=4.871 thrust_local_fraction=0.823 thrust_saturation_fraction=0.000 mean_rc_us=1671.636
+   student states (312119, 42)
+== round 6/6  dataset (2505694, 42)
+   near-gate share 0.202, weight 4.0
+  bc it=    0 mse=0.01801
+  bc it=  500 mse=0.01838
+  bc it= 1000 mse=0.01741
+  bc it= 1500 mse=0.01764
+  bc it= 1999 mse=0.01765
+   EVAL(sel) success=0.572 collision=0.428 timeout=0.000 margin_mm=5.658 v_gate=1.817 t_cross=4.831 thrust_local_fraction=0.831 thrust_saturation_fraction=0.000 mean_rc_us=1670.400
+saved runs/hw109_imu_20261113_s32/last.pt  (294s)

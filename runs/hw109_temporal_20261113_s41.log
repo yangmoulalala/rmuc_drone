@@ -1,0 +1,47 @@
+round 0 samples=1654272
+   it=    0 mse=0.16823
+   it=  500 mse=0.04726
+   it= 1000 mse=0.04582
+   it= 1500 mse=0.04353
+   it= 1999 mse=0.04396
+{"round": 0, "success": 0.017578125, "collision": 0.908203125, "timeout": 0.07421875, "margin_mm": 4.6551101841032505, "v_gate": 2.0863516330718994, "t_cross": 4.642473220825195, "thrust_local_fraction": 0.6072595715522766, "thrust_saturation_fraction": 0.00014968193136155605, "mean_rc_us": 1670.3275146484375}
+round 1 samples=2200000
+   it=    0 mse=0.10505
+   it=  500 mse=0.06502
+   it= 1000 mse=0.06275
+   it= 1500 mse=0.06271
+   it= 1999 mse=0.06135
+{"round": 1, "success": 0.19140625, "collision": 0.80078125, "timeout": 0.0078125, "margin_mm": 5.47128077596426, "v_gate": 1.8869805335998535, "t_cross": 4.7445502281188965, "thrust_local_fraction": 0.7040468454360962, "thrust_saturation_fraction": 0.00024240791390184313, "mean_rc_us": 1670.98583984375}
+round 2 samples=2200000
+   it=    0 mse=0.09880
+   it=  500 mse=0.07340
+   it= 1000 mse=0.07260
+   it= 1500 mse=0.07146
+   it= 1999 mse=0.07143
+{"round": 2, "success": 0.197265625, "collision": 0.802734375, "timeout": 0.0, "margin_mm": 4.784196149557829, "v_gate": 1.7812349796295166, "t_cross": 5.078252792358398, "thrust_local_fraction": 0.7556741237640381, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1668.8756103515625}
+round 3 samples=2200000
+   it=    0 mse=0.10082
+   it=  500 mse=0.08142
+   it= 1000 mse=0.07894
+   it= 1500 mse=0.07359
+   it= 1999 mse=0.07744
+{"round": 3, "success": 0.32421875, "collision": 0.673828125, "timeout": 0.001953125, "margin_mm": 5.787009838968515, "v_gate": 1.821029782295227, "t_cross": 4.742136001586914, "thrust_local_fraction": 0.7871493101119995, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.385009765625}
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/yang/drone/train/temporal_dagger.py", line 97, in <module>
+    if __name__ == '__main__': main()
+                               ^^^^^^
+  File "/home/yang/drone/train/temporal_dagger.py", line 75, in main
+    x, y = collect(p, pol, args.envs, args.seed*1000+r+1)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/train/temporal_dagger.py", line 31, in collect
+    obs, _, done, _ = env.step(a)
+                      ^^^^^^^^^^^
+  File "/home/yang/drone/sim/env.py", line 460, in step
+    self.stat["miss"] += (miss & new_done).to(dt)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

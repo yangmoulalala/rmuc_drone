@@ -20,6 +20,10 @@ class Body:
     wheelbase: float = 0.070       # m, motor-to-motor diagonal  (measured)
     prop_dia: float = 0.040        # m, 1.5 inch                (measured)
     thickness: float = 0.020       # m, lowest to highest point  TODO measure
+    # Optional conservative square envelope, INCLUDING swept props (metres).
+    # This overrides collision geometry only; it is NOT a measured prop diameter.
+    # None preserves the historical four-disc footprint.
+    collision_box_side: float | None = None
     # half-extents of the collision box in the BODY frame.
     # For an X quad the prop discs occupy (+-a, +-a) with a = wheelbase/(2*sqrt2).
     # Bounding box half width = a + prop_dia/2.
@@ -34,19 +38,31 @@ class Body:
 
     @property
     def half_span(self) -> float:
-        """Smallest half-width of the true footprint (props at (+-a,+-a)).
+        """Aligned half-width of the configured collision footprint.
 
         The footprint is the convex hull of four discs, so its support
         function along a body direction at angle t is a(|cos t|+|sin t|)+r.
         This value is that support at t=0 (i.e. best case, wings level and
         yaw aligned with the gate).
         """
+        if self.collision_box_side is not None:
+            return self.collision_box_side / 2
         return self.arm + self.prop_r
 
     @property
     def half_span_diag(self) -> float:
         """Worst-case half-width: support along the 45 deg diagonal."""
+        if self.collision_box_side is not None:
+            return self.collision_box_side / (2 ** 0.5)
         return self.arm * (2 ** 0.5) + self.prop_r
+
+    def horizontal_support(self, yaw: float) -> float:
+        """Horizontal half-width at a yaw in radians (level vehicle)."""
+        import math
+        cs = abs(math.cos(yaw)) + abs(math.sin(yaw))
+        if self.collision_box_side is not None:
+            return self.collision_box_side / 2 * cs
+        return self.arm * cs + self.prop_r
 
     # --- actuation -------------------------------------------------------
     max_thrust: float = 2.8        # N, total (T/W ~ 4.8)   TODO bench test
@@ -84,6 +100,8 @@ class Camera:
     n_noise_deg: float = 2.0       # normal-vector noise at n_ref_px apparent width
     n_ref_px: float = 60.0         # (grows ~1/width below that, capped x10)
     dropout_prob: float = 0.05
+    quad_features: bool = True    # False: detector has no measured normal/quad
+    observation_contract: str = 'legacy'  # 'lamp': constant aspect, cold invisible reset
 
     @property
     def f(self) -> float:
@@ -100,6 +118,8 @@ class Gate:
 
 @dataclass
 class Task:
+    objective: str = 'gap'        # 'impact': body-centre error at target plane
+    impact_tolerance: float = 0.020  # m; user confirmed 2026-11-13
     d_min: float = 1.5             # m, closest sampled start distance
     d_max: float = 15.0            # m
     cone_deg: float = 22.0         # half angle of the start "funnel"
@@ -161,6 +181,30 @@ class Task:
     ir_spread: float = 0.55        # lateral sigma as a fraction of the cone radius
     # ---- velocity estimation noise (simulates real sensor fusion) --------
     sigma_v: float = 0.05          # m/s, 1-sigma velocity estimation error
+    thrust_feature: bool = True   # False: observe k_hat=1, as on current board
+    observation_period_s: float | None = None  # physical history interval; None = legacy per-step
+    thrust_estimator: str = 'legacy'  # 'imu': causal command model + accelerometer
+    accel_noise: float = 0.15     # m/s^2, assumed IMU noise, not measured
+    accel_bias: float = 0.15      # m/s^2, per-episode uniform bias assumption
+
+
+@dataclass
+class ThrustModel:
+    # Log-derived local RC-throttle proxy. Disabled for historical experiments.
+    enabled: bool = False
+    compensate: bool = True       # invert calibration before sending RC
+    reference_voltage: float = 3.5
+    voltage_min: float = 3.04
+    voltage_max: float = 3.41
+    local_u_min: float = 0.588     # u=(RC throttle-1000)/1000, NOT motor PWM
+    local_u_max: float = 0.776
+    calibration_c1: float = 0.799001941082238
+    calibration_c2: float = 1.6451533972269232
+    plant_c1: float = 1.0772932692863892
+    plant_c2: float = 1.270173667878505
+    tail_full_thrust: float = 2.8  # assumed endpoint at reference V; UNMEASURED
+    source_fit: str = ''
+    source_sha256: str = ''
 
 
 @dataclass
@@ -169,6 +213,7 @@ class Params:
     cam: Camera = field(default_factory=Camera)
     gate: Gate = field(default_factory=Gate)
     task: Task = field(default_factory=Task)
+    thrust: ThrustModel = field(default_factory=ThrustModel)
 
     def to_json(self, path: str) -> None:
         with open(path, "w") as f:
@@ -191,6 +236,24 @@ def load(path: str) -> Params:
         sub = getattr(p, k)
         for kk, vv in v.items():
             setattr(sub, kk, vv)
+    if p.body.collision_box_side is not None and p.body.collision_box_side <= 0:
+        raise ValueError('body.collision_box_side must be positive or null')
+    if p.task.thrust_estimator not in ('legacy', 'imu'):
+        raise ValueError('unknown thrust estimator')
+    if p.task.objective not in ('gap', 'impact') or p.task.impact_tolerance <= 0:
+        raise ValueError('invalid task objective / impact tolerance')
+    if p.cam.observation_contract not in ('legacy', 'lamp'):
+        raise ValueError('unknown camera observation contract')
+    if min(p.task.accel_noise, p.task.accel_bias) < 0:
+        raise ValueError('accelerometer noise/bias must be non-negative')
+    m = p.thrust
+    if m.enabled:
+        if not (0 < m.local_u_min < m.local_u_max < 1
+                and 0 < m.voltage_min <= m.voltage_max and m.reference_voltage > 0):
+            raise ValueError('invalid local thrust/voltage support')
+        for c1, c2 in ((m.calibration_c1, m.calibration_c2), (m.plant_c1, m.plant_c2)):
+            if min(c1, c2) <= 0 or m.tail_full_thrust <= c1*m.local_u_max + c2*m.local_u_max**2:
+                raise ValueError('thrust curve and assumed tail must be positive and monotone')
     return p
 
 
@@ -207,7 +270,9 @@ if __name__ == "__main__":
     print(f"lateral margin (yaw 0)     : +-{(p.gate.width/2 - half)*1000:.2f} mm   <-- THE number that matters")
     print(f"lateral margin (yaw 45deg) : +-{(p.gate.width/2 - diag)*1000:.2f} mm   (worst case)")
     # max yaw offset while level: a(|cos|+|sin|) + r <= W/2 (only binds if !fits)
-    max_abs_cos_sin = (p.gate.width / 2 - p.body.prop_r) / p.body.arm
+    a = p.body.collision_box_side / 2 if p.body.collision_box_side is not None else p.body.arm
+    r = 0.0 if p.body.collision_box_side is not None else p.body.prop_r
+    max_abs_cos_sin = (p.gate.width / 2 - r) / a
     if max_abs_cos_sin >= 2 ** 0.5:
         print(f"max yaw misalignment       : unconstrained (any yaw fits)")
     else:
@@ -221,12 +286,9 @@ if __name__ == "__main__":
     # error the policy actually flies, not at yaw 0.
     print("lateral margin vs yaw error (level flight):")
     for yd in (0, 5, 10, 15, 25, 45):
-        a = p.body.arm
-        r = p.body.prop_r
         t2 = p.body.thickness / 2
-        c, s = abs(math.cos(math.radians(yd))), abs(math.sin(math.radians(yd)))
-        mu = p.gate.width / 2 - (a * (c + s) + r)
-        mv = p.gate.height / 2 - (r + t2)
+        mu = p.gate.width / 2 - p.body.horizontal_support(math.radians(yd))
+        mv = p.gate.height / 2 - t2
         print(f"    yaw {yd:2d} deg -> margin_u {mu*1000:+7.2f} mm"
               f"   worst {min(mu, mv)*1000:+7.2f} mm")
     print(f"focal length        : {p.cam.f:.0f} px")

@@ -1,8 +1,8 @@
 """Vectorised gap-traversal environment (torch, fully differentiable).
 
-One control step == one camera frame (30 Hz).  Everything the policy sees is
-derived from the *projected geometry*, exactly like the real front-end, so the
-sim-to-real gap is dominated by dynamics, not by perception.
+One control step == one camera frame (configured by body.dt_ctrl). Camera features are approximated
+from projected geometry, not produced by the deployed image detector. Both
+perception and dynamics can therefore contribute substantial sim-to-real error.
 
 Observation (42 dims, all yaw-invariant -- there is no magnetometer):
     0-2   g_b      gravity direction in body frame
@@ -194,7 +194,13 @@ class GapEnv:
         # fractional remainder executed inside the next step.
         jit = getattr(t, "delay_jitter_s", 0.0)
         delay = t.delay_s + (rnd(n) * 2 - 1) * jit
-        self.delay_extra = (delay - p.body.dt_ctrl).clamp(0.0, p.body.dt_ctrl)
+        self.delay_extra = (delay - p.body.dt_ctrl).clamp_min(0.0)
+
+        if p.thrust.enabled:
+            m = p.thrust
+            self.dr['voltage'] = (m.voltage_min + rnd(n)*(m.voltage_max-m.voltage_min)
+                                  if t.dr else torch.full((n,), (m.voltage_min+m.voltage_max)/2,
+                                                          device=dev, dtype=dt))
 
         mg = p.body.mass * 9.81
         T_hover = self.dr["mass"] * 9.81 / self.dr["thrust_gain"]
@@ -207,6 +213,8 @@ class GapEnv:
         self.u_prev = torch.zeros(n, 4, device=dev, dtype=dt)
         self.u_prev[:, 0] = mg
         self.u_prev2 = self.u_prev.clone()
+        self.command_queue = self.u_prev[:, None].repeat(
+            1, max(2, math.ceil((t.delay_s + jit) / p.body.dt_ctrl)), 1)
         self.a_norm_prev = torch.tensor([2 * mg / p.body.max_thrust - 1, 0.0, 0.0, 0.0],
                                         device=dev, dtype=dt).repeat(n, 1)
         self.a_hist = self.a_norm_prev.new_zeros(n, 4, 4)
@@ -221,17 +229,35 @@ class GapEnv:
         self.feat = self.perc.observe(self.s.p, self.s.q, p_G, R_G, noise=False)
         self.prev_uv = self.feat["uv"].detach()
         self.prev_logr = self.feat["z_est"].clamp_min(0.2).log().detach()
+        if p.cam.observation_contract == 'lamp':
+            # An invisible target cannot seed the observation hold with truth.
+            seen = self.feat['blob_ok']
+            self.prev_uv = torch.where(seen[:, None], self.prev_uv, torch.zeros_like(self.prev_uv))
+            self.prev_logr = torch.where(seen, self.prev_logr, torch.zeros_like(self.prev_logr))
         self.x_est_prev = None            # first frame has no derivative
         self.o_prev = None
         self.o_dot_state = None
+        # Physical-time observation history mirrors onboard/obs.c. Disabled
+        # for historical configs so their numerical contract stays exact.
+        period = t.observation_period_s
+        self.obs_timeline = torch.zeros(n, max(2, math.ceil((period or p.body.dt_ctrl)
+                                        / p.body.dt_ctrl) + 1), 9, device=dev, dtype=dt)
+        self.action_timeline = torch.zeros(n, max(5, math.ceil(4*(period or p.body.dt_ctrl)
+                                           / p.body.dt_ctrl)+1), 4, device=dev, dtype=dt)
         self.d_prev = self._signed_dist(self.s.p, p_G, R_G)
         # online thrust-efficiency estimate k_hat (obs dim 41), see _update_k_hat
         self.k_hat = torch.ones(n, device=dev, dtype=dt)
         self.v_prev_k = self.s.v.detach().clone()
+        self.sensor_gain = torch.ones_like(self.k_hat)
+        self.predicted_thrust = torch.full_like(self.k_hat, mg)
+        self.accel_bias_z = torch.zeros_like(self.k_hat)
+        if t.thrust_estimator == 'imu':
+            self.accel_bias_z = (rnd(n)*2-1)*t.accel_bias
 
         self.stat = {k: torch.zeros(n, device=dev, dtype=dt) for k in
                      ("success", "collision", "miss", "timeout", "margin",
-                      "margin_hit", "v_gate", "t_term")}
+                      "margin_hit", "v_gate", "t_term", "thrust_commands",
+                      "thrust_local", "thrust_saturated", "rc_sum")}
         return self._obs()
 
     # ------------------------------------------------------------------
@@ -248,17 +274,48 @@ class GapEnv:
             a_norm[:, 3] * b.max_rate,
         ], dim=-1)
 
-        # Actuation latency.  The command computed from frame k starts acting
-        # at t_k + delay_s.  delay_s = dt_ctrl (structural ZOH) + delay_extra,
-        # so during [t_k, t_k+1] the airframe executes command k-2 for the
-        # first delay_extra seconds and command k-1 afterwards.
+        if p.thrust.enabled:
+            from .thrust import rc_command
+            m, voltage = p.thrust, self.dr['voltage']
+            rc = rc_command(u[:, 0], voltage, p)
+            live = (~self.done).to(dt)
+            self.stat['thrust_commands'] += live
+            self.stat['thrust_local'] += live * ((rc >= m.local_u_min) & (rc <= m.local_u_max)).to(dt)
+            self.stat['rc_sum'] += live * (1000 + 1000*rc.detach())
+            if m.compensate:
+                cap = m.tail_full_thrust * (voltage/m.reference_voltage)**2
+                self.stat['thrust_saturated'] += live * (u[:, 0] > cap).to(dt)
+                # Action history records the command after RC saturation, in
+                # the original physical-Newton action convention.
+                u = torch.cat([torch.minimum(u[:, :1], cap[:, None]), u[:, 1:]], -1)
+                a_norm = torch.cat([(2*u[:, :1]/b.max_thrust-1), a_norm[:, 1:]], -1)
+
+        # Keep the full physical delay even when it spans >2 camera frames.
+        # The queue contains commands k-L through k-1, oldest first.
         a_norm_prev = self.a_norm_prev          # take BEFORE overwriting; the
                                                 # act term needs the old command
-        self.s = quad_step(self.s, self.u_prev, p, b.dt_ctrl,
-                           u_old=self.u_prev2, delay_extra=self.delay_extra,
+        prior_v = self.s.v
+        command, old_command, fractional_delay = self._delayed_commands()
+        self.s = quad_step(self.s, command, p, b.dt_ctrl,
+                           u_old=old_command, delay_extra=fractional_delay,
                            dr=self.dr)
+        if t.thrust_estimator == 'imu':
+            from .adaptation import predict_force, update_gain
+            # Sensor simulator: project inertial specific acceleration into
+            # body z. Only this noisy accelerometer value reaches adaptation.
+            with torch.no_grad():
+                gravity = prior_v.new_tensor([0., 0., -9.81])
+                specific = (self.s.v-prior_v)/b.dt_ctrl-gravity
+                specific_z = (specific*quat_to_R(self.s.q)[:, :, 2]).sum(-1)
+                specific_z += self.accel_bias_z + torch.randn_like(specific_z)*t.accel_noise
+                self.predicted_thrust = predict_force(self.predicted_thrust,
+                    self.u_prev[:, 0], self.u_prev2[:, 0], p)
+                self.sensor_gain = update_gain(self.sensor_gain, specific_z,
+                                                self.predicted_thrust, b.mass)
         self.u_prev2 = self.u_prev
         self.u_prev = u
+        self.command_queue = torch.cat((self.command_queue[:, 1:], u[:, None]), 1)
+        self.action_timeline = torch.cat((self.action_timeline[:, 1:], a_norm.detach()[:, None]), 1)
         self.a_norm_prev = a_norm
         self._update_k_hat()
 
@@ -384,7 +441,7 @@ class GapEnv:
         # crossing cost.  Crossing outside the aperture IS the collision.
         success = crossed & (margin >= 0)
         hit = crossed & (margin < 0)
-        miss = torch.zeros_like(success)        # kept for reporting
+        miss = hit if t.objective == 'impact' else torch.zeros_like(success)
         timeout = ((self.kstep + 1) >= self.horizon) & (~self.done)
         new_done = (hit | success | timeout) & (~self.done)
 
@@ -414,7 +471,8 @@ class GapEnv:
         self.done = self.done | new_done
 
         self.stat["success"] += (success & new_done).to(dt)
-        self.stat["collision"] += (hit & new_done).to(dt)
+        if t.objective != 'impact':
+            self.stat["collision"] += (hit & new_done).to(dt)
         self.stat["miss"] += (miss & new_done).to(dt)
         self.stat["timeout"] += (timeout & new_done).to(dt)
         self.stat["margin"] += (success & new_done).to(dt) * margin.detach()
@@ -427,7 +485,8 @@ class GapEnv:
         self.t = self.t + b.dt_ctrl
         self.k += 1
         self.kstep = self.kstep + 1
-        self.age = torch.where(valid > 0.5, torch.zeros_like(self.age), self.age + 1.0).clamp(0, 5)
+        age_step = b.dt_ctrl / t.observation_period_s if t.observation_period_s else 1.0
+        self.age = torch.where(valid > 0.5, torch.zeros_like(self.age), self.age + age_step).clamp(0, 5)
         cost = torch.where(self.done & ~new_done, torch.zeros_like(cost), cost)
         self.cost_terms = {k: v.detach() for k, v in c.items()}
         # live copy WITH the autograd graph, for gradient attribution
@@ -444,7 +503,18 @@ class GapEnv:
     _TENSOR_ATTRS = ("p_prev", "p_G", "R_G", "u_prev", "u_prev2", "a_norm_prev",
                      "a_hist", "age", "done", "t", "kstep", "prev_uv", "prev_logr",
                      "o_prev", "o_dot_state", "d_prev", "delay_extra", "informed",
-                     "k_hat", "v_prev_k")
+                     "k_hat", "v_prev_k", "sensor_gain", "predicted_thrust", "accel_bias_z",
+                     "command_queue", "obs_timeline", "action_timeline")
+
+    def _delayed_commands(self):
+        b = self.p.body
+        if self.p.task.delay_s + self.p.task.delay_jitter_s <= 2*b.dt_ctrl:
+            return self.u_prev, self.u_prev2, self.delay_extra
+        extra_steps = torch.floor(self.delay_extra / b.dt_ctrl).long()
+        fraction = self.delay_extra - extra_steps*b.dt_ctrl
+        index = self.command_queue.shape[1] - 1 - extra_steps
+        batch = torch.arange(self.n, device=self.device)
+        return (self.command_queue[batch, index], self.command_queue[batch, index-1], fraction)
 
     def _update_k_hat(self, alpha: float = 0.15):
         """Online estimate of the thrust efficiency
@@ -526,11 +596,25 @@ class GapEnv:
         uv = f["uv"]
         valid = f["blob_ok"].to(dt)
         quad = f["quad_ok"].to(dt)
+        if not self.p.cam.quad_features:
+            quad = torch.zeros_like(quad)
         uv_h = torch.where(valid.unsqueeze(-1) > 0.5, uv, self.prev_uv)
         logr = f["z_est"].clamp_min(0.2).log()
         logr_h = torch.where(valid > 0.5, logr, self.prev_logr)
         dlogr = torch.where(valid > 0.5, logr - self.prev_logr, torch.zeros_like(logr))
         uv_prev = self.prev_uv          # BEFORE overwriting, else it duplicates uv
+        period = self.p.task.observation_period_s
+        previous_o, previous_filter = self.o_prev, self.o_dot_state
+        if period and self.o_prev is not None:
+            steps = period / self.p.body.dt_ctrl
+            lo = max(1, math.floor(steps))
+            weight = steps - lo
+            earlier = self.obs_timeline[:, -lo]
+            older = self.obs_timeline[:, -lo-1]
+            previous = earlier + weight*(older-earlier)
+            uv_prev = previous[:, :2]
+            dlogr = logr_h - previous[:, 2]
+            previous_o, previous_filter = previous[:, 3:6], previous[:, 6:9]
         self.prev_uv = uv_h.detach()
         self.prev_logr = logr_h.detach()
 
@@ -546,6 +630,8 @@ class GapEnv:
         cam = self.p.cam
         kx = cam.width / (2.0 * cam.f)
         ky = cam.height / (2.0 * cam.f)
+        if cam.observation_contract == 'lamp':
+            ky = 0.4804207761
         z_h = logr_h.exp()
         u_c = uv_h[:, 0] * kx
         v_c = -uv_h[:, 1] * ky
@@ -556,13 +642,19 @@ class GapEnv:
             o_dot = torch.zeros_like(o_b)
             self.o_dot_state = torch.zeros_like(o_b)
         else:
-            o_dot = (o_b - self.o_prev) / self.p.body.dt_ctrl
+            o_dot = (o_b - previous_o) / (period or self.p.body.dt_ctrl)
             # a 1-frame difference of a 14%-noise range estimate is dominated
             # by noise, so the front-end low-passes it (alpha=0.4).  The
             # deployed pipeline must run the same filter.
-            o_dot = 0.6 * self.o_dot_state + 0.4 * o_dot
+            o_dot = 0.6 * previous_filter + 0.4 * o_dot
             self.o_dot_state = o_dot.detach()
         self.o_prev = o_b.detach()
+        if period:
+            record = torch.cat((uv_h, logr_h[:, None], o_b, self.o_dot_state), -1).detach()
+            if self.k == 0:
+                self.obs_timeline = record[:, None].expand_as(self.obs_timeline).clone()
+            else:
+                self.obs_timeline = torch.cat((self.obs_timeline[:, 1:], record[:, None]), 1)
         o_dot = o_dot.clamp(-15.0, 15.0)
 
         # Add velocity estimation noise to simulate real sensor fusion errors.
@@ -577,6 +669,18 @@ class GapEnv:
             o_dot_obs = o_dot
 
         self.a_hist = torch.cat([self.a_hist[:, 1:], self.a_norm_prev.detach().unsqueeze(1)], dim=1)
+        if period:
+            initial = torch.zeros_like(self.a_hist)
+            initial[:, 3, 0] = 2*self.p.body.mass*9.81/self.p.body.max_thrust-1
+            history = []
+            for i in range(4):
+                lag = math.ceil((4-i)*period/self.p.body.dt_ctrl - 1e-8)
+                value = self.action_timeline[:, -lag]
+                time = self.kstep*self.p.body.dt_ctrl - (4-i)*period
+                startup = (4 + torch.floor(time/period + 1e-7)).long().clamp(0, 3)
+                fallback = initial[torch.arange(self.n, device=dev), startup]
+                history.append(torch.where((time < -1e-8)[:, None], fallback, value))
+            self.a_hist = torch.stack(history, 1)
 
         parts = [
             g_b,
@@ -584,7 +688,8 @@ class GapEnv:
             uv_h,
             valid.unsqueeze(-1),
             logr_h.clamp(math.log(0.2), math.log(30.0)).unsqueeze(-1),
-            (f["aspect"] - 1.0).clamp(-1.5, 1.5).unsqueeze(-1),
+            ((f["aspect"] - 1.0).clamp(-1.5, 1.5) if cam.observation_contract != 'lamp'
+             else torch.zeros_like(logr_h)).unsqueeze(-1),
             f["n_b"] * quad.unsqueeze(-1),
             quad.unsqueeze(-1),
             uv_prev,
@@ -593,7 +698,8 @@ class GapEnv:
             self.a_hist.reshape(self.n, -1),
             o_b.clamp(-30.0, 30.0),
             o_dot_obs,
-            (self.k_hat - 1.0).unsqueeze(-1),
+            (((self.sensor_gain if self.p.task.thrust_estimator == 'imu' else self.k_hat) - 1.0) if self.p.task.thrust_feature
+             else torch.zeros_like(self.k_hat)).unsqueeze(-1),
         ]
         if parts[0].dim() != 2 or any(p_.dim() != 2 for p_ in parts):
             print("OBS SHAPES", [tuple(p_.shape) for p_ in parts])
@@ -607,12 +713,19 @@ class GapEnv:
 
     def _margins(self):
         b = self.p.body
+        if self.p.task.objective == 'impact':
+            r = self.p.task.impact_tolerance
+            return (min(r,self.p.gate.width/2),min(r,self.p.gate.height/2),self.p.gate.bar/2+.05)
         return (self.p.gate.width / 2 - b.half_span,
                 self.p.gate.height / 2 - b.thickness / 2,
                 self.p.gate.bar / 2 + 0.05)
 
     def _aperture(self, p, R_G, R_bw):
-        """Exact support function of the real footprint.
+        """Support of the configured collision footprint.
+
+        With collision_box_side set, use a conservative square prism enclosing
+        the measured swept footprint. Its corners need not be occupied by the
+        real vehicle. Otherwise retain the historical four-disc model below.
 
         The widest part of the vehicle is the four prop discs, whose centres
         sit at (+-a, +-a) in the body xy plane.  The support function of the
@@ -628,6 +741,15 @@ class GapEnv:
         (+-15 mm): every yaw fits, but each degree costs ~0.23 mm of margin.
         """
         b = self.p.body
+        if self.p.task.objective == 'impact':
+            # Intentional point targeting: no fictitious gate-frame penalty.
+            # Reference is the body centre, not a rotor or first contact point.
+            rel = p-self.p_G
+            eu = (rel*R_G[:,:,1]).sum(-1)
+            ev = (rel*R_G[:,:,2]).sum(-1)
+            radial = torch.stack((eu,ev),-1).norm(dim=-1)
+            board = torch.minimum(self.p.gate.width/2-eu.abs(),self.p.gate.height/2-ev.abs())
+            return eu,ev,torch.minimum(self.p.task.impact_tolerance-radial,board)
         a, r, ht = b.arm, b.prop_r, b.thickness / 2
         rel = p - self.p_G
         res = []
@@ -636,9 +758,12 @@ class GapEnv:
             dx = (R_bw[:, :, 0] * d).sum(-1)
             dy = (R_bw[:, :, 1] * d).sum(-1)
             dz = (R_bw[:, :, 2] * d).sum(-1)
-            ext = (a * (dx.abs() + dy.abs())
-                   + r * (1.0 - dz * dz).clamp_min(1e-6).sqrt()
-                   + ht * dz.abs())
+            if b.collision_box_side is not None:
+                ext = b.collision_box_side / 2 * (dx.abs() + dy.abs()) + ht * dz.abs()
+            else:
+                ext = (a * (dx.abs() + dy.abs())
+                       + r * (1.0 - dz * dz).clamp_min(1e-6).sqrt()
+                       + ht * dz.abs())
             res.append(((rel * d).sum(-1), ext))
         (e_u, ext_u), (e_v, ext_v) = res
         m_u = self.p.gate.width / 2 - e_u.abs() - ext_u

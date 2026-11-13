@@ -1,22 +1,45 @@
-"""Build the results page: inject viz_data.json + report text into the template.
+"""Build the latest hardware-camera dashboard from saved evaluation results.
 
-    python tools/build_report.py [--data runs/viz_data.json] [--evals runs/report_evals.json]
-                                 [--out runs/report.html]
+    python -m tools.build_report [--out runs/report.html]
+    python -m tools.build_report --legacy --out runs/report-legacy-20261111.html
 
-report_evals.json (optional) holds held-out results added after the fact,
+The historical --legacy path injects viz_data.json and report_evals.json.
+report_evals.json (optional) holds historical held-out results added after the fact,
 e.g. the 3-seed reproduction:  {"rows":[{"name":..,"v":[tot,b1,b2,b3,b4],"margin":".."}],
 "seed_mean": 0.96, "seed_std": 0.01, "seed_n": 3}
 """
 import argparse
 import json
 import os
+from pathlib import Path
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", default="runs/viz_data.json")
 ap.add_argument("--evals", default="runs/report_evals.json")
 ap.add_argument("--tpl", default="tools/report_template.html")
 ap.add_argument("--out", default="runs/report.html")
+ap.add_argument("--latest-results", default="artifacts/camera640-70fps-sim-20261113/results.json")
+ap.add_argument("--legacy", action="store_true", help="Build the historical 60 g report with the old template")
 args = ap.parse_args()
+
+if not args.legacy:
+    results = Path(args.latest_results)
+    if not results.exists():
+        ap.error(f"Latest results are missing: {results}; use --legacy for the historical report")
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    audit_path = results.parent / "domain-audit.json"
+    if audit_path.exists():
+        payload["audit"] = json.loads(audit_path.read_text(encoding="utf-8"))
+    payload["source_path"] = str(results)
+    payload["report_path"] = str(results.parent / "report.md")
+    template = Path("tools/camera_report_template.html").read_text(encoding="utf-8")
+    embedded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    html = template.replace("__LATEST_DATA__", embedded)
+    dest = Path(args.out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(html, encoding="utf-8")
+    print(f"wrote {dest}: latest 640x480 / 70 FPS report, {len(html)/1024:.0f} kB")
+    raise SystemExit(0)
 
 data = json.load(open(args.data, encoding="utf-8"))
 extra = json.load(open(args.evals, encoding="utf-8")) if os.path.exists(args.evals) else {}

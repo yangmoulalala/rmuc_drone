@@ -136,6 +136,14 @@ def step(s: State, u: torch.Tensor, params, dt: float, action_scale: float = 1.0
     else:
         T_old = w_old = None
 
+    if params.thrust.enabled:
+        from .thrust import executed_thrust
+        voltage = (dr['voltage'] if dr is not None else
+                   (params.thrust.voltage_min + params.thrust.voltage_max) / 2)
+        T_new = executed_thrust(T_new, voltage, params)
+        if T_old is not None:
+            T_old = executed_thrust(T_old, voltage, params)
+
     if dr is not None:
         mass = dr["mass"]
         gain = dr["thrust_gain"]

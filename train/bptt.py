@@ -79,15 +79,22 @@ def run_episodes(params, act_fn, device, n, seed, dmin, dmax, horizon):
             break
     s = env.stat
     nf = float(n)
-    crossed = (s["success"] + s["collision"]).sum().clamp_min(1)
-    return dict(
+    crossed = (s["success"] + s["collision"] + s["miss"]).sum().clamp_min(1)
+    out = dict(
         success=s["success"].sum().item() / nf,
         collision=s["collision"].sum().item() / nf,
+        miss=s["miss"].sum().item() / nf,
         timeout=s["timeout"].sum().item() / nf,
         margin_mm=(s["margin"].sum() / s["success"].sum().clamp_min(1)).item() * 1e3,
         v_gate=(s["v_gate"].sum() / crossed).item(),
         t_cross=(s["t_term"].sum() / crossed).item(),
     )
+    if params.thrust.enabled:
+        commands = s['thrust_commands'].sum().clamp_min(1)
+        out.update(thrust_local_fraction=(s['thrust_local'].sum()/commands).item(),
+                   thrust_saturation_fraction=(s['thrust_saturated'].sum()/commands).item(),
+                   mean_rc_us=(s['rc_sum'].sum()/commands).item())
+    return out
 
 
 def evaluate(params, act_fn, device, n=512, seed=SEL_SEED, horizon=None, bands=False):

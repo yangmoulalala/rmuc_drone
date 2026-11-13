@@ -1,0 +1,79 @@
+--- a/sysdrv/source/kernel/drivers/media/i2c/sc3336.c
++++ b/sysdrv/source/kernel/drivers/media/i2c/sc3336.c
+@@ -634,6 +634,32 @@
+ 	{REG_NULL, 0x00},
+ };
+ 
++/*
++ * EXPERIMENTAL VGA crop derived from the measured 320x240/120 profile.
++ * Keep PLL, MIPI and 2x2 sampling settings unchanged. Expand the centred
++ * source row window from 488 to 968 rows, retain two output guard rows,
++ * and move the horizontal output offset to keep the same optical centre.
++ *
++ * VTS=514 gives 120*300/514 = 70.0389 fps IF the original row timing holds.
++ * The expanded readout/analogue window is an unvalidated hypothesis, not a
++ * manufacturer-qualified VGA mode. Do not use for flight before bench tests.
++ */
++static const struct regval sc3336_640x480_vga70_override_regs[] = {
++	{0x3202, 0x00}, /* source row start: 168 */
++	{0x3203, 0xa8},
++	{0x3206, 0x04}, /* source row end: 1135 (968 rows including guards) */
++	{0x3207, 0x6f},
++	{0x3208, 0x02}, /* output width: 640 */
++	{0x3209, 0x80},
++	{0x320a, 0x01}, /* output height: 480 */
++	{0x320b, 0xe0},
++	{0x320e, 0x02}, /* frame length: 514 output line periods */
++	{0x320f, 0x02},
++	{0x3210, 0x01}, /* output column start: 258, was 418 */
++	{0x3211, 0x02},
++	{REG_NULL, 0x00},
++};
++
+ static const struct sc3336_mode supported_modes[] = {
+ 	{
+ 		.width = 2304,
+@@ -686,8 +712,24 @@
+ 		/* RV1106 MCU SC3336 profile advertises 112.5 MHz for this mode. */
+ 		.link_freq_idx = 0,
+ 		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
+-	}
+-
++	},
++	{
++		.width = 640,
++		.height = 480,
++		.max_fps = {
++			.numerator = 514,
++			.denominator = 36000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x0578 * 2,
++		.vts_def = 514,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	}
+ };
+ 
+ static const s64 link_freq_menu_items[] = {
+@@ -1208,6 +1250,16 @@
+ 		ret = sc3336_write_array(sc3336->client, sc3336->cur_mode->reg_list);
+ 		if (ret)
+ 			return ret;
++		if (sc3336->cur_mode->width == 640 &&
++		    sc3336->cur_mode->height == 480) {
++			dev_warn(&sc3336->client->dev,
++				 "UNTESTED VGA70 crop/timing candidate; bench only\n");
++			ret = sc3336_write_array(sc3336->client,
++					sc3336_640x480_vga70_override_regs);
++			if (ret)
++				return ret;
++		}
++
+ 		/* In case these controls are set before streaming */
+ 		ret = __v4l2_ctrl_handler_setup(&sc3336->ctrl_handler);
+ 		if (ret)

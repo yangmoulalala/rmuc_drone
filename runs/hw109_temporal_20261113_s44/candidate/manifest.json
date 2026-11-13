@@ -1,0 +1,63 @@
+{
+  "checkpoint": "runs/hw109_temporal_20261113_s44/best.pt",
+  "checkpoint_sha256": "1190f2b732f766bd9d0f00feb494d31329a109128c21d09019821b07390d2636",
+  "selected_round": 12,
+  "training_seed": 44,
+  "selection_seed": 1234,
+  "eval_sel": {
+    "success": 0.798828125,
+    "collision": 0.201171875,
+    "timeout": 0.0,
+    "margin_mm": 6.130584981292486,
+    "v_gate": 1.8076492547988892,
+    "t_cross": 4.852665901184082,
+    "thrust_local_fraction": 0.8710975646972656,
+    "thrust_saturation_fraction": 1.3324627616384532e-05,
+    "mean_rc_us": 1672.5067138671875
+  },
+  "dataset": "runs/hw109_temporal_20261113_s44/dataset.pt",
+  "golden_seed": 20261112,
+  "golden_samples": 256,
+  "compile_command": [
+    "cc",
+    "-O2",
+    "-std=gnu99",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-include",
+    "/home/yang/drone/runs/hw109_temporal_20261113_s44/candidate/policy.h",
+    "onboard/policy_runtime.c",
+    "onboard/policy_test.c",
+    "-lm",
+    "-o",
+    "runs/hw109_temporal_20261113_s44/candidate/policy_test"
+  ],
+  "validation": "policy n=256 max_error=1.118e-06 mean_error=1.632e-07 PASS",
+  "runtime_sha256": "d432d1482576eaccf45c5b9cbec6e1f27cc76d97e24f5533a4eaef582576eaec",
+  "thrust_adapter_validation": {
+    "samples": 4096,
+    "max_abs_error_us": 0.00024914062510106305,
+    "validation": "PASS 4096 C/Python adapter points, max_abs_error_us=0.000249140625"
+  },
+  "action_contract": "a0=2*T_N/Tmax_N-1; a1..3=body rates/max_rate",
+  "architecture": "temporal",
+  "input_dim": 142,
+  "status": "local simulation-trained candidate; hardware conversion and camera calibration pending",
+  "files_sha256": {
+    "thrust_map_test": "6367edd77bc539f19c57e1cabc207852c5d44c8c9c12074b8d38212934fe15ac",
+    "temporal_obs.h": "91ada4b656d3dedaf761d59d1802e6d412c5beb48141f0a6aa31758b4f114293",
+    "thrust-validation.log": "28d79cfeb4cb2c324bc14a597d3ff2c1b15c25bd278011a710c5ac908d6ea73f",
+    "TEMPORAL-CONTRACT.md": "9ee80acb5b7d1dbbc03d8b24b0872ae1da5af7613d6ac9257b8417466c1a9aca",
+    "policy.h": "1ea641434c0bf65bb59fc11c542fe594cc9169d4c18440bbbec3cb508f8dd205",
+    "config.json": "10614101056fedada134db19751969b20d458ecd2373980e1ae7b6cc4e66f597",
+    "c-validation.log": "9f6911820ef3ba0283a66c8fbccaaeb027e518d39cbb8a9bd80cbebbd8129c19",
+    "THRUST-ADAPTER.md": "54993aa3eaf9158b716c7e0a2faa6a2215607f4b586dd68734100d24c18bf421",
+    "policy.pt": "1190f2b732f766bd9d0f00feb494d31329a109128c21d09019821b07390d2636",
+    "thrust_map.h": "10df7ef020bdb21000fd983b576b274f2b1b645e581eb01cf404c9d95260e3a1",
+    "golden.txt": "c2f4283e662e499c2dc50e0a5af95f61b60bbc6f19df1dd1d437274ef2772a69",
+    "temporal_obs.c": "23185ebd3ae3f8392929519417c5c5adc946ca685eaab6fe8eae62058da69b83",
+    "policy_test": "0d5cd5f840e5cdc4c49878326e1acb3d9f1d1302507e6baae4320ffa57f4714c",
+    "thrust_map_test.c": "10aa7ac910a9d8a6d457a53d692491baab0af135d2c3bdf0b1d1b86a15b8eeb0"
+  }
+}

@@ -1,0 +1,166 @@
+round 0 samples=476747
+   it=    0 mse=0.00758
+   it=  500 mse=0.00694
+   it= 1000 mse=0.00688
+   it= 1500 mse=0.00676
+   it= 2000 mse=0.00635
+   it= 2500 mse=0.00685
+   it= 2999 mse=0.00664
+{"round": 0, "success": 0.08203125, "collision": 0.912109375, "timeout": 0.005859375, "margin_mm": 4.722815938293934, "v_gate": 2.0378105640411377, "t_cross": 4.76594352722168, "thrust_local_fraction": 0.5455926656723022, "thrust_saturation_fraction": 0.00041686277836561203, "mean_rc_us": 1660.150390625}
+round 1 samples=710783
+   it=    0 mse=0.01553
+   it=  500 mse=0.01059
+   it= 1000 mse=0.01096
+   it= 1500 mse=0.01069
+   it= 2000 mse=0.01073
+   it= 2500 mse=0.01027
+   it= 2999 mse=0.01074
+{"round": 1, "success": 0.48046875, "collision": 0.517578125, "timeout": 0.001953125, "margin_mm": 5.672028753906488, "v_gate": 1.820768117904663, "t_cross": 4.870316028594971, "thrust_local_fraction": 0.7741516828536987, "thrust_saturation_fraction": 3.971773912780918e-05, "mean_rc_us": 1669.9959716796875}
+round 2 samples=948345
+   it=    0 mse=0.01169
+   it=  500 mse=0.01141
+   it= 1000 mse=0.01136
+   it= 1500 mse=0.01067
+   it= 2000 mse=0.01128
+   it= 2500 mse=0.01088
+   it= 2999 mse=0.01091
+{"round": 2, "success": 0.603515625, "collision": 0.396484375, "timeout": 0.0, "margin_mm": 5.587469786405563, "v_gate": 1.7991496324539185, "t_cross": 4.880205154418945, "thrust_local_fraction": 0.8303344249725342, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1671.0238037109375}
+round 3 samples=1186354
+   it=    0 mse=0.01204
+   it=  500 mse=0.01103
+   it= 1000 mse=0.01154
+   it= 1500 mse=0.01176
+   it= 2000 mse=0.01160
+   it= 2500 mse=0.01164
+   it= 2999 mse=0.01149
+{"round": 3, "success": 0.681640625, "collision": 0.318359375, "timeout": 0.0, "margin_mm": 5.88007178157568, "v_gate": 1.7995657920837402, "t_cross": 4.859762668609619, "thrust_local_fraction": 0.8456717729568481, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1671.5489501953125}
+round 4 samples=1422643
+   it=    0 mse=0.01182
+   it=  500 mse=0.01185
+   it= 1000 mse=0.01234
+   it= 1500 mse=0.01195
+   it= 2000 mse=0.01171
+   it= 2500 mse=0.01170
+   it= 2999 mse=0.01187
+{"round": 4, "success": 0.72265625, "collision": 0.27734375, "timeout": 0.0, "margin_mm": 6.084811873733997, "v_gate": 1.8166345357894897, "t_cross": 4.830400466918945, "thrust_local_fraction": 0.8537352681159973, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.2567138671875}
+round 5 samples=1657992
+   it=    0 mse=0.01217
+   it=  500 mse=0.01187
+   it= 1000 mse=0.01234
+   it= 1500 mse=0.01222
+   it= 2000 mse=0.01203
+   it= 2500 mse=0.01180
+   it= 2999 mse=0.01207
+{"round": 5, "success": 0.736328125, "collision": 0.263671875, "timeout": 0.0, "margin_mm": 5.947387311607599, "v_gate": 1.8027642965316772, "t_cross": 4.868356227874756, "thrust_local_fraction": 0.8599017262458801, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.0078125}
+round 6 samples=1895477
+   it=    0 mse=0.01163
+   it=  500 mse=0.01211
+   it= 1000 mse=0.01237
+   it= 1500 mse=0.01208
+   it= 2000 mse=0.01206
+   it= 2500 mse=0.01182
+   it= 2999 mse=0.01198
+{"round": 6, "success": 0.748046875, "collision": 0.251953125, "timeout": 0.0, "margin_mm": 6.252733059227467, "v_gate": 1.8045845031738281, "t_cross": 4.860218048095703, "thrust_local_fraction": 0.861863911151886, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1671.9759521484375}
+round 7 samples=2131613
+   it=    0 mse=0.01199
+   it=  500 mse=0.01216
+   it= 1000 mse=0.01207
+   it= 1500 mse=0.01186
+   it= 2000 mse=0.01192
+   it= 2500 mse=0.01190
+   it= 2999 mse=0.01213
+{"round": 7, "success": 0.74609375, "collision": 0.25390625, "timeout": 0.0, "margin_mm": 6.234365049749613, "v_gate": 1.799121379852295, "t_cross": 4.873499393463135, "thrust_local_fraction": 0.8642014861106873, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.025634765625}
+round 8 samples=2200000
+   it=    0 mse=0.01209
+   it=  500 mse=0.01223
+   it= 1000 mse=0.01234
+   it= 1500 mse=0.01205
+   it= 2000 mse=0.01223
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/yang/drone/train/temporal_dagger.py", line 97, in <module>
+    with (args.out/'metrics.jsonl').open('a') as f:
+                       ^^^^^^
+  File "/home/yang/drone/train/temporal_dagger.py", line 81, in main
+    x, y = collect(p, pol, args.envs, args.seed*1000+r+1)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/train/dagger.py", line 103, in train
+    loss = F.mse_loss(pol(X[sel]), Y[sel])
+                      ^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1739, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1750, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/train/temporal_policy.py", line 35, in forward
+    parts.append(self.history[:, -delay, self.history_indices])
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/train/policy.py", line 52, in forward
+    return torch.tanh(self.net(z))
+                      ^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1739, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1750, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/container.py", line 250, in forward
+    input = module(input)
+            ^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1739, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1750, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/yang/drone/.venv/lib/python3.12/site-packages/torch/nn/modules/linear.py", line 125, in forward
+    return F.linear(input, self.weight, self.bias)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt
+round 8 samples=2131613
+   it=    0 mse=0.01165
+   it=  500 mse=0.01186
+   it= 1000 mse=0.01239
+   it= 1500 mse=0.01177
+   it= 2000 mse=0.01225
+   it= 2500 mse=0.01161
+   it= 2999 mse=0.01202
+{"round": 8, "success": 0.7578125, "collision": 0.2421875, "timeout": 0.0, "margin_mm": 6.114272866398096, "v_gate": 1.8018847703933716, "t_cross": 4.8518195152282715, "thrust_local_fraction": 0.864838182926178, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.04345703125}
+round 9 samples=2200000
+   it=    0 mse=0.01229
+   it=  500 mse=0.01207
+   it= 1000 mse=0.01217
+   it= 1500 mse=0.01229
+   it= 2000 mse=0.01150
+   it= 2500 mse=0.01200
+   it= 2999 mse=0.01215
+{"round": 9, "success": 0.775390625, "collision": 0.224609375, "timeout": 0.0, "margin_mm": 6.213234271854162, "v_gate": 1.8069140911102295, "t_cross": 4.8537726402282715, "thrust_local_fraction": 0.8671835660934448, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.28076171875}
+round 10 samples=2200000
+   it=    0 mse=0.01201
+   it=  500 mse=0.01188
+   it= 1000 mse=0.01181
+   it= 1500 mse=0.01184
+   it= 2000 mse=0.01192
+   it= 2500 mse=0.01209
+   it= 2999 mse=0.01220
+{"round": 10, "success": 0.771484375, "collision": 0.228515625, "timeout": 0.0, "margin_mm": 6.380639970302582, "v_gate": 1.799034595489502, "t_cross": 4.883134841918945, "thrust_local_fraction": 0.8694068789482117, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.1153564453125}
+round 11 samples=2200000
+   it=    0 mse=0.01251
+   it=  500 mse=0.01215
+   it= 1000 mse=0.01218
+   it= 1500 mse=0.01178
+   it= 2000 mse=0.01190
+   it= 2500 mse=0.01203
+   it= 2999 mse=0.01225
+{"round": 11, "success": 0.78515625, "collision": 0.21484375, "timeout": 0.0, "margin_mm": 6.282768212258816, "v_gate": 1.8019657135009766, "t_cross": 4.859176158905029, "thrust_local_fraction": 0.8698452115058899, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1672.2686767578125}
+round 12 samples=2200000
+   it=    0 mse=0.01214
+   it=  500 mse=0.01239
+   it= 1000 mse=0.01185
+   it= 1500 mse=0.01198
+   it= 2000 mse=0.01228
+   it= 2500 mse=0.01205
+   it= 2999 mse=0.01191
+{"round": 12, "success": 0.798828125, "collision": 0.201171875, "timeout": 0.0, "margin_mm": 6.130584981292486, "v_gate": 1.8076492547988892, "t_cross": 4.852665901184082, "thrust_local_fraction": 0.8710975646972656, "thrust_saturation_fraction": 1.3324627616384532e-05, "mean_rc_us": 1672.5067138671875}

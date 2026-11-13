@@ -31,8 +31,10 @@ def check_feasibility(p: Params, verbose=True) -> dict:
     # --- geometry ---
     arm = b.wheelbase / (2 ** 0.5) / 2
     prop_r = b.prop_dia / 2
-    half_span = arm + prop_r
-    half_span_diag = arm * (2 ** 0.5) + prop_r
+    if b.collision_box_side is not None:
+        arm, prop_r = b.collision_box_side / 2, 0.0
+    half_span = b.half_span
+    half_span_diag = b.half_span_diag
 
     fits_at_45 = 2 * half_span_diag <= g.width
     margin_u_best = g.width / 2 - half_span
@@ -51,8 +53,7 @@ def check_feasibility(p: Params, verbose=True) -> dict:
     margin_at_yaw = {}
     for yd in (0, 5, 10, 15, 20, 25, 45):
         rad = math.radians(yd)
-        c_val, s_val = abs(math.cos(rad)), abs(math.sin(rad))
-        mu = g.width / 2 - (arm * (c_val + s_val) + prop_r)
+        mu = g.width / 2 - b.horizontal_support(rad)
         # level flight: discs face the gate vertically -> only the plate
         # thickness counts (same support function as env._aperture)
         mv = g.height / 2 - b.thickness / 2
@@ -109,7 +110,7 @@ def check_feasibility(p: Params, verbose=True) -> dict:
     warnings = []
 
     if not fits_at_45:
-        issues.append(f"vehicle CANNOT FIT at yaw 45°: span {2*half_span_diag*1e3:.1f}mm > gate {g.width*1e3:.0f}mm")
+        warnings.append(f"configured footprint cannot fit at yaw 45°: span {2*half_span_diag*1e3:.1f}mm > gate {g.width*1e3:.0f}mm; approach yaw must be constrained")
 
     if margin_u_best < 0.005:
         issues.append(f"lateral margin {margin_u_best*1e3:.1f}mm < 5mm: task is IMPOSSIBLE")

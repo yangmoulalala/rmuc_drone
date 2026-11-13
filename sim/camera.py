@@ -1,8 +1,8 @@
 """Camera model + perception front-end simulation.
 
-We do NOT render images.  The real pipeline already reduces the image to a
-rectangle (+ normal); here we simulate exactly that reduction, so the policy
-sees the same numbers in simulation and on the vehicle.
+We do NOT render images or execute the real detector. Geometry, visibility and
+feature noise approximate its output; they do not establish matching detector
+statistics under lighting changes, blur, occlusion or false detections.
 
 Outputs per frame:
     uv        gate centre, normalised to [-1,1] (right+, up+)
@@ -141,6 +141,10 @@ class Perception:
         uv = torch.stack([2 * uc / cam.width - 1.0,
                           1.0 - 2 * vc / cam.height], dim=-1)
         in_img = (uv.abs() < 1.0).all(dim=-1) & (zc > 0.05)
+        if cam.observation_contract == 'lamp':
+            # Match the calibrated onboard frontend's virtual training FoV,
+            # even when physical RAW sensor dimensions are 4:3.
+            uv = uv * uv.new_tensor([1., cam.height/(2*cam.f*0.4804207761)])
         min_area = (cam.min_blob_px * sc) ** 2 * 4.0
         blob_ok = in_img & (area > min_area)
 

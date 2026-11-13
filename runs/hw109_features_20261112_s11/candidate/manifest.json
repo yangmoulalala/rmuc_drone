@@ -1,0 +1,45 @@
+{
+  "checkpoint": "runs/hw109_features_20261112_s11/best.pt",
+  "checkpoint_sha256": "74b138ef2b39cbffde80e31ea84e33b708ac84181e3cdcc38164ed1f248feed4",
+  "selected_round": 11,
+  "training_seed": 11,
+  "selection_seed": 1234,
+  "eval_sel": {
+    "success": 0.623046875,
+    "collision": 0.376953125,
+    "timeout": 0.0,
+    "margin_mm": 5.996204912662506,
+    "v_gate": 1.8056787252426147,
+    "t_cross": 4.870830535888672
+  },
+  "dataset": "runs/hw109_features_20261112_s11/dataset.pt",
+  "golden_seed": 20261112,
+  "golden_samples": 256,
+  "compile_command": [
+    "cc",
+    "-O2",
+    "-std=gnu99",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-include",
+    "/home/yang/drone/runs/hw109_features_20261112_s11/candidate/policy.h",
+    "onboard/policy_runtime.c",
+    "onboard/policy_test.c",
+    "-lm",
+    "-o",
+    "runs/hw109_features_20261112_s11/candidate/policy_test"
+  ],
+  "validation": "policy n=256 max_error=1.073e-06 mean_error=1.590e-07 PASS",
+  "runtime_sha256": "8f4de1a341644dfc343d32887b55357b597fb766e36e0168acc4b1bebdf6e0b4",
+  "action_contract": "a0=2*T_N/Tmax_N-1; a1..3=body rates/max_rate",
+  "status": "local simulation-trained candidate; hardware conversion and camera calibration pending",
+  "files_sha256": {
+    "policy.h": "4ee4414e6833ca4b8276675b3edac06a4e85b4a51d8bf02b70eaa89fc82e31da",
+    "config.json": "f6d64cc2abd1c9437f46d5c7c1a93cb80f125d170b44ae568346afb1217379ff",
+    "c-validation.log": "733e255265af59f6d66e15a880d980459d5aeacb55cd2ebf3de28166d4e9cec4",
+    "policy.pt": "74b138ef2b39cbffde80e31ea84e33b708ac84181e3cdcc38164ed1f248feed4",
+    "golden.txt": "eba5c7204c5ff6b04066857310549b00c2604fd5b660f76869644ff1f3c2f445",
+    "policy_test": "84510467fb28709699115484ba45ee6f64e1a4553fbc25bad5479cc78ad34449"
+  }
+}
