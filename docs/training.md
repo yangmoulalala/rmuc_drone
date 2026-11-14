@@ -1,10 +1,10 @@
 # 训练与评估
 
-当前训练路线为 BC → DAgger，宽192、42维输入。`train/bptt.py`用于诊断和对照；根目录原有的`run_train.*`、`run_validate.sh`为旧BPTT配方，已经退役。
+当前训练路线为 BC → DAgger，宽192；42维原始观测经时序编码为142维策略输入。`train/bptt.py`用于诊断和对照；根目录原有的`run_train.*`、`run_validate.sh`为旧BPTT配方，已经退役。
 
 ## 环境
 
-在项目根目录使用`.venv/bin/python`，后台任务使用tmux。历史实验显式指定`cfg/tuned.json`，109 g硬件实验使用下面的独立配置，不要混用`Params()`默认值。
+在项目根目录使用`.venv/bin/python`，后台任务使用tmux。历史实验显式指定`cfg/tuned.json`，当前硬件实验使用`cfg/hardware-current.json`。一般`Params()`仍为研究/历史默认值，不能代替显式活动配置。
 
 ```sh
 .venv/bin/python -c 'import torch; print(torch.__version__, torch.cuda.is_available())'
@@ -12,24 +12,57 @@
 
 预览另需Paramiko、NumPy、Pillow；不需要在RV1103上安装Python。
 
-### 当前640×480／70 FPS仿真
+### 当前110 g／14°、RAW640／70 FPS仿真
 
-当前硬件同步配置为`cfg/hardware-109g-raw640-70fps.json`：640×480、处理宽640，控制周期1/70秒，完整horizon840步（12秒），109 g、110 mm保守方形外廓、140×140 mm净开口。灯条契约保持法向/quad及推力效率输入关闭，首次不可见目标不使用几何真值初始化。
+当前硬件配置为`cfg/hardware-current.json`：110 g、14°上仰、光心前25/上20 mm、RAW640内参/畸变、45 mm桨、65 mm厚度、110 mm保守方形外廓及140×140 mm净开口。灯条契约保持法向/quad及推力效率输入关闭，首次不可见目标不使用几何真值初始化。物理可见范围按标定K/D投影；策略uv维持虚拟视场约定；距离使用56 mm灯条长度代理，识别板135×125 mm和碰撞门洞140×140 mm分开；检测噪声仍为近似模型。
 
 `task.observation_period_s=1/30`保持机载`onboard/obs.c`的训练物理历史间隔：图像差分和滤波状态按33.3 ms前插值，四条动作按对应过去时刻因果保持，丢检年龄按秒累计。时序模型的2/4/8/16/32训练周期历史也按物理时间选样，不按70 Hz帧计数。执行器命令队列支持跨多个周期的完整47–63 ms延迟，不因提频而裁短。旧实验配置保持原值，以便复现和恢复原dataset。
 
 ```sh
 .venv/bin/python -m tools.test_camera_cadence
 .venv/bin/python -m tools.audit_gap_domains \
-  --cfg cfg/hardware-109g-raw640-70fps.json \
-  --out artifacts/new-camera-audit.json --measured-gate-mm 140 140 --strict
-.venv/bin/python -m tools.eval_camera_cadence \
-  --out artifacts/new-camera640-70fps-evaluation --n 2048
+  --cfg cfg/hardware-current.json \
+  --out artifacts/hw110-14deg-lamp56-20261115/domain-audit.json --measured-gate-mm 140 140 --strict
+.venv/bin/python -m tools.eval_hardware \
+  --cfg cfg/hardware-current.json \
+  --checkpoints runs/hw110_14deg_lamp56_20261115_s55/best.pt \
+                runs/hw110_14deg_20261114_s54/best.pt \
+                runs/hw109_temporal_20261113_s44/best.pt \
+  --n 2048 --seeds 98765 98766 98767 --bands none \
+  --out artifacts/hw110-14deg-lamp56-20261115
 ```
 
-评估工具固定既有模型和98765/98766/98767三个测试种子，每种子n2048、fresh start、完整12秒；同时提供320/30、640/30分辨率对照和未接入油门补偿的对照。640/70候选配置包含日志推力补偿，不能把候选分数当成当前板端旧模型＋线性油门的成绩。未模拟机载接管保护，也未执行真实视频检测器。结果记录在`artifacts/camera640-70fps-sim-20261113/`。
+当前正式评估在固定测试种子98765/98766/98767、各2048回合、fresh start、完整840步/12秒下进行。按SEL1234/n512选出的s55/round5成功2530/6144（41.18%，测试种子样本标准差0.88个百分点）；冻结s54同条件2203/6144（35.86%），冻结s44同条件2455/6144（39.96%）。s55以s54初始化、在修正后的识别板/灯条几何上重新采集DAgger标签，round0+8轮、训练种子55。测试种子不是独立训练复现；碰撞仍占主要失败，不代表实飞通过。报告在`artifacts/hw110-14deg-lamp56-20261115/results.json`。第一版s54的41.00%属于旧面积测距条件。
 
-交互网页入口`runs/report.html`：`.venv/bin/python -m tools.build_report`从保存的`results.json`和`domain-audit.json`生成，支持测试种子切换、模型对照、碰撞/超时统计、距离分段、主题切换及完整JSON下载，无外部资源依赖，不重新运行模拟。以项目根目录启动HTTP服务即可打开`http://127.0.0.1:8877/runs/report.html`。旧60 g页面可用`--legacy --out runs/report-legacy-20261111.html`独立生成，页面入口明确标为历史条件，旧轨迹不作为本轮证据。
+当前DAgger入口默认使用`hardware-current.json`和s44初始化。新任务每个配置从头采标签，不沿用12°dataset。`temporal_dagger.collect`按控制周期设置物理历史采样；恢复只能使用同一新目录、配置和种子配合`--resume`。
+
+```sh
+.venv/bin/python -m train.temporal_dagger \
+  --cfg cfg/hardware-current.json \
+  --init runs/hw110_14deg_20261114_s54/best.pt \
+  --out runs/hw110_14deg_lamp56_20261115_s55 \
+  --seed 55 --rounds 8 --iters 2000 --envs 256
+```
+
+### 接近轨迹教师与近门训练
+
+`--teacher-heading ray`把特权教师的参考轴改为起步时指向目标的水平射线，沿同一方向接近，减少依赖学生未观测到的门法向的转向标签。教师的平移和推力标签仍使用仿真真值，不能直接部署。该选项只改变标签，实际门姿态、140 mm开口、110 mm碰撞外廓、感知噪声、随机化和评估协议均保持活动配置。默认`gate`保留原教师。
+
+`--near-weight`、`--near-d`、`--lr`和`--max-data`可显式控制原有训练参数。`--renormalize`只用新任务初始训练数据估计固定均值/尺度，并等价调整首层权重与偏置，保持初始化策略函数；不使用选模或测试数据。不同教师必须新建任务重新采标签，不能复用旧dataset。恢复时必须保留保存的教师和训练参数，工具会拒绝不匹配的配方。
+
+```sh
+.venv/bin/python -m train.temporal_dagger \
+  --cfg cfg/hardware-current.json \
+  --init runs/hw110_14deg_lamp56_20261115_s55/best.pt \
+  --out runs/new_ray_s56 --seed 56 --rounds 8 --iters 2000 --envs 256 \
+  --teacher-heading ray --near-weight 8 --renormalize
+# 恢复同一任务时补 --resume，并保留同一 cfg、seed 和上述配方选项。
+.venv/bin/python -m tools.test_approach_teacher
+```
+
+2026-11-15按此配方训练种子56/57，分别只按SEL1234/n512选中round7/8，测试前冻结主候选seed56/round7。同一活动配置、测试种子98765/98766/98767各2048回合、fresh start、完整840步下，原s55为41.18%，新s56为47.25%（+6.07个百分点），新s57为45.54%。候选已导出至`runs/hw110_14deg_ray_20261115_s56/candidate`并通过C/ARM检查，身份在`cfg/next-policy.json`；未安装板端。完整结果及负实验见[研究结论](research-notes.md#110-g14本地策略提升2026-11-15)和[报告](../artifacts/policy-improvement-20261115/held-out/report.md)。
+
+交互网页入口`runs/report.html`：`.venv/bin/python -m tools.build_report`从保存的`results.json`和`domain-audit.json`生成，展示每个测试种子的模型对照、碰撞/超时统计、当前几何、域审计限制及完整JSON下载，无外部资源依赖，不重新运行模拟。以项目根目录启动HTTP服务即可打开`http://127.0.0.1:8877/runs/report.html`。旧60 g页面可用`--legacy --out runs/report-legacy-20261111.html`独立生成，页面入口明确标为历史条件，旧轨迹不作为本轮证据。
 
 ## 训练与恢复
 
@@ -161,6 +194,6 @@ bash tools/launch.sh rec192 0 "--hidden 192" \
 
 `runs/`保留了跨代码版本的历史实验，旧日志不能直接与当前配置比较。关键模型与结果未在结构清理中移动或删除。
 
-回放默认冻结时序候选`runs/hw109_temporal_20261113_s44/best.pt`和`cfg/hardware-109g-raw640-70fps.json`。seed98765、n24、fresh start、完整840步，全部样本按原顺序保留；此次19次成功、5次碰撞，共8773帧。它是独立小批次，不能替代6144回合的73.93%正式成绩。页面从哈希匹配的正式评估读取该统计，并明确显示两种样本量。1×按70 Hz播放，观测历史仍为训练物理间隔；支持进度拖动、逐帧、跳到过门、五种视角和深链接。
+回放默认从`cfg/current-policy.json`读取冻结时序候选，当前为s55/round5及`cfg/hardware-current.json`。seed98765、n24、fresh start、完整840步，全部样本按原顺序保留；当前10次成功、14次碰撞，共8722帧。它是独立小批次，不能替代6144回合的41.18%正式成绩。页面从哈希匹配的正式评估读取统计，并明确显示两种样本量。1×按70 Hz播放，支持进度拖动、逐帧、跳到过门、五种视角和深链接。
 
 回放将位置与姿态统一到门坐标系，绿色碰撞投影由110 mm方形包围盒8顶点的精确凸包生成，不能沿用旧四桨盘模型。相机为640×480几何感知示意，非视频；策略法向/quad保持屏蔽，可选几何真值叠加不输入策略。终止步增加门平面插值姿态，避免动画在过门前结束；该帧不伪造新相机观测。`check_replay`核对规范评估的结局计数、成功余量、每帧外廓投影、特征屏蔽与时间戳，结果保存`runs/replay.validation.json`。历史60 g自包含页面保留在`runs/replay-legacy-20261111.html`。

@@ -1,0 +1,21 @@
+{
+  "policy_id": "hw110_14deg_lamp56_temporal_s55_r5",
+  "config": "cfg/hardware-current.json",
+  "checkpoint": "runs/hw110_14deg_lamp56_20261115_s55/best.pt",
+  "candidate": "runs/hw110_14deg_lamp56_20261115_s55/candidate",
+  "evaluation": "artifacts/hw110-14deg-lamp56-20261115/results.json",
+  "golden": "onboard/fixtures/golden_hw110_14deg.txt",
+  "checkpoint_sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794",
+  "policy_header_sha256": "9b5f2df16faff6767b9af82299b7931e70ff16680f39592b3b38daac35153ec2",
+  "selection": {
+    "seed": 1234,
+    "n": 512,
+    "round": 5,
+    "success": 0.44140625
+  },
+  "camera_model_sha256": "b09eeddaaffbbccbe8d026d885058040d95ed172028ad8206f130a7b78b996f1",
+  "status": "simulation-trained with 56 mm lamp range; camera model stays bench; protected bench deployment only",
+  "deployment": "artifacts/hw110-14deg-lamp56-20261115/deployment-20261115-003011/deployment.json",
+  "config_sha256": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
+  "golden_sha256": "77ffe07c5be5f67f64fffd31b42bd9d449edff0df0bd5e34b936576ebbfcd3d2"
+}

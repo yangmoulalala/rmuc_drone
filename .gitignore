@@ -20,6 +20,10 @@ runs/*/candidate/*.log
 runs/*/candidate/thrust_map_test
 # Keep the small selected checkpoint required by runs/replay.json.
 !runs/hw109_temporal_20261113_s44/best.pt
+!runs/hw110_14deg_20261114_s54/best.pt
+!runs/hw110_14deg_lamp56_20261115_s55/best.pt
+!runs/hw110_14deg_ray_20261115_s56/best.pt
+!runs/hw110_14deg_ray_20261115_s57/best.pt
 
 # --- local deployment dependencies and generated files ---
 .toolchains/

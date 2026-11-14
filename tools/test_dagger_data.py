@@ -57,6 +57,7 @@ def main():
         # collect() gives the first band 3x episodes: one base env -> three.
         class P:
             class task: horizon=4
+            class body: dt_ctrl=1/30
         x,y=temporal.collect(P(),Encoder(),1,77)
         assert len(x)==7
         for flight,length in enumerate((1,2,4)):

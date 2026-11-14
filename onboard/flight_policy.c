@@ -20,6 +20,7 @@ int flight_policy_step(FlightPolicy *s, const MspClient *m, double time_s,
     float raw[OBS_DIM], encoded[TEMPORAL_ENCODED_DIM];
     int i, session = msp_mode_active(m,0) | (msp_mode_active(m,50)<<1) |
                      (msp_mode_active(m,27)<<2);
+    if (!policy_hardware_matches(FLIGHT_MASS_KG,CAMERA_TILT_DEG)) return -1;
     if (!isfinite(time_s) || !isfinite(range)) return -1;
     for (i=0;i<3;++i) if (!isfinite(gravity[i]) || !isfinite(rates[i])) return -1;
     if (!isfinite(uv[0]) || !isfinite(uv[1])) return -1;

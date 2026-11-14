@@ -23,6 +23,7 @@
 #include "raw10.h"
 #include "flight_control.h"
 #include "flight_policy.h"
+#include "camera_model.h"
 #include "thrust_map.h"
 
 #define BUFFER_COUNT 3
@@ -64,6 +65,7 @@ typedef struct {
     float policy_hz, rc_hz;
     unsigned intrinsics_mask;
     float fx,fy,cx,cy;
+    const char *camera_model_path;
 } Options;
 
 enum { OUTPUT_SHADOW = 0, OUTPUT_NEUTRAL = 1, OUTPUT_POLICY = 2 };
@@ -293,11 +295,12 @@ static void defaults(Options *opt)
     opt->frames = 0;
     opt->log_every = 3;
     opt->stream_every = 0;
-    opt->target_width_m = 0.135f;
-    opt->target_height_m = 0.125f;
-    opt->lamp_length_m = 0.056f;
+    opt->target_width_m = CAMERA_TARGET_WIDTH_M;
+    opt->target_height_m = CAMERA_TARGET_HEIGHT_M;
+    opt->lamp_length_m = CAMERA_LAMP_LENGTH_M;
     opt->output_mode = OUTPUT_SHADOW;
     opt->raw10=0;opt->intrinsics_mask=0;
+    opt->camera_model_path=NULL;
     opt->policy_hz=70;opt->rc_hz=70;
     /* Legacy values are diagnostic placeholders in RAW mode until calibrated. */
     opt->fx=1498.6873719f*VISION_WIDTH/2560.0f;
@@ -333,6 +336,7 @@ static int parse_options(int argc, char **argv, Options *opt)
         else if (!strcmp(argv[i], "--fy") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->fy))return -1;opt->intrinsics_mask|=2;}
         else if (!strcmp(argv[i], "--cx") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cx))return -1;opt->intrinsics_mask|=4;}
         else if (!strcmp(argv[i], "--cy") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cy))return -1;opt->intrinsics_mask|=8;}
+        else if (!strcmp(argv[i], "--camera-model") && i+1<argc) opt->camera_model_path=argv[++i];
         else if (!strcmp(argv[i], "--uart") && i + 1 < argc) opt->uart = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) opt->log_path = argv[++i];
         else if (!strcmp(argv[i], "--status") && i + 1 < argc) opt->status_path = argv[++i];
@@ -432,6 +436,8 @@ int main(int argc, char **argv)
     VisionConfig vision_cfg;
     VisionDetection detection;
     FlightPolicy flight_policy;
+    CameraModel camera_model;
+    int camera_model_loaded=0,camera_geometry_valid=0;
     FILE *log;
     uint64_t started, last_status_ms;
     double next_policy_us=0,next_rc_us=0;
@@ -469,6 +475,19 @@ int main(int argc, char **argv)
        opt.cy<0 || opt.cy>=VISION_HEIGHT || (opt.raw10 && opt.input_path)) {
         fprintf(stderr,"provide all four valid --fx/--fy/--cx/--cy values; --input is NV12 only\n");return 2;
     }
+    if(fabsf(opt.target_width_m-CAMERA_TARGET_WIDTH_M)>1e-6f ||
+       fabsf(opt.target_height_m-CAMERA_TARGET_HEIGHT_M)>1e-6f ||
+       fabsf(opt.lamp_length_m-CAMERA_LAMP_LENGTH_M)>1e-6f) {
+        fprintf(stderr,"target/lamp geometry differs from the trained hardware contract\n");return 2;
+    }
+    if(opt.camera_model_path) {
+        if(opt.intrinsics_mask || camera_model_load(&camera_model,opt.camera_model_path,
+                opt.raw10?"raw10":"nv12",VISION_WIDTH,VISION_HEIGHT) ||
+                !camera_model_matches_hardware(&camera_model)) {
+            fprintf(stderr,"invalid/mismatched bench camera model; do not mix --camera-model with --fx/--fy/--cx/--cy\n");return 2;
+        }
+        camera_model_loaded=1;
+    }
     raw10_init();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -476,7 +495,8 @@ int main(int argc, char **argv)
     vision_cfg.board_width_m = opt.target_width_m;
     vision_cfg.board_height_m = opt.target_height_m;
     vision_cfg.lamp_length_m = opt.lamp_length_m;
-    camera_calibrated=opt.intrinsics_mask==15;
+    /* Bench candidates enable geometry diagnostics, never policy authorization. */
+    camera_calibrated=opt.intrinsics_mask==15 && !camera_model_loaded;
     flight_policy_reset(&flight_policy);
     memset(&msp, 0, sizeof(msp));
     msp.fd = -1;
@@ -616,7 +636,15 @@ int main(int argc, char **argv)
                 fclose(dump);
             }
         }
-        if (detection.valid) {
+        camera_geometry_valid=detection.valid;
+        if(camera_model_loaded && detection.valid) {
+            CameraMeasurement measured;
+            camera_geometry_valid=camera_measure_lamps(&camera_model,&detection,opt.lamp_length_m,&measured)==0;
+            if(camera_geometry_valid) {
+                uv[0]=measured.uv[0];uv[1]=measured.uv[1];z_est=measured.range_m;
+            }
+        }
+        else if (detection.valid) {
             float apparent_area = (float)detection.area;
             uv[0] = 2.0f * detection.cx / (float)VISION_WIDTH - 1.0f;
             uv[1] = 1.0f - 2.0f * detection.cy / (float)VISION_HEIGHT;
@@ -639,12 +667,12 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if(detection.valid && opt.intrinsics_mask==15) {
+        if(detection.valid && !camera_model_loaded && opt.intrinsics_mask==15) {
             float rx=(detection.cx-opt.cx)/opt.fx,ry=(detection.cy-opt.cy)/opt.fy;
             z_est*=sqrtf(1.0f+rx*rx+ry*ry);
         }
-        valid_streak = detection.valid ? valid_streak + 1 : 0;
-        if(!detection.valid)valid_since_ms=0;
+        valid_streak = camera_geometry_valid ? valid_streak + 1 : 0;
+        if(!camera_geometry_valid)valid_since_ms=0;
         else if(!valid_since_ms)valid_since_ms=monotonic_ms();
         if (stream_frame(data, frame_number + 1, opt.stream_every, &detection) != 0) {
             fprintf(log, "{\"event\":\"stream_error\"}\n");
@@ -664,7 +692,7 @@ int main(int argc, char **argv)
         policy_due=!opt.raw10 || rate_due(monotonic_us(),&next_policy_us,opt.policy_hz);
         if(policy_due) {
             policy_valid=flight_policy_step(&flight_policy,&msp,monotonic_us()*1e-6,
-                                           gravity,rates,uv,detection.valid,z_est,action)==0;
+                                           gravity,rates,uv,camera_geometry_valid,z_est,action)==0;
             policy_to_command(action, FLIGHT_MAX_THRUST_N, FLIGHT_MAX_RATE_RAD_S, command);
             proposal_valid=policy_valid && !flight_mapping_block_reason(&msp,monotonic_ms()) &&
                 !flight_map_action(&msp,action,proposal_rc,proposal_applied);
@@ -679,6 +707,7 @@ int main(int argc, char **argv)
             float mapped_action[4];
             uint16_t semantic[4] = {1500, 1500, 1500, 1000};
             block_reason=control_block_reason(&msp,valid_streak,monotonic_ms(),camera_calibrated);
+            if(detection.valid && !camera_geometry_valid)block_reason="camera_geometry_invalid";
             if(!block_reason && opt.raw10 && monotonic_ms()-valid_since_ms<160)
                 block_reason="target_not_stable";
             if(!block_reason)block_reason=flight_mapping_block_reason(&msp,monotonic_ms());
@@ -735,7 +764,8 @@ int main(int argc, char **argv)
                 "\"box\":[%d,%d,%d,%d],\"area\":%d,\"fill\":%.3f,"
                 "\"yellow\":%.3f,\"contrast\":%.1f,\"uv\":[%.4f,%.4f],"
                 "\"lamp_pair\":%d,\"lamp_px\":%.2f,"
-                "\"z\":%.3f,\"att\":[%.1f,%.1f,%.1f],\"msp_age_ms\":%llu,"
+                "\"z\":%.3f,\"camera_geometry_valid\":%d,\"camera_model_loaded\":%d,\"camera_calibrated\":%d,"
+                "\"att\":[%.1f,%.1f,%.1f],\"msp_age_ms\":%llu,"
                 "\"action\":[%.5f,%.5f,%.5f,%.5f],"
                  "\"proposed\":[%.4f,%.4f,%.4f,%.4f],"
                  "\"frame_processing_ms\":%.3f,\"capture_timestamp_us\":%llu,"
@@ -749,6 +779,7 @@ int main(int argc, char **argv)
                 detection.x0, detection.y0, detection.x1, detection.y1,
                 detection.area, detection.fill, detection.yellow_ratio,
                 detection.contrast, uv[0], uv[1], detection.lamp_pair, detection.lamp_length_px, z_est,
+                camera_geometry_valid,camera_model_loaded,camera_calibrated,
                 msp.roll_deg, msp.pitch_deg, msp.yaw_deg,
                 (unsigned long long)(msp.last_attitude_ms ? now - msp.last_attitude_ms : 0),
                 action[0], action[1], action[2], action[3],
@@ -788,8 +819,8 @@ int main(int argc, char **argv)
                 {
                     const char *mapping=flight_mapping_block_reason(&msp,now);
                     uint64_t clock_us=monotonic_us();
-                    fprintf(health,"policy_id=hw109_temporal_s44_r12\npolicy_input_dim=%d\n"
-                            "mass_kg=%.3f\npolicy_valid=%d\nhistory_resets=%u\n"
+                    fprintf(health,"policy_id=%s\npolicy_input_dim=%d\n"
+                            "mass_kg=%.3f\ncamera_tilt_deg=%.1f\npolicy_valid=%d\nhistory_resets=%u\n"
                             "battery_volts=%.3f\nbattery_cells=%d\nbattery_age_ms=%llu\n"
                             "mapping_state=%s\nrc_expo=%u\nyaw_expo=%u\n"
                             "rates=%u,%u,%u\ndeadband=%u\nyaw_deadband=%u\n"
@@ -797,7 +828,7 @@ int main(int argc, char **argv)
                             "frame_processing_ms=%.3f\nframe_processing_max_ms=%.3f\n"
                             "capture_timestamp_monotonic=%d\ncapture_age_ms=%.3f\n"
                             "rc_tx_age_ms=%.3f\nrc_ack_age_ms=%llu\n",
-                            policy_observation_dim(),FLIGHT_MASS_KG,policy_valid,flight_policy.resets,
+                            policy_identity(),policy_observation_dim(),FLIGHT_MASS_KG,CAMERA_TILT_DEG,policy_valid,flight_policy.resets,
                             msp.battery_volts,msp.battery_cells,
                             (unsigned long long)(msp.battery_valid?now-msp.last_battery_ms:0),
                             mapping?mapping:"ready",msp.rc_expo,msp.yaw_expo,
@@ -821,6 +852,9 @@ int main(int argc, char **argv)
                         now>started?1000.0f*policy_count/(now-started):0.0f,
                         have_capture?capture.sequence:0,have_capture?capture.dropped:0,
                         opt.raw10?opt.policy_hz:25.0f,opt.raw10?opt.rc_hz:50.0f);
+                fprintf(health,"camera_model_loaded=%d\ncamera_model_stage=%s\ncamera_geometry_valid=%d\ncamera_range_m=%.6f\n",
+                        camera_model_loaded,camera_model_loaded?"bench":"legacy",camera_geometry_valid,
+                        camera_geometry_valid?z_est:0.0f);
                 if(fclose(health)==0)rename(status_temp,opt.status_path);
             }
             last_status_ms = now;

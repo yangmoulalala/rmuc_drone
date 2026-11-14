@@ -8,6 +8,7 @@ gate but off-centre, and sweep the bias until it starts hitting the frame.
     python tools/costorder.py
 """
 import sys
+import copy
 
 sys.path.insert(0, "/home/yang/drone")
 
@@ -20,8 +21,8 @@ from tools.costcheck import baseline, hover    # noqa: E402
 torch.manual_seed(0)
 
 
-def run(pol, n=256, dmax=3.0, dmin=1.5, horizon=150, tag=""):
-    p = Params()
+def run(pol, n=256, dmax=3.0, dmin=1.5, horizon=150, tag="", params=None):
+    p = copy.deepcopy(params) if params is not None else Params()
     p.task.horizon = horizon
     e = GapEnv(p, "cpu")
     e._d_max, e._d_min = dmax, dmin
@@ -57,7 +58,17 @@ def biased(offset_m):
 
 
 if __name__ == "__main__":
-    print("outcome ordering check (budget is +-25.25 mm at yaw 0)\n")
-    run(hover, tag="HOVER (never arrives)")
+    import argparse
+    from sim.params import load
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--cfg', help='Explicit current/historical hardware config')
+    args = ap.parse_args()
+    params = load(args.cfg) if args.cfg else Params()
+    horizon = params.task.horizon if args.cfg else 150
+    print(f'outcome ordering check: {args.cfg or "legacy diagnostic"}')
+    timeout_cost = run(hover, tag="HOVER (never arrives)", params=params, horizon=horizon)
+    costs = []
     for off in (0.0, 0.01, 0.02, 0.025, 0.03, 0.04, 0.06):
-        run(biased(off), tag=f"pursuit, offset {off*1e3:4.0f} mm")
+        costs.append(run(biased(off), tag=f"pursuit, offset {off*1e3:4.0f} mm", params=params, horizon=horizon))
+    assert costs[0] < costs[-1] < timeout_cost, (costs[0], costs[-1], timeout_cost)
+    print('PASS: success < collision < timeout mean episode cost')

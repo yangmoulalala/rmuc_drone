@@ -1,0 +1,22 @@
+{
+  "policy_id": "hw110_14deg_ray_temporal_s56_r7",
+  "config": "cfg/hardware-current.json",
+  "config_sha256": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
+  "checkpoint": "runs/hw110_14deg_ray_20261115_s56/best.pt",
+  "checkpoint_sha256": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a",
+  "candidate": "runs/hw110_14deg_ray_20261115_s56/candidate",
+  "policy_header_sha256": "55e545abd7adfc92c988f6d1c138de4e1b538fce7305c97e94e7800284e078c4",
+  "golden": "runs/hw110_14deg_ray_20261115_s56/candidate/golden.txt",
+  "golden_sha256": "46ca04b4a346252835cbfd69b650da0c532b02e9cf16ad0e310f4fab6518779e",
+  "selection": {
+    "seed": 1234,
+    "n": 512,
+    "training_seed": 56,
+    "round": 7,
+    "success": 0.501953125
+  },
+  "evaluation": "artifacts/policy-improvement-20261115/held-out/results.json",
+  "frozen_selection": "artifacts/policy-improvement-20261115/frozen-selection.json",
+  "report": "artifacts/policy-improvement-20261115/held-out/report.md",
+  "status": "local simulation candidate only; not installed on board; bench camera protection retained"
+}

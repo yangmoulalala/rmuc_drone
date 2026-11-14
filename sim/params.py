@@ -84,7 +84,7 @@ class Camera:
     # measured: D 90, H 81, V 51 deg  -> consistent with a 16:9 sensor, so
     # setting hfov alone reproduces the given vertical field of view
     hfov_deg: float = 81.0          # measured
-    tilt_deg: float = 12.0          # up-tilt of optical axis vs body x
+    tilt_deg: float = 12.0          # historical/general default; current hardware is explicit in hardware-current.json
     # camera position in body frame (m)
     offset_x: float = 0.020
     offset_z: float = 0.000
@@ -102,10 +102,24 @@ class Camera:
     dropout_prob: float = 0.05
     quad_features: bool = True    # False: detector has no measured normal/quad
     observation_contract: str = 'legacy'  # 'lamp': constant aspect, cold invisible reset
+    # Optional calibrated physical sensor model. Policy uv remains in the
+    # canonical training FoV; these values control projection and visibility.
+    fx: float | None = None
+    fy: float | None = None
+    cx: float | None = None
+    cy: float | None = None
+    distortion: list[float] | None = None  # Brown-Conrady k1,k2,p1,p2,k3
+    # Physical recognition target is separate from the traversable opening.
+    # None preserves historical square-gate imaging for old experiments.
+    target_width: float | None = None
+    target_height: float | None = None
+    lamp_length: float | None = None
 
     @property
     def f(self) -> float:
         import math
+        if self.fx is not None and self.fy is not None:
+            return math.sqrt(self.fx * self.fy)
         return (self.width / 2.0) / math.tan(math.radians(self.hfov_deg) / 2.0)
 
 
@@ -244,6 +258,24 @@ def load(path: str) -> Params:
         raise ValueError('invalid task objective / impact tolerance')
     if p.cam.observation_contract not in ('legacy', 'lamp'):
         raise ValueError('unknown camera observation contract')
+    intrinsics = (p.cam.fx, p.cam.fy, p.cam.cx, p.cam.cy)
+    if any(x is not None for x in intrinsics):
+        import math
+        if (any(x is None or not math.isfinite(x) for x in intrinsics)
+                or min(p.cam.fx, p.cam.fy) <= 0):
+            raise ValueError('calibrated camera requires finite fx/fy/cx/cy and positive focal lengths')
+    if p.cam.distortion is not None:
+        import math
+        if (p.cam.fx is None or len(p.cam.distortion) != 5
+                or not all(math.isfinite(x) for x in p.cam.distortion)):
+            raise ValueError('distortion requires calibrated intrinsics and five finite coefficients')
+    if ((p.cam.target_width is not None and p.cam.target_width <= 0)
+            or (p.cam.target_height is not None and p.cam.target_height <= 0)
+            or (p.cam.lamp_length is not None and p.cam.lamp_length <= 0)):
+        raise ValueError('physical target dimensions and lamp length must be positive')
+    if (p.cam.lamp_length is not None
+            and (p.cam.target_width is None or p.cam.target_height is None)):
+        raise ValueError('lamp-length range proxy requires explicit physical target width and height')
     if min(p.task.accel_noise, p.task.accel_bias) < 0:
         raise ValueError('accelerometer noise/bias must be non-negative')
     m = p.thrust

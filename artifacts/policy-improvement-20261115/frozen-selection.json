@@ -1,0 +1,98 @@
+{
+  "created_at": "2026-11-15T01:31:52.012539+08:00",
+  "config": "cfg/hardware-current.json",
+  "config_sha256": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
+  "baseline": "runs/hw110_14deg_lamp56_20261115_s55/best.pt",
+  "baseline_sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794",
+  "selection_seed": 1234,
+  "selection_n": 512,
+  "selected": {
+    "checkpoint": "runs/hw110_14deg_ray_20261115_s56/best.pt",
+    "sha256": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a",
+    "seed": 56,
+    "round": 7,
+    "eval_sel": {
+      "success": 0.501953125,
+      "collision": 0.49609375,
+      "miss": 0.0,
+      "timeout": 0.001953125,
+      "margin_mm": 4.823156166821718,
+      "v_gate": 1.7656749486923218,
+      "t_cross": 4.954174041748047,
+      "thrust_local_fraction": 0.8466358780860901,
+      "thrust_saturation_fraction": 0.00022401183377951384,
+      "mean_rc_us": 1676.3594970703125
+    },
+    "training_recipe": {
+      "teacher_heading": "ray",
+      "near_weight": 8.0,
+      "near_d": 1.5,
+      "lr": 0.0003,
+      "max_data": 2200000,
+      "renormalize": true
+    }
+  },
+  "candidates": [
+    {
+      "checkpoint": "runs/hw110_14deg_ray_20261115_s56/best.pt",
+      "sha256": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a",
+      "seed": 56,
+      "round": 7,
+      "eval_sel": {
+        "success": 0.501953125,
+        "collision": 0.49609375,
+        "miss": 0.0,
+        "timeout": 0.001953125,
+        "margin_mm": 4.823156166821718,
+        "v_gate": 1.7656749486923218,
+        "t_cross": 4.954174041748047,
+        "thrust_local_fraction": 0.8466358780860901,
+        "thrust_saturation_fraction": 0.00022401183377951384,
+        "mean_rc_us": 1676.3594970703125
+      },
+      "training_recipe": {
+        "teacher_heading": "ray",
+        "near_weight": 8.0,
+        "near_d": 1.5,
+        "lr": 0.0003,
+        "max_data": 2200000,
+        "renormalize": true
+      }
+    },
+    {
+      "checkpoint": "runs/hw110_14deg_ray_20261115_s57/best.pt",
+      "sha256": "23fd32581258015cf6acb21d2851cc520a019ecca55720c263d1c264cd012e0e",
+      "seed": 57,
+      "round": 8,
+      "eval_sel": {
+        "success": 0.478515625,
+        "collision": 0.521484375,
+        "miss": 0.0,
+        "timeout": 0.0,
+        "margin_mm": 4.819840658456087,
+        "v_gate": 1.7728443145751953,
+        "t_cross": 4.925134181976318,
+        "thrust_local_fraction": 0.8495048880577087,
+        "thrust_saturation_fraction": 0.0,
+        "mean_rc_us": 1676.14208984375
+      },
+      "training_recipe": {
+        "teacher_heading": "ray",
+        "near_weight": 8.0,
+        "near_d": 1.5,
+        "lr": 0.0003,
+        "max_data": 2200000,
+        "renormalize": true
+      }
+    }
+  ],
+  "test_seeds": [
+    98765,
+    98766,
+    98767
+  ],
+  "test_n": 2048,
+  "informed_p": 0.0,
+  "horizon": 840,
+  "criterion": "maximum SEL1234/n512 success, without held-out test selection"
+}

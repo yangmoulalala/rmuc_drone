@@ -33,6 +33,8 @@ def main():
         'runs/rec192_s1_r7.pt', 'runs/h192near_r22.pt', 'runs/rec192_s2_r8.pt'])
     ap.add_argument('--n', type=int, default=2048)
     ap.add_argument('--seed', type=int, default=TEST_SEED)
+    ap.add_argument('--seeds', nargs='+', type=int,
+                    help='Explicit test seeds; overrides --seed. Never used for checkpoint selection.')
     ap.add_argument('--observation-mode', choices=('native', 'fixed-k', 'blob', 'fixed-k-blob'),
                     default='native', help='Feature-availability ablation; not a calibrated detector model')
     ap.add_argument('--bands', choices=('first', 'all', 'none'), default='first',
@@ -42,9 +44,12 @@ def main():
     if args.n < 2:
         ap.error('--n must be at least 2')
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    torch.set_num_threads(4)
+    torch.backends.cuda.matmul.allow_tf32 = True
+    seeds = args.seeds or [args.seed]
     args.out.mkdir(parents=True, exist_ok=True)
     report = dict(protocol=dict(
-        test_seed=args.seed, band_seed=args.seed + 7, n=args.n,
+        test_seed=args.seed, test_seeds=seeds, band_seed=args.seed + 7, n=args.n,
         band_n=args.n // 2, informed_p=0.0, horizon='full per config',
         bands=args.bands, internal_thrust_estimator=True,
         observation_mode=args.observation_mode, unchanged_checkpoints=True),
@@ -84,26 +89,27 @@ def main():
                     obs[:, 41] = 0
             return pol.act(env, obs) if temporal else pol(obs)
         for cfg, p in zip(args.cfg, params):
-            start = time.monotonic()
-            bands = args.bands == 'all' or (args.bands == 'first' and path == args.checkpoints[0])
-            metrics = evaluate(p, act_fn, device, n=args.n,
-                               seed=args.seed, horizon=p.task.horizon, bands=bands)
-            # The canonical environment can mark a last-step crossing as both
-            # crossing and timeout. Preserve raw flags and provide an exclusive
-            # timeout count for comparisons of terminal outcomes.
-            metrics['timeout_only'] = max(0.0, 1.0 - metrics['success'] - metrics['collision'] - metrics.get('miss',0.0))
-            metrics['terminal_flag_overlap'] = max(0.0, metrics['timeout'] - metrics['timeout_only'])
-            row = dict(cfg=cfg, checkpoint=path, horizon=p.task.horizon,
-                       seconds=time.monotonic() - start, **metrics)
-            report['results'].append(row)
-            (args.out / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
-            print(json.dumps(row), flush=True)
+            for seed in seeds:
+                start = time.monotonic()
+                bands = args.bands == 'all' or (args.bands == 'first' and path == args.checkpoints[0])
+                metrics = evaluate(p, act_fn, device, n=args.n,
+                                   seed=seed, horizon=p.task.horizon, bands=bands)
+                # Preserve raw flags and also report exclusive timeout counts.
+                metrics['timeout_only'] = max(0.0, 1.0 - metrics['success'] - metrics['collision'] - metrics.get('miss',0.0))
+                metrics['terminal_flag_overlap'] = max(0.0, metrics['timeout'] - metrics['timeout_only'])
+                row = dict(cfg=cfg, checkpoint=path, seed=seed, horizon=p.task.horizon,
+                           seconds=time.monotonic() - start, **metrics)
+                report['results'].append(row)
+                (args.out / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
+                print(json.dumps(row), flush=True)
     for cfg in args.cfg:
-        rows = [r for r in report['results'] if r['cfg'] == cfg]
-        values = [r['success'] for r in rows]
-        report['aggregates'].append(dict(cfg=cfg, models=len(rows),
-            success_mean=statistics.mean(values),
-            success_sample_std=statistics.stdev(values) if len(values) > 1 else None))
+        for path in args.checkpoints:
+            rows = [r for r in report['results'] if r['cfg'] == cfg and r['checkpoint'] == path]
+            values = [r['success'] for r in rows]
+            report['aggregates'].append(dict(cfg=cfg, checkpoint=path, test_seeds=seeds,
+                episodes=len(rows)*args.n, success_count=sum(round(v*args.n) for v in values),
+                success_mean=statistics.mean(values),
+                test_seed_sample_std=statistics.stdev(values) if len(values) > 1 else None))
     (args.out / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report['aggregates'], indent=2), flush=True)
 

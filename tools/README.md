@@ -7,7 +7,7 @@
 | 实时识别预览 | `live_preview.py` |
 | 板端SSH命令 | `board_ssh.py` |
 | RV1103 CPU/内存/帧率实测 | `benchmark_board.py --seconds 60` |
-| 109 g时序策略受保护台架更新/自动回滚 | `deploy_onboard.py`（先`make -C onboard arm`） |
+| 当前110 g／14°策略受保护台架更新/自动回滚 | `deploy_onboard.py`（先`make -C onboard arm`） |
 | 板端退出/卡死及预览恢复验收 | `test_board_runtime.py --out artifacts/new-recovery`；仅限未ARM/FAILSAFE台架 |
 | 当前640模式棋盘内参采集/求解 | `calibrate_camera.py`；使用`.venv`及`requirements-calibration.txt`，详见硬件标定说明 |
 | 几何回归（合成+固定真实样本） | `test_rotated_geometry.py` |
@@ -20,6 +20,9 @@
 | 最新640/70时序候选轨迹回放 | `replay.py` → `replay.json`，`check_replay.py`核对计数/几何，再用`build_replay.py`生成`runs/replay.html` |
 | 代价与环境诊断 | `costcheck.py`、`costorder.py`、`costterms.py`、`costbreak.py`、`determinism.py` |
 | 穿门误差与失败画像 | `crosserr.py`、`failstart.py`、`bias.py`、`outcome.py` |
+| 142维时序策略的当前配置诊断 | `diagnose_current_policy.py`（SEL1234；`--checkpoint`指定候选，`--failures-only`只统计失败） |
+| 起步搜索/射线教师验证对照 | `research_acquisition.py`（固定s55；仅用SEL1234，不进行测试选模） |
+| 射线教师隔离与输入归一化回归 | `test_approach_teacher.py` |
 | 梯度诊断 | `gradcheck.py`、`gradhorizon.py`、`gradsplit.py`、`gradterms.py`、`gradtimeline.py`、`dircheck.py` |
 | 观测与模仿诊断 | `obsstats.py`、`infocheck.py`、`noiseabl.py`、`imitfloor.py`、`percept_limit.py` |
 | 几何研究 | `tiltcheck.py`、`margin_attitude.py` |

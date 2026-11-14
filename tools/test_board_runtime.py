@@ -19,6 +19,7 @@ def main():
     ap.add_argument('--port',type=int,default=8767)
     args=ap.parse_args();args.out.mkdir(parents=True,exist_ok=False)
     root=Path(__file__).resolve().parents[1]
+    expected_id=json.loads((root/'cfg/current-policy.json').read_text())['policy_id']
     c=paramiko.SSHClient();c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     c.connect('172.32.0.93',username='root',password=os.environ.get('DRONE_SSH_PASSWORD','luckfox'),
               timeout=8,allow_agent=False,look_for_keys=False)
@@ -35,7 +36,8 @@ def main():
     def protected(s):
         return (s.get('armed')=='0' and s.get('override_active')=='0' and
                 s.get('fc_failsafe')=='1' and s.get('camera_calibrated')=='0' and
-                s.get('policy_id')=='hw109_temporal_s44_r12' and s.get('policy_valid')=='1')
+                s.get('policy_id')==expected_id and s.get('camera_tilt_deg')=='14.0' and
+                s.get('mass_kg')=='0.110' and s.get('policy_valid')=='1')
 
     def wait_new(old_pid):
         deadline=time.monotonic()+30

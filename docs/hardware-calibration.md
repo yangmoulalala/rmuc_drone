@@ -2,7 +2,7 @@
 
 更新：2026-11-13。适用设备：Luckfox Pico Mini RV1103、SC3336、iNAV 10.0.0、1S电池，当前相机模式为640×480 RAW10／约70 FPS。按下面顺序操作；所有命令均在 **WSL Ubuntu终端** 执行。检测器保持不变。
 
-**相机实际安装pitch已改为上仰14°。** 当前`onboard/obs.c`的射线旋转常数、现有s44权重及`cfg/hardware-109g-raw640-70fps.json`仍对应12°。本次只更新操作文档，没有修改这些代码、权重或板端文件。内参采集可以先做；自主接管须等14°观测转换和模型评估完成。棋盘求出的`fx fy cx cy`不包含安装pitch，也不会自动修正这个2°差异。飞控的`align_board_pitch=-5`是另一项安装补偿，**不要改成14来代替相机角度**。
+**当前运行参数已同步为110 g、RAW640和相机上仰14°。** `cfg/hardware-current.json`记录实测偏移、桨径、厚度及bench内参/畸变；`onboard/obs.c`按14°转换射线。识别板135×125 mm、灯条56 mm、净开口140×140 mm分开建模；s55/round5已重新采集标签训练并受保护部署，三测试种子成绩41.18%（2530/6144），仍主要因碰撞失败，不是飞行批准。第4步模型安装和台架验证已完成；相机模型仍为bench。棋盘内参不包含安装pitch，飞控`align_board_pitch=-5`是另一项补偿，**不要改成14来代替相机角度**。
 
 ## 1. 准备工具、建立本次记录
 
@@ -15,8 +15,8 @@ cd /home/yang/drone
 .venv/bin/python -m pip install -r tools/requirements-calibration.txt
 python3 -c 'import paramiko, numpy, PIL; print("预览依赖正常")'
 
-# 在此终端保留CAL_DIR变量；每次重新标定都会生成新目录
-CAL_DIR="artifacts/hardware-calibration-$(date +%Y%m%d-%H%M%S)"
+# 在此终端保留CAL_DIR变量；已有照片或结果时，重拍须换一个新目录
+CAL_DIR="artifacts/hardware-calibration"
 mkdir -p "$CAL_DIR"
 printf '%s\n' "$CAL_DIR"
 python3 tools/board_ssh.py /oem/drone/status_policy.sh > "$CAL_DIR/status-before.txt"
@@ -35,19 +35,19 @@ cat > "$CAL_DIR/measurements.md" <<'EOF'
 # 本次实机标定记录
 - 日期、操作者：待填
 - 飞控版本、profile、板端程序版本/哈希：待填
-- 最终起飞质量（含电池、相机、RV1103和线材）：待测 g（此前109 g）
-- 轴距：待复核 mm（此前90 mm）
-- 桨型号、实际直径：待测
-- 含桨最大长/宽、含电池厚度：待测 mm（此前最大边长110 mm）
-- 相机pitch：上仰14°；复核工具、测量基准、误差：待填
-- 相机roll/yaw偏差：待测 °
-- 相机光心相对机体中心的前/左/上偏移：待测 mm
+- 最终起飞质量（含电池、相机、RV1103和线材）：110 g（2026-11-14测量）
+- 轴距：90 mm（此前测量）
+- 桨型号、实际直径：45 mm三叶桨，螺距1.5 in（用户报告）
+- 含桨最大长/宽、含电池厚度：最大边长110 mm，高度65 mm
+- 相机pitch：约上仰14°；精密倾角误差未记录
+- 相机roll/yaw偏差：约0°（用户报告）
+- 相机光心相对机体中心的前/左/上偏移：25/约0/20 mm（用户测量）
 - 电池型号/串数/容量：1S 550 mAh，实际型号待填
 - 内参报告和所用图像目录：待填
-- 万用表电压 / 飞控电压 / 板端电压：待填
-- 距离复核、轴向检查、AUX4/失联结果：待填
-- 原始黑匣子、日志头、动作时间说明、视频：待填
-- 推力台数据、端到端延迟结果：待填或注明未测
+- 万用表电压 / 飞控电压 / 板端电压：3.833/3.84/5 V（保留用户原始记录；5 V电源轨归属需以测点记录为准）
+- 距离复核、轴向检查、AUX4/失联结果：用户报告正确；拆桨物理方向/模式/失联检查完成
+- 原始黑匣子、日志头、动作时间说明、视频：复用既有记录（按用户指示）
+- 推力台数据、端到端延迟结果：无推力台；2.8 N和47–63 ms仍为假设，不作为测量结果
 EOF
 ```
 
@@ -64,7 +64,7 @@ EOF
 
 ### 3.1 做一块棋盘
 
-打印**9列×6行内角点**的棋盘，也就是10×7个方格，四周留白，贴在平整硬板上。按100%打印，关闭“适应纸张”。默认每格15 mm；用尺量实际格长，若不是15 mm，下面命令的`--square-mm`填实际值。灯条板不能代替棋盘。
+下面按**9列×7行内角点**的棋盘，也就是10×8个方格，四周留白，贴在平整硬板上。按100%打印，关闭“适应纸张”。示例每格20 mm；用尺量实际格长，若不是20 mm，下面命令的`--square-mm`填实际值。`--columns`和`--rows`填实际内角点数（分别比方格列数、行数少1），灯条板不能代替棋盘。
 
 ### 3.2 打开预览并采集
 
@@ -75,16 +75,27 @@ cd /home/yang/drone
 python3 tools/live_preview.py --port 8765 --every 4
 ```
 
-浏览器打开 <http://127.0.0.1:8765/>。保持终端1运行。在第1节设置过`CAL_DIR`的终端2执行：
+Windows 浏览器打开终端打印的 `Preview (Windows / WSL)` 地址，WSL 内可用 <http://127.0.0.1:8765/>。保持终端1运行。在第1节设置过`CAL_DIR`的终端2先检查棋盘检测：
+
+```sh
+.venv/bin/python -m tools.calibrate_camera \
+  --check-preview --columns 9 --rows 7 \
+  --capture-url http://127.0.0.1:8765 --check-seconds 15 \
+  --out "$CAL_DIR/preview-check-$(date +%Y%m%d-%H%M%S)"
+```
+
+执行后有15秒将完整棋盘摆到画面中间并停稳，检测成功立即显示`FOUND`并退出。`--check-preview`不求解内参，也不往采集目录存照片；输出的`preview-check.png`与浏览器方向一致，检测成功时叠加彩色角点。若只有`NOT FOUND`，先查看该图，恢复上一批可识别的距离，保持全部角点和白边可见、增加照明、确认9×7为内角点数；暂不做大倾斜或推近。识别成功后再开始正式采集。WSL中的采集程序可直接访问`127.0.0.1`，Windows浏览器继续使用WSL地址。
+
+正式采集命令如下，URL以当前预览地址为准：
 
 ```sh
 .venv/bin/python -m tools.calibrate_camera \
   --images "$CAL_DIR/images" --out "$CAL_DIR/result" \
-  --mode raw10 --columns 9 --rows 6 --square-mm 15 \
-  --capture-url http://127.0.0.1:8765 --capture-seconds 90
+  --mode raw10 --columns 9 --rows 7 --square-mm 20 \
+  --capture-url http://172.26.73.224:8765 --capture-seconds 90
 ```
 
-采集的90秒内，缓慢移动棋盘到图像中间、四角和边缘，改变远近、左右/上下倾斜；在不同位置停稳。棋盘全部角点保持可见且清晰，避免反光、运动模糊。目标是20–30个有明显变化的有效视图，终端会显示`Saved view ...`。工具自动取未画框的`/raw.nv12`亮度图，**不要另存带检测框的`snapshot.jpg`来标定**。
+采集的90秒内，缓慢移动棋盘到图像中间、四角和边缘，改变远近、左右/上下倾斜；在不同位置停稳。棋盘全部角点保持可见且清晰，避免反光、运动模糊。目标是20–30个有明显变化的有效视图，终端会显示`Saved view ...`。每5次检测还会打印检查帧数、检测成功数、新保存数及当前提示；结果目录中的`capture-last.png`保存最近一次诊断图，`report.json`的`capture`字段保存采集计数。诊断图不参与标定。工具自动取未画框的`/raw.nv12`亮度图，**不要另存带检测框的`snapshot.jpg`来标定**。
 
 ### 3.3 看结果，失败时重拍
 
@@ -107,19 +118,114 @@ ls "$CAL_DIR/result"
 
 通过后才会生成`$CAL_DIR/result/camera_intrinsics_raw10_640x480`，内容是一行`fx fy cx cy`，单位为像素。失败时退出码2，并保存拒绝原因；部分采集/网络错误会直接终止，需要先处理报错。视图不足或模糊就重拍；畸变过大则需补充运行时观测去畸变适配，不能放宽阈值或手填猜测内参。
 
-重拍使用新路径，程序拒绝覆盖已有采集/结果目录。只对已有图像重算时，可以这样运行（省略采集参数）：
+程序允许复用空的采集/结果目录，因此前一次失败只留下空目录时，可直接重跑原命令。如果采集中断且已有照片，在相同相机模式、棋盘和格长下，给原命令加 `--resume-capture` 即可保留照片、接着编号补采。结果目录仍须为空；若已有报告，给 `--out` 选一个新目录。重拍另一组数据时，采集和结果均使用新路径，程序默认拒绝覆盖。
+
+只对已有图像重算时，可以这样运行（省略采集参数，棋盘参数须与原采集一致）：
 
 ```sh
 .venv/bin/python -m tools.calibrate_camera \
   --images "$CAL_DIR/images" --out "$CAL_DIR/result-recheck" \
-  --mode raw10 --columns 9 --rows 6 --square-mm 15
+  --mode raw10 --columns 9 --rows 7 --square-mm 20
 ```
 
 采集结束后在终端1按Ctrl+C退出。预览退出会恢复它启动前的服务状态；因为第1节已停服务，此时应仍为停止状态。
 
+### 3.4 2026-11-14首次31张实拍后的处理
+
+首批9×7内角点、20 mm格长图像已采集，原报告为训练RMS0.519 px、固定留出P95 1.099 px、全画面最大去畸变位移75.36 px，`runtime_pinhole_accepted=false`。原图和报告保留，尚未生成或安装可用的四参数内参。
+
+诊断使用5折交错留出：无畸变针孔模型P95约2.484 px，简单k1/k2径向模型约0.990 px，默认五参数模型约0.985 px。五参数模型的分组边缘校正量为75–106 px，简单径向模型约55–57 px。这提示畸变需要处理，同时高阶边缘参数仍需独立数据验证；这些比较不改变原判定，也不构成部署验收。
+
+下一步先增加照明、确认棋盘硬板平整，另建目录补拍20–30张，重点补足四角/左边缘、近距离大棋盘及绕水平和竖直轴的倾斜。新数据先独立验证候选模型，再决定合并重算。当前工具检查的是已有机载针孔模型，补拍后仍可能判定false；不要以反复拍到false消失为目标。完整数值、角点总览及补拍命令见[本次诊断](../artifacts/hardware-calibration/diagnostics-20261114/README.md)。
+
+2026-11-14 20:26第二批已成功采集20张，目录`artifacts/hardware-calibration/check-20261114-202604/`。本批次训练RMS0.525 px、内部固定留出P95 0.819 px满足图像误差门槛，但最大去畸变位移51.57 px，仍拒绝现有无去畸变四参数路径。用首批固定K、D在新20张独立采集图上验证，P95：无畸变2.522 px，k1/k2为1.037 px，k1/k2加切向为1.009 px，默认五参数1.017 px；跨批次仍略超1.0 px，不得称部署通过。现有51张均保留，可转入畸变校正软件适配和误差定位，无需立即再重复同样采集。完整证据见[第二批与跨批次验证](../artifacts/hardware-calibration/check-20261114-202604/diagnostics/README.md)。
+
+### 3.5 畸变模型与实时距离检查（本地台架，2026-11-14）
+
+**当前收尾决定：** 用户完成棋盘32/50/100 cm及实际灯条50/100 cm复核后明确表示“我觉得标定可以了”。本轮相机标定结束，接受现有参数用于台架使用，不再要求追加四周采样或重拍棋盘。采用`artifacts/hardware-calibration/bench-model-20261114/camera_model_raw10_640x480`，灯条50/100 cm中位数偏差分别−0.60%/+1.30%。完整数据、已知误差和用户接受决定见同目录`range-summary.md`。下文保留测试过程；补充检查为按需要开展的后续项目，不是本轮完成条件。22:58已按用户要求完成板端台架安装和加载验证，见第4节；原自动验收结果和运行保护未修改。
+
+当前51张图已生成`artifacts/hardware-calibration/bench-model-20261114/`，固定k3=0、保留k1/k2/p1/p2。全量训练RMS为0.538 px，两个跨批次P95为1.115/1.009 px，仍未满足1.0 px要求，`approved_for_policy=false`。不需要为此立即重复原来的采集流程。重建候选时选择新目录：
+
+```sh
+.venv/bin/python -m tools.prepare_camera_bench \
+  --images artifacts/hardware-calibration/images \
+  --images artifacts/hardware-calibration/check-20261114-202604/images \
+  --out artifacts/hardware-calibration/bench-model-new \
+  --mode raw10 --columns 9 --rows 7 --square-mm 20
+```
+
+保持预览运行，棋盘完整入镜、停稳。以下以**镜头光心到棋盘中心的直线距离约30 cm**为参考，检查会追加日志，不重新拟合内参：
+
+```sh
+MODEL=artifacts/hardware-calibration/bench-model-20261114/camera_model_raw10_640x480
+.venv/bin/python -m tools.check_camera_range \
+  --target chessboard --model "$MODEL" --mode raw10 \
+  --preview-url http://127.0.0.1:8765 --distance-m .30 --seconds 8 \
+  --columns 9 --rows 7 --square-mm 20 \
+  --snapshot artifacts/hardware-calibration/bench-model-20261114/board-check.png \
+  --out artifacts/hardware-calibration/bench-model-20261114/range-checks.jsonl
+```
+
+输出包括斜距中位数和相对参考距离的偏差；原始日志还保存光轴深度、棋盘中心相机坐标、重投影P95及模型哈希。`No complete chessboard`表示本帧没有完整识别，不能当作距离值。截图按浏览器方向旋转180°，计算始终使用未经旋转的原始像素。近距离先确保10×8个方格和四周白边完整入镜；靠画面一侧时先移回中央。环境暗时增加均匀照明。
+
+22:14现场复核：棋盘完整入镜，但RAW亮度仅0–40/255，直接SB检测失败；同一帧线性亮度拉伸后完整识别63角点。工具现统一使用`detect_chessboard`：原图SB失败后尝试亮度拉伸，只调整检测输入，不改变像素坐标或保存原图；距离工具失败提示改为`Chessboard not detected`并附亮度范围，不再把检测失败直接归因为棋盘不完整。修复后当前棋盘连续10/10帧识别，中心斜距中位数0.304400 m，范围0.304336–0.304482 m；相对用户“约30 cm”的参考偏差+1.47%，只说明尺度大致一致，不是精确误差验收。证据`artifacts/hardware-calibration/detection-debug-20261114-221430/`及`bench-model-20261114/range-checks.jsonl`。已有51张报告未自动重算，板端曝光和程序未改。
+
+22:20用户纠正实际距离为32 cm。该次15/15帧有效，中位数0.304464421 m，按32 cm参考应为−1.5536 cm/−4.8549%；原输出+1.488%使用了30 cm参考，不能继续引用为真实精度。更正记录追加在`bench-model-20261114/range-reference-corrections.jsonl`，原始样本未覆盖。该点只接近5%静态粗筛边界，尚不能证明多距离准确，也未改变跨批图像门槛未过的事实。
+
+棋盘距离使用PnP和20 mm格长，只能检查比例是否大致一致，不能替代灯条测距验证。尺量应记录镜头到棋盘中心的直线距离、测量基准和误差。下一步在0.32/0.5/1 m等能稳定识别的距离各测一次，`--distance-m`填实际尺量值；随后换成135×125 mm目标及两条56 mm灯条，用`--target lamps`、相应`--distance-m`、`--position center|left|right|top|bottom`追加检查。灯条路径先运行`make -C onboard all`。
+
+本地`onboard/camera_model.c`对检测器给出的灯条端点做Brown-Conrady逆投影，重算中心射线及灯长距离代理；不重映射整幅图像或修改检测器、RAW转换。灯长代理仍受目标倾斜、光晕和端点误差影响。`camera_geometry_probe`只处理文件，不连接相机或UART。检查工具必须接入相同模式/焦点的预览；现有预览协议没有来源模式字段，工具不能自动证明RAW/NV12模式一致。
+
+模型文本格式为版本、来源模式、尺寸、`bench`阶段以及9个参数：
+
+```text
+DRONE_CAMERA_V1 raw10 640 480 bench
+fx fy cx cy
+k1 k2 p1 p2 k3
+```
+
+新运行程序显式支持`--camera-model PATH`，与四个`--fx/--fy/--cx/--cy`参数互斥。新`camera_config.sh`优先查找`camera_model_${CAMERA_MODE}_640x480`，存在但无效时拒绝启动；不存在时保留旧四参数路径。**bench模型始终保持camera_calibrated=0，不允许策略接管**，不能把它改名当四参数文件安装。新程序、配置和当前模型已在第4节的台架流程中安装到板端。当前51张数据使用该畸变模型路径，不使用历史四参数安装命令。
+
+验证：`make -C onboard all test`、`.venv/bin/python -m tools.test_camera_calibration`、`.venv/bin/python -m tools.test_camera_range`、`python3 tools/test_rotated_geometry.py`和`make -C onboard arm`。新增覆盖1215条逆投影射线、36组理想灯条姿态、195条OpenCV/C射线对照、9组已知棋盘姿态、坏模型拒绝及bench输出保护；它们验证软件计算，不能替代实测距离或飞行验收。
+
 ## 4. 仅在台架安装内参，并复核距离
 
-保持拆桨、ARM关闭、AUX4低/中档。以下操作把通过报告的四参数文件安装到板端，**不会完成14°适配**。若你用了`result-recheck`，下面两个`result`路径也要对应改为`result-recheck`。
+### 4.1 当前畸变模型：已完成安装与加载验证（2026-11-14 22:58）
+
+本轮第四步已完成：用户接受的参数和支持畸变校正的新程序已安装；常驻服务启动、预览重开均实际加载该模型，之前的棋盘及灯条距离复核结果保留。安装文件为：
+
+- `/oem/drone/drone_shadow`：支持灯条端点逆投影的ARM程序。
+- `/oem/drone/camera_config.sh`：按RAW10/640×480选择模型。
+- `/oem/drone/camera_model_raw10_640x480`：本次接受的K/D模型，SHA256为`b09eeddaaffbbccbe8d026d885058040d95ed172028ad8206f130a7b78b996f1`。
+- `/oem/drone/camera_geometry_probe`：离线ARM复核工具，只读输入图像，不连接UART或相机。
+
+验证结果：四个文件本机/板端哈希一致；运行参数实际包含`--camera-model /oem/drone/camera_model_raw10_640x480`。状态显示`camera_model_loaded=1`、`camera_model_stage=bench`、`camera_geometry_valid=1`，640×480 RAW10。同一原始帧的本地与ARM离线测距分别为0.445350766/0.445350498 m，差约0.000000268 m；这是数值一致性检查，该帧没有另做尺量。板端实时测距约0.445–0.449 m，帧号持续增加。常驻服务验证约70 FPS；恢复预览后本轮约40 FPS。预览地址为启动时打印的Windows/WSL地址。
+
+**加载完成看`camera_model_loaded=1`。** 当前文件是用户接受用于台架的`bench`模型，`camera_calibrated=0`表示策略输出批准仍被保留，不表示模型没有加载。第四步的台架安装和加载检查已完成，不通过改成1来替代独立的策略/飞行验收。相机14°射线、仿真和新策略同步也已完成，成绩与边界见第9节。
+
+可直接检查：
+
+```sh
+python3 tools/board_ssh.py 'cat /tmp/drone-preview.status'
+python3 tools/board_ssh.py 'sha256sum /oem/drone/camera_model_raw10_640x480'
+```
+
+预览状态应为`mode=shadow`、`output_enabled=0`，并有上述模型/几何状态及`camera_range_m`。常驻服务状态在`/tmp/drone-policy.status`；预览会暂停它，因此预览期间该文件可能是服务停止前的快照，应以预览状态为准。
+
+原程序和配置保存在`/root/drone-camera-releases/camera-model-20261114-225824/previous/`。`/oem`空间不足导致首次暂存上传停止，运行文件未替换；该次暂存移到系统分区保留，随后使用系统分区备份/暂存完成安装，没有删除旧版本。需要回滚时先退出预览，然后执行：
+
+```sh
+python3 tools/board_ssh.py /root/drone-camera-releases/camera-model-20261114-225824/rollback.sh
+```
+
+回滚恢复原程序/配置，并移除本次首次新增的模型和离线工具，再启动原常驻服务。完整清单、哈希、服务/预览状态、ARM对照、截图和回滚路径见`artifacts/hardware-calibration/deployment-20261114-225824/`。已通过C全回归、标定/距离Python测试、旋转几何回归及ARM构建。安装未修改检测器、RAW转换、权重、飞控配置或相机安装角。
+
+### 4.2 历史四参数安装流程（当前模型不使用）
+
+<details>
+<summary>仅适用于独立通过原针孔判据的四参数报告；本轮已使用4.1的畸变模型路径，请勿重复执行</summary>
+
+保持拆桨、ARM关闭、AUX4低/中档。以下操作把通过报告的四参数文件安装到板端，**不会更改或验收14°观测适配**。若你用了`result-recheck`，下面两个`result`路径也要对应改为`result-recheck`。
 
 ```sh
 .venv/bin/python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["runtime_pinhole_accepted"] and r["mode"]=="raw10" and r["image_size"]==[640,480], "标定未通过或模式不符"' "$CAL_DIR/result/report.json"
@@ -184,6 +290,8 @@ scp -O "$CAL_DIR/intrinsics-before.txt" \
 
 确认上传成功后，重复第4节的原子替换命令，最后重开预览检查。整个恢复过程都在预览/服务停止时完成。
 
+</details>
+
 ## 5. 标定飞控姿态、核对电压和物理轴向
 
 1. 关闭预览，确认策略停止，再用iNAV Configurator连接飞控。先用CLI的`diff all`和`dump`导出完整配置，保存到本次目录；保留实际profile和固件版本。
@@ -200,7 +308,7 @@ python3 tools/board_ssh.py '/oem/drone/fc_setup --read-adaptation' > "$CAL_DIR/f
 cat "$CAL_DIR/fc-readback.txt"
 ```
 
-此前回读为expo/yaw expo=80、roll/pitch rates=70、yaw rate=60、deadband=2/2。以本次回读为准；不直接粘贴Betaflight配置到iNAV。Configurator模型检查只验证基础姿态方向，**策略角速度正负号、RC非线性映射和实际三轴响应仍需有约束台架/黑匣子对照验证**，不要把静态转动检查当成闭环方向验收。
+此前回读为expo/yaw expo=80、roll/pitch rates=70、yaw rate=60、deadband=2/2。用户报告拆桨检查物理轴向正确；iNAV离散曲线和RC反算已有软件回归。定制固件与参考曲线完全一致及真实角速度闭环响应仍需有约束台架/黑匣子对照验证，不要把静态转动检查当成响应精度验收。
 
 ## 6. 拆桨验证AUX4、失联与人工夺回
 
@@ -219,7 +327,7 @@ cat "$CAL_DIR/fc-readback.txt"
 python3 tools/board_ssh.py 'cat /tmp/drone-preview.status' >> "$CAL_DIR/mode-check.txt"
 ```
 
-这一步只验收模式信号链。真实输出状态下的人工夺回还要在14°适配、方向和保护验证完成后做受控试验；不能据此称空中夺回已通过。当前丢目标保护是**中立方向＋最低油门**，没有已验证的悬停、降落或穿门后交接功能。
+这一步只验收模式信号链；用户报告拆桨AUX4/失联检查正确。真实输出状态下的人工夺回仍需受控试验，不能据此称空中夺回已通过。当前丢目标保护是**中立方向＋最低油门**，没有已验证的悬停、降落或穿门后交接功能。
 
 ## 7. 补全推力与响应测量
 
@@ -231,7 +339,7 @@ python3 tools/board_ssh.py 'cat /tmp/drone-preview.status' >> "$CAL_DIR/mode-che
 
 ## 8. ANGLE手飞采黑匣子
 
-本节是熟练操作者的**人工ANGLE飞行**。前面姿态、接收机、正常电压检查通过后再做；相机14°尚未适配不妨碍人工采样，但不得切高档交给策略。飞行前退出预览，停策略服务；RV1103重启会自启服务，若重启须重新停：
+本节是熟练操作者的**人工ANGLE飞行**。前面姿态、接收机、正常电压检查通过后再做；14°适配与台架部署已完成，但策略尚未通过足以支持自主飞行的验证，仍不得切高档交给策略。飞行前退出预览，停策略服务；RV1103重启会自启服务，若重启须重新停：
 
 ```sh
 python3 tools/board_ssh.py /oem/drone/stop_policy.sh
@@ -279,17 +387,18 @@ python3 tools/board_ssh.py /oem/drone/stop_policy.sh
 
 转入自主飞行前，还要完成以下软件/受控验证，不能用“内参已加载”代替：
 
-- 将**上仰14°**及实测偏移写入独立硬件配置，适配机载`o_b`及策略`uv`等观测的一致性；只改`obs.c`的sin/cos常数不能证明12°权重可用，也没有现成`--camera-pitch`参数可直接设置。
-- 在14°配置下评估现有s44，必要时续训；保留旧12°配置和权重。历史73.93%仅属于旧12°仿真。
-- 完成三轴输出方向、实际角速度响应、推力范围、总延迟及真实输出时人工夺回验证；确认丢目标和穿门后交接方案。
+- 14°同步已完成：活动配置`cfg/hardware-current.json`记录110 g、90 mm轴距、45 mm桨、65 mm厚度、110 mm保守外廓、光心前25/上20 mm及RAW640标定K/D；机载`hardware_config.h`与C射线转换一致。训练策略、回放/报告及默认硬件配置均已更新。旧109 g/12°实验保持原样。
+- 当前正式评估在固定测试种子98765/98766/98767、各2048回合、fresh start、完整840步/12秒下进行。按SEL1234/n512选出的s55/round5成功2530/6144（41.18%，测试种子样本标准差0.88个百分点）；冻结s54同条件2203/6144（35.86%），冻结s44同条件2455/6144（39.96%）。s55以s54初始化、在修正后的识别板/灯条几何上重新采集DAgger标签，round0+8轮、训练种子55。测试种子不是独立训练复现；碰撞仍占主要失败，不代表实飞通过。第一版面积测距的s54/41.00%保留为历史；历史12°的73.93%也不能套用。
+- 机载策略携带训练角度、质量、光心偏移、K/D、识别板和灯条几何元数据；错配时拒绝推理。256组C前向最大误差1.043e-6。2026-11-15 00:30:16完成最终受保护台架部署：`hw110_14deg_lamp56_temporal_s55_r5`、`camera_tilt_deg=14.0`、`mass_kg=0.110`、`policy_valid=1`、模型加载成功。`camera_model_stage=bench`、`camera_calibrated=0`，未ARM、未接管、未飞；部署前服务停止，验证后恢复停止。回滚目录`/root/drone-camera-releases/current-policy-20261115-003011/`，证据`artifacts/hw110-14deg-lamp56-20261115/deployment-20261115-003011/`。
+- 完成定制飞控/角速度映射的动态响应对照、完整推力范围与总延迟测量；在受控条件下检验真实输出的人工夺回及丢目标/穿门后交接方案。
 - 软件实现改动后按[项目约定](../AGENTS.md#修改与验证)运行相应回归，使用[部署工具](../tools/deploy_onboard.py)备份/回滚后更新。相机内参文件需按第4节单独安装，该工具只部署二进制。
 
-本手册没有执行ARM、修改检测器、自动安装内参或更新板端程序。当前部署保护及限制见[机载说明](../onboard/README.md)。
+本手册记录了本轮ARM构建、受保护策略更新和自动回滚路径；相机bench模型、检测器、飞控配置及输出保护均未放宽。自主接管和飞行验收仍未完成；当前部署保护及限制见[机载说明](../onboard/README.md)。
 
 <details>
 <summary>历史测量、手飞字段和12°训练记录（需要复现时展开）</summary>
 
-以下保留2026-11-12至13的原始阶段记录。文中的“当前/尚未接入/本轮”指各段记录当时的状态；其12°设置是历史条件，不能用来覆盖现在的14°实物。最新部署已接入109 g时序s44和电压推力映射，操作以本文上半部为准。
+以下保留2026-11-12至13的原始阶段记录。文中的“当前/尚未接入/本轮”指各段记录当时的状态；其12°设置是历史条件，不能用来覆盖现在的14°实物。历史部署当时使用109 g时序s44；当前110 g/14°/s55状态与操作以本文上半部为准。
 
 ## 640×480／70 FPS同步仿真复测（2026-11-13）
 

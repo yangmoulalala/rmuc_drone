@@ -1,0 +1,63 @@
+round 0 samples=740199
+   it=    0 mse=0.00340
+   it=  500 mse=0.00239
+   it= 1000 mse=0.00255
+   it= 1500 mse=0.00230
+   it= 1999 mse=0.00206
+{"round": 0, "success": 0.1953125, "collision": 0.79296875, "miss": 0.0, "timeout": 0.01171875, "margin_mm": 3.826984204351902, "v_gate": 1.7627384662628174, "t_cross": 5.132294178009033, "thrust_local_fraction": 0.8407639861106873, "thrust_saturation_fraction": 0.00010142420796910301, "mean_rc_us": 1679.018798828125}
+round 1 samples=1131762
+   it=    0 mse=0.00690
+   it=  500 mse=0.00408
+   it= 1000 mse=0.00453
+   it= 1500 mse=0.00374
+   it= 1999 mse=0.00411
+{"round": 1, "success": 0.31640625, "collision": 0.66796875, "miss": 0.0, "timeout": 0.015625, "margin_mm": 4.712018184363842, "v_gate": 1.770440936088562, "t_cross": 4.899484634399414, "thrust_local_fraction": 0.7832605838775635, "thrust_saturation_fraction": 9.440353460377082e-05, "mean_rc_us": 1671.9833984375}
+round 2 samples=1510750
+   it=    0 mse=0.00660
+   it=  500 mse=0.00536
+   it= 1000 mse=0.00501
+   it= 1500 mse=0.00490
+   it= 1999 mse=0.00426
+{"round": 2, "success": 0.41796875, "collision": 0.58203125, "miss": 0.0, "timeout": 0.0, "margin_mm": 5.184851121157408, "v_gate": 1.7693071365356445, "t_cross": 4.951585292816162, "thrust_local_fraction": 0.8376363515853882, "thrust_saturation_fraction": 0.0, "mean_rc_us": 1675.7628173828125}
+round 3 samples=1886588
+   it=    0 mse=0.00495
+   it=  500 mse=0.00443
+   it= 1000 mse=0.00433
+   it= 1500 mse=0.00444
+   it= 1999 mse=0.00423
+{"round": 3, "success": 0.45703125, "collision": 0.541015625, "miss": 0.0, "timeout": 0.001953125, "margin_mm": 4.906629677861929, "v_gate": 1.7782076597213745, "t_cross": 4.920011043548584, "thrust_local_fraction": 0.8390718102455139, "thrust_saturation_fraction": 1.1277771591267083e-05, "mean_rc_us": 1675.649169921875}
+round 4 samples=2200000
+   it=    0 mse=0.00487
+   it=  500 mse=0.00480
+   it= 1000 mse=0.00417
+   it= 1500 mse=0.00483
+   it= 1999 mse=0.00436
+{"round": 4, "success": 0.47265625, "collision": 0.52734375, "miss": 0.0, "timeout": 0.0, "margin_mm": 4.8049804754555225, "v_gate": 1.7688010931015015, "t_cross": 4.933979034423828, "thrust_local_fraction": 0.8443043828010559, "thrust_saturation_fraction": 1.1277389603492338e-05, "mean_rc_us": 1676.26171875}
+round 5 samples=2200000
+   it=    0 mse=0.00478
+   it=  500 mse=0.00437
+   it= 1000 mse=0.00450
+   it= 1500 mse=0.00421
+   it= 1999 mse=0.00444
+{"round": 5, "success": 0.44140625, "collision": 0.55859375, "miss": 0.0, "timeout": 0.0, "margin_mm": 4.687509499490261, "v_gate": 1.7604880332946777, "t_cross": 4.957221031188965, "thrust_local_fraction": 0.8457674384117126, "thrust_saturation_fraction": 1.1224667105125263e-05, "mean_rc_us": 1675.74658203125}
+round 6 samples=2200000
+   it=    0 mse=0.00428
+   it=  500 mse=0.00516
+   it= 1000 mse=0.00414
+   it= 1500 mse=0.00408
+   it= 1999 mse=0.00429
+{"round": 6, "success": 0.48046875, "collision": 0.517578125, "miss": 0.0, "timeout": 0.001953125, "margin_mm": 5.007235333323479, "v_gate": 1.7725942134857178, "t_cross": 4.941789627075195, "thrust_local_fraction": 0.8460355401039124, "thrust_saturation_fraction": 7.859913603169844e-05, "mean_rc_us": 1675.7208251953125}
+round 7 samples=2200000
+   it=    0 mse=0.00386
+   it=  500 mse=0.00430
+   it= 1000 mse=0.00456
+   it= 1500 mse=0.00431
+   it= 1999 mse=0.00428
+{"round": 7, "success": 0.501953125, "collision": 0.49609375, "miss": 0.0, "timeout": 0.001953125, "margin_mm": 4.823156166821718, "v_gate": 1.7656749486923218, "t_cross": 4.954174041748047, "thrust_local_fraction": 0.8466358780860901, "thrust_saturation_fraction": 0.00022401183377951384, "mean_rc_us": 1676.3594970703125}
+round 8 samples=2200000
+   it=    0 mse=0.00438
+   it=  500 mse=0.00431
+   it= 1000 mse=0.00432
+   it= 1500 mse=0.00417
+   it= 1999 mse=0.00405
+{"round": 8, "success": 0.501953125, "collision": 0.49609375, "miss": 0.0, "timeout": 0.001953125, "margin_mm": 4.792113322764635, "v_gate": 1.7696428298950195, "t_cross": 4.948415279388428, "thrust_local_fraction": 0.8507030606269836, "thrust_saturation_fraction": 0.0001121352834161371, "mean_rc_us": 1676.2591552734375}

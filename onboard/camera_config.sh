@@ -11,7 +11,12 @@ case "$CAMERA_MODE" in
 esac
 set -- --device "$CAMERA_DEVICE" --pixel-format "$CAMERA_MODE" --policy-hz 70 --rc-hz 70
 camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_640x480
-if [ -r "$camera_intrinsics_file" ]; then
+camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_640x480
+if [ -e "$camera_model_file" ]; then
+    # The runtime validates version, capture mode, dimensions and bench stage.
+    # A malformed candidate fails startup instead of falling back to old values.
+    set -- "$@" --camera-model "$camera_model_file"
+elif [ -r "$camera_intrinsics_file" ]; then
     IFS=' ' read -r camera_fx camera_fy camera_cx camera_cy camera_extra < "$camera_intrinsics_file" || true
     [ -n "$camera_fx" ] && [ -n "$camera_fy" ] && [ -n "$camera_cx" ] &&
         [ -n "$camera_cy" ] && [ -z "$camera_extra" ] || {

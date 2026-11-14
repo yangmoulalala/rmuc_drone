@@ -1,4 +1,5 @@
 #include "obs.h"
+#include "hardware_config.h"
 
 #include <math.h>
 #include <string.h>
@@ -25,8 +26,8 @@ void obs_frame(ObsState *state, const float g_b[3], const float rates[3],
     const float logr_max = 3.4011973816621555f;
     const float kx = 0.8540813798f;
     const float ky = 0.4804207761f;
-    const float tilt = 0.2079116908f;
-    const float tilt_cos = 0.9781476007f;
+    const float tilt = CAMERA_TILT_SIN;
+    const float tilt_cos = CAMERA_TILT_COS;
     float uv[2], uv_prev[2], logr, dlogr;
     float ray[3], ray_norm, o_b[3], o_dot[3];
     int i;

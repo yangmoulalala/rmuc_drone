@@ -1,5 +1,6 @@
 #include "flight_control.h"
 #include "flight_policy.h"
+#include "policy_runtime.h"
 #include "thrust_map.h"
 
 #include <assert.h>
@@ -48,6 +49,9 @@ int main(void)
     const float rate[3]={0,0,0},uv[2]={0.1f,-0.2f};
     uint16_t rc[4];
     int axis,pwm,k,expo;
+    assert(policy_hardware_matches(FLIGHT_MASS_KG,CAMERA_TILT_DEG));
+    assert(!policy_hardware_matches(FLIGHT_MASS_KG,12.0f));
+    assert(!policy_hardware_matches(0.109f,CAMERA_TILT_DEG));
     assert(flight_mapping_block_reason(&m,1000)==NULL);
     for(expo=0;expo<=100;expo+=20) {
         m.rc_expo=m.yaw_expo=(uint8_t)expo;

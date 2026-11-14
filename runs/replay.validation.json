@@ -1,28 +1,28 @@
 {
   "passed": true,
   "episodes": 24,
-  "frames": 8773,
+  "frames": 8722,
   "counts": {
-    "success": 19,
-    "collision": 5,
+    "success": 10,
+    "collision": 14,
     "timeout": 0,
     "truncated": 0
   },
   "canonical": {
-    "success": 0.7916666666666666,
-    "collision": 0.20833333333333334,
+    "success": 0.4166666666666667,
+    "collision": 0.5833333333333334,
     "miss": 0.0,
     "timeout": 0.0,
-    "margin_mm": 6.851795595139265,
-    "v_gate": 1.8235126733779907,
-    "t_cross": 5.193443298339844,
-    "thrust_local_fraction": 0.7340267300605774,
+    "margin_mm": 3.7629238795489073,
+    "v_gate": 1.8512510061264038,
+    "t_cross": 5.163086414337158,
+    "thrust_local_fraction": 0.7462635040283203,
     "thrust_saturation_fraction": 0.0,
-    "mean_rc_us": 1676.441162109375
+    "mean_rc_us": 1682.96826171875
   },
-  "mean_replay_success_margin_mm": 6.8521052631578945,
-  "config": "cfg/hardware-109g-raw640-70fps.json",
-  "checkpoint": "runs/hw109_temporal_20261113_s44/best.pt",
+  "mean_replay_success_margin_mm": 3.7619999999999996,
+  "config": "cfg/hardware-current.json",
+  "checkpoint": "runs/hw110_14deg_lamp56_20261115_s55/best.pt",
   "seed": 98765,
   "fresh_start": true,
   "horizon": 840

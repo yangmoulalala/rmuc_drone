@@ -33,6 +33,8 @@ def audit(p, n=4096, seed=20261113, measured_gate_mm=None):
         add('error', 'camera_mode', 'Configured image/processing resolution differs from the current 640x480 RAW mode.')
     if abs(p.body.dt_ctrl - 1/70) > 1e-9:
         add('error', 'camera_cadence', 'Current hardware requests 70 Hz capture, inference and RC.')
+    if abs(p.cam.tilt_deg-14) > 1e-9:
+        add('error', 'camera_mount', 'Current camera mount is 14 degrees up; historical 12 degree experiments are not current hardware.')
     if p.task.observation_period_s is None or abs(p.task.observation_period_s - 1/30) > 1e-9:
         add('error', 'history_cadence', 'Deployed observation histories retain the trained 30 Hz physical intervals.')
     if p.cam.quad_features or p.task.thrust_feature:
@@ -105,7 +107,7 @@ def audit(p, n=4096, seed=20261113, measured_gate_mm=None):
     # sim/env.py and sim/quad.py. They are not simulated by pixel white noise.
     add('warning', 'image_model', 'No rendered/recorded-image detector evaluation: illumination, blur, glare, occlusion and false detections are unvalidated.')
     add('warning', 'temporal_channels', 'Dropout is independent per frame; latency varies per episode. Burst loss and timestamp jitter are not represented.')
-    add('warning', 'fixed_calibration', 'Intrinsics, camera extrinsics and IMU attitude/rate bias are not randomized; current RAW intrinsics are uncalibrated.')
+    add('warning', 'fixed_calibration', 'Intrinsics, camera extrinsics and IMU attitude/rate bias are not randomized. Current RAW intrinsics are bench-calibrated, not approved for policy takeover.')
     add('warning', 'unmodeled_forces', 'Wind/gusts and battery voltage evolution within an episode are not represented.')
     add('warning', 'uncalibrated_ranges', 'Parameter spread is assumed; it has not been validated as coverage of measured hardware variation.')
     add('warning', 'collision_scope', 'Gap collision uses a footprint at the centre-plane crossing; it is not a continuous swept-volume frame-contact test.')

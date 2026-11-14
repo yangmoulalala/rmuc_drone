@@ -14,7 +14,7 @@ def codes(result):
 
 
 def main():
-    p = load('cfg/hardware-109g-raw640-70fps.json')
+    p = load('cfg/hardware-current.json')
     torch.manual_seed(91)
     before = torch.random.get_rng_state().clone()
     result = audit(p, n=512, measured_gate_mm=(140., 140.))

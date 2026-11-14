@@ -1,4 +1,5 @@
 #include "obs.h"
+#include "hardware_config.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -78,7 +79,7 @@ int main(void)
     obs_timeline_reset(&fast,0.06f,2.8f);uv[0]=uv[1]=0;
     obs_frame_at(&fast,0,g,rates,uv,1,0,2,1,normal,1,actual);
     obs_frame_at(&fast,0.2,g,rates,uv,1,0,2.1f,1,normal,1,actual);
-    assert(fabsf(actual[38]-0.4f*0.9781476007f*0.1f/0.2f)<1e-4f);
+    assert(fabsf(actual[38]-0.4f*CAMERA_TILT_COS*0.1f/0.2f)<1e-4f);
     printf("observation timing: 30/120 Hz trajectory, loss, guard history, gap passed; max_error=%g\n",worst);
     return 0;
 }

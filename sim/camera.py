@@ -58,9 +58,54 @@ def project(p_b: torch.Tensor, q: torch.Tensor, pts_w: torch.Tensor, cam, R_bc) 
     Xc = torch.einsum("ij,nkj->nki", R_bc.transpose(0, 1), Xb)   # body -> camera
     z = Xc[..., 2]
     zs = torch.where(z.abs() < 1e-6, torch.full_like(z, 1e-6), z)
-    u = cam.f * Xc[..., 0] / zs + cam.width / 2.0
-    v = cam.f * Xc[..., 1] / zs + cam.height / 2.0
+    fx = cam.fx if cam.fx is not None else cam.f
+    fy = cam.fy if cam.fy is not None else cam.f
+    cx = cam.cx if cam.cx is not None else cam.width / 2.0
+    cy = cam.cy if cam.cy is not None else cam.height / 2.0
+    u = fx * Xc[..., 0] / zs + cx
+    v = fy * Xc[..., 1] / zs + cy
     return u, v, z
+
+
+def sensor_pixels(u, v, cam):
+    """Undistorted pixels -> physical RAW pixels, for sensor visibility only."""
+    if cam.distortion is None:
+        return u, v
+    x, y = (u-cam.cx)/cam.fx, (v-cam.cy)/cam.fy
+    r2 = x*x+y*y
+    k1, k2, p1, p2, k3 = cam.distortion
+    radial = 1+r2*(k1+r2*(k2+r2*k3))
+    xd = x*radial+2*p1*x*y+p2*(r2+2*x*x)
+    yd = y*radial+p1*(r2+2*y*y)+2*p2*x*y
+    return cam.fx*xd+cam.cx, cam.fy*yd+cam.cy
+
+
+def lamp_range_from_corners(u, v, cam):
+    """Runtime-equivalent slant range from the two vertical lamp spans.
+
+    Lamp endpoints are ordered right-top, right-bottom, left-bottom, left-top.
+    Production code obtains the same points from detector-quad edge midpoints;
+    camera_model.c inverse-distorts them before taking this mean.
+    """
+    if cam.lamp_length is None:
+        raise ValueError('lamp_length is not configured')
+    fx = cam.fx if cam.fx is not None else cam.f
+    fy = cam.fy if cam.fy is not None else cam.f
+    cx = cam.cx if cam.cx is not None else cam.width/2
+    cy = cam.cy if cam.cy is not None else cam.height/2
+    lengths=[]
+    centers=[]
+    for top, bottom in ((0,1),(2,3)):
+        ux=.5*(u[:,top]+u[:,bottom]); vx=.5*(v[:,top]+v[:,bottom])
+        lengths.append(torch.sqrt(((u[:,top]-u[:,bottom])/fx)**2+
+                                  ((v[:,top]-v[:,bottom])/fy)**2))
+        centers.append(torch.stack(((ux-cx)/fx,(vx-cy)/fy),-1))
+    # This is the same rectified diagonal-intersection ray at the board
+    # centre for a planar rectangle; average edge centers reduce pixel noise.
+    center=torch.stack(centers,1).mean(1)
+    mean_length=torch.stack(lengths,1).mean(1).clamp_min(1e-6)
+    depth=cam.lamp_length/mean_length
+    return depth*torch.sqrt(1+(center*center).sum(-1))
 
 
 def _quat_to_R(q):
@@ -100,7 +145,9 @@ class Perception:
         """(N,3),(N,3,3) -> (N,4,3) corner positions, order (+u,+v) (-u,+v) (-u,-v) (+u,-v)"""
         u = R_G[:, :, 1]
         v = R_G[:, :, 2]
-        hw, hh = self.g.width / 2, self.g.height / 2
+        target_width = self.cam.target_width if self.cam.target_width is not None else self.g.width
+        target_height = self.cam.target_height if self.cam.target_height is not None else self.g.height
+        hw, hh = target_width / 2, target_height / 2
         sgn = torch.tensor([[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]],
                            device=p_G.device, dtype=p_G.dtype)
         return (p_G.unsqueeze(1)
@@ -119,7 +166,8 @@ class Perception:
         cw = self.corners_world(p_G, R_G)                   # (N,4,3)
         u, v, z = project(p_b, q, cw, cam, self.R_bc)       # (N,4)
 
-        inside = (z > 0.05) & (u > 0) & (u < cam.width) & (v > 0) & (v < cam.height)
+        us, vs = sensor_pixels(u, v, cam)
+        inside = (z > 0.05) & (us > 0) & (us < cam.width) & (vs > 0) & (vs < cam.height)
         corners_in = inside.all(dim=1)
 
         if noise:
@@ -140,11 +188,17 @@ class Perception:
 
         uv = torch.stack([2 * uc / cam.width - 1.0,
                           1.0 - 2 * vc / cam.height], dim=-1)
-        in_img = (uv.abs() < 1.0).all(dim=-1) & (zc > 0.05)
+        us, vs = sensor_pixels(uc, vc, cam)
+        in_img = (us > 0) & (us < cam.width) & (vs > 0) & (vs < cam.height) & (zc > 0.05)
         if cam.observation_contract == 'lamp':
             # Match the calibrated onboard frontend's virtual training FoV,
             # even when physical RAW sensor dimensions are 4:3.
-            uv = uv * uv.new_tensor([1., cam.height/(2*cam.f*0.4804207761)])
+            fx = cam.fx if cam.fx is not None else cam.f
+            fy = cam.fy if cam.fy is not None else cam.f
+            cx = cam.cx if cam.cx is not None else cam.width/2
+            cy = cam.cy if cam.cy is not None else cam.height/2
+            uv = torch.stack([(uc-cx)/(fx*0.8540813798),
+                              -(vc-cy)/(fy*0.4804207761)], -1)
         min_area = (cam.min_blob_px * sc) ** 2 * 4.0
         blob_ok = in_img & (area > min_area)
 
@@ -164,8 +218,23 @@ class Perception:
         w_proc = torch.minimum(du, dv).detach() / sc
         quad_ok = corners_in & (w_proc >= getattr(cam, "min_quad_px", 0.0))
 
-        # range proxy from apparent area: A = (f*W/z)^2 for a frontal square
-        z_est = cam.f * self.g.width / area.clamp_min(1e-3).sqrt()
+        # Preserve historical apparent-area range unless this profile names
+        # the physical calibrated lamp geometry used by the runtime.
+        if cam.lamp_length is not None:
+            hw = cam.target_width/2
+            hl = cam.lamp_length/2
+            lamp_signs=torch.tensor([[1.,-1.],[1.,1.],[-1.,1.],[-1.,-1.]],
+                                   device=dev,dtype=dt)
+            lamp_pts=(p_G.unsqueeze(1)
+                      +lamp_signs[None,:,0:1]*hw*R_G[:,:,1].unsqueeze(1)
+                      +lamp_signs[None,:,1:2]*hl*R_G[:,:,2].unsqueeze(1))
+            lu,lv,_=project(p_b,q,lamp_pts,cam,self.R_bc)
+            if noise:
+                lu=lu+torch.randn_like(lu)*cam.corner_px_noise*sc
+                lv=lv+torch.randn_like(lv)*cam.corner_px_noise*sc
+            z_est = lamp_range_from_corners(lu, lv, cam)
+        else:
+            z_est = cam.f * self.g.width / area.clamp_min(1e-3).sqrt()
         z_est = z_est.clamp(0.15, 30.0)
 
         # gate normal in the body frame (from the homography / PnP).  Its

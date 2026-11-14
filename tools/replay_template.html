@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<title>640×480 / 70 FPS · 109 g 穿框仿真回放</title>
+<title>14° / 110 g · 当前硬件穿框仿真回放</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{
@@ -81,12 +81,12 @@ kbd{font-family:var(--mono);font-size:10.5px;border:1px solid var(--rule);border
   <header>
     <div>
       <div class="eyebrow">GapEnv · closed-loop replay</div>
-      <h1>640×480 / 70 FPS · 109 g穿框仿真回放</h1>
+      <h1>14° / 110 g · 当前硬件穿框仿真回放</h1>
     </div>
     <div class="meta" id="meta"></div>
   </header>
   <div class="summary" id="summary"></div>
-  <div class="notice">冻结时序候选s44＋日志推力补偿；本页展示仿真策略轨迹，相机面板为几何感知示意，非实拍视频。碰撞使用110 mm保守方形外廓，桨盘图形不替代该判据。<a href="report.html">最新统计报告</a> · <a href="replay-legacy-20261111.html">历史60 g回放</a></div>
+  <div class="notice">当前冻结策略＋日志推力补偿；本页展示仿真策略轨迹，相机面板为几何感知示意，非实拍视频。碰撞使用配置中的保守方形外廓，桨盘图形不替代该判据。<a href="report.html">最新统计报告</a> · <a href="replay-legacy-20261111.html">历史60 g回放</a></div>
 
   <div class="top">
     <div class="panel">
@@ -176,9 +176,12 @@ kbd{font-family:var(--mono);font-size:10.5px;border:1px solid var(--rule);border
 <script>/*__THREE__*/</script>
 <script>
 const D = __DATA__;
+const replayTitle = `${D.cam.tilt}° / ${(D.body.mass*1000).toFixed(0)} g · ${D.cam.width}×${D.cam.height} / ${Math.round(1/D.task.dt)} Hz 穿框仿真回放`;
+document.title = replayTitle;
+document.querySelector('h1').textContent = replayTitle;
 const F = D.gate, B = D.body, C = D.cam;
 const MM = 1e3;
-const BUDGET = (F.w / 2 - B.half_span) * MM;
+const BUDGET = (F.w / 2 - B.collision_box_side/2) * MM;
 
 /* ------------------------------------------------------------------ state */
 const st = { ep: 0, fi: 0, playing: !location.hash, speed: 1, preset: 0, acc: 0, last: 0, geometry: false };
@@ -365,15 +368,23 @@ function applyCamera() {
     camera.position.set(d, -0.20, 0.115);
     camera.lookAt(0, 0, 0);
     camera.fov = 34;
-  } else {                          // onboard, with the 12 deg camera up-tilt
+  } else {                          // onboard, using the recorded mount
     camera.near = 0.006;
     const t = C.tilt * Math.PI / 180;
     const dir = xb.clone().multiplyScalar(Math.cos(t)).addScaledVector(zb, Math.sin(t)).normalize();
-    camera.position.copy(pos).addScaledVector(xb, 0.02);
-    camera.up.copy(zb);
-    camera.lookAt(pos.clone().add(dir));
+    camera.position.copy(pos).addScaledVector(xb, C.offset_x ?? 0.02).addScaledVector(zb, C.offset_z ?? 0);
+    camera.up.copy(zb.clone().multiplyScalar(Math.cos(t)).addScaledVector(xb, -Math.sin(t)));
+    camera.lookAt(camera.position.clone().add(dir));
     camera.fov = 2*Math.atan(Math.tan(C.hfov*Math.PI/360)/camera.aspect)*180/Math.PI;
     camera.updateProjectionMatrix();
+    if (C.fx && C.fy && st.preset === 4) {
+      // Rectified calibrated view; RAW distortion is shown in the 2D panel.
+      const n=camera.near, f=camera.far;
+      camera.projectionMatrix.set(2*C.fx/C.width,0,1-2*C.cx/C.width,0,
+        0,-2*C.fy/C.height,2*C.cy/C.height-1,0,
+        0,0,-(f+n)/(f-n),-2*f*n/(f-n),0,0,-1,0);
+      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    }
     return;
   }
   camera.up.set(0, 0, 1);
@@ -537,9 +548,18 @@ function drawCam() {
     }
   } else {
     /* blob: a small dot at the measured centre */
-    const cxp = (f.uv[0] * 0.5 + 0.5) * W;
-    const cyp = C.observation_contract === 'lamp'
-      ? (C.height/2-C.f*0.4804207761*f.uv[1])*sy : (0.5-f.uv[1]*0.5)*H;
+    let u = (f.uv[0]*0.5+0.5)*C.width, v = (0.5-f.uv[1]*0.5)*C.height;
+    if (C.observation_contract === 'lamp') {
+      let x = f.uv[0]*0.8540813798, y = -f.uv[1]*0.4804207761;
+      if (C.distortion) {
+        const [k1,k2,p1,p2,k3] = C.distortion, r2=x*x+y*y;
+        const radial=1+r2*(k1+r2*(k2+r2*k3));
+        [x,y]=[x*radial+2*p1*x*y+p2*(r2+2*x*x),y*radial+p1*(r2+2*y*y)+2*p2*x*y];
+      }
+      u=(C.fx ?? C.f)*x+(C.cx ?? C.width/2);
+      v=(C.fy ?? C.f)*y+(C.cy ?? C.height/2);
+    }
+    const cxp=u*sx, cyp=v*sy;
     cctx.beginPath(); cctx.arc(cxp, cyp, Math.max(2.2, W / 300), 0, 7);
     cctx.fillStyle = "#e3a832"; cctx.fill();
     cctx.strokeStyle = "rgba(227,168,50,.5)";
@@ -909,7 +929,8 @@ document.getElementById('story').innerHTML=
   `穿越判据计入姿态和位置误差。居中水平投影110 mm，偏航45°为155.6 mm，大于140 mm开口。<br><br>`+
   `相机点为策略可用的质心观测。几何真值叠加默认关闭；即使打开，四角框也不输入策略，法向/quad始终屏蔽。`+
   `末帧为终止步的门平面插值姿态，摄像头不伪造新观测。<br><br>`+
-  `桨径40 mm、厚度20 mm仍是假设。相机81°视场未标定，延迟47–63 ms亦为假设；本页不表示实飞验证。`;
+  `当前记录：相机上仰${C.tilt}°、质量${(B.mass*1000).toFixed(0)} g、桨径${(B.prop_dia*1000).toFixed(0)} mm、厚度${(B.thickness*1000).toFixed(0)} mm。`+
+  `3D机载视角为校正后的针孔视图，2D面板包含配置中的RAW畸变；距离/检出仍是近似感知模型。延迟47–63 ms仍为假设；本页不表示实飞验证。`;
 
 /* size the camera canvas to its CSS box */
 const camBox = document.getElementById("camwrap");

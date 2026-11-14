@@ -11,7 +11,7 @@ def main():
         default=root/'onboard')
     args=ap.parse_args();header=(args.candidate/'policy.h').resolve()
     build=root/'onboard/build/native';build.mkdir(parents=True,exist_ok=True)
-    sources=['drone_shadow.c','raw10.c','vision.c','msp.c','control_guard.c','obs.c',
+    sources=['drone_shadow.c','raw10.c','vision.c','camera_model.c','msp.c','control_guard.c','obs.c',
              'policy_runtime.c','temporal_obs.c','flight_policy.c','flight_control.c']
     command=['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-include',str(header)]
     binary=build/'temporal_input_guard_test'

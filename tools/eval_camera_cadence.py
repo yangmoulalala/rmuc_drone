@@ -1,4 +1,6 @@
-"""Frozen-checkpoint camera-mode evaluation; no training or deployment."""
+"""Historical 12-degree camera-mode comparison; no training or deployment.
+
+Current hardware: tools.eval_hardware --cfg cfg/hardware-current.json."""
 import argparse
 import copy
 import dataclasses

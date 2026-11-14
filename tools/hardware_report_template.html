@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14°相机 · 当前硬件仿真</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;background:#f0f3f7;color:#21324b}body{max-width:1080px;margin:auto;padding:42px 24px}h1{font-size:36px;line-height:1.25}h2{font-size:22px}section{background:#fff;border:1px solid #dce2ec;border-radius:12px;padding:22px;margin:24px 0}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:12px;text-align:right;border-bottom:1px solid #dce2ec}td:first-child,th:first-child{text-align:left;overflow-wrap:anywhere}a{color:#285dc9}code,pre{font:13px/1.6 ui-monospace,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:480px;overflow:auto}.muted{color:#586a81}.scroll{overflow:auto}.bar{height:16px;background:#e6ebf5;border-radius:4px;margin:6px 0 18px}.fill{height:100%;background:#285dc9;border-radius:4px}button{font:inherit;padding:7px 15px;border-radius:6px;border:1px solid #afbdd2;background:transparent;color:inherit;cursor:pointer}.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.fact{padding:12px;background:#eff3fa;border-radius:6px}.fact strong{display:block;font-size:20px}@media(prefers-color-scheme:dark){:root{background:#111b29;color:#e0e8f7}section{background:#1a293b;border-color:#37455e}.muted{color:#b0bed2}.fact,.bar{background:#25364d}a{color:#92b5ff}td,th{border-color:#37455e}}
+</style></head>
+<body><p class="muted">DRONE / 当前硬件配置 · 离线评估记录</p><h1>14°上仰相机，110克机体</h1>
+<p>相机安装角、实测尺寸、RAW640标定投影与机载观测同步。以下是几何近似感知下的仿真结果；真实台架相机模型仍保持bench保护。</p>
+<section><h2>同一硬件配置下比较</h2><p class="muted" id="protocol"></p><div id="bars"></div><div class="scroll"><table><thead><tr><th>权重</th><th>测试种子</th><th>成功</th><th>碰撞</th><th>超时</th></tr></thead><tbody id="rows"></tbody></table></div><p class="muted">新权重仅按SEL1234选模；测试种子用于报告。旧12°配置的73.93%保留为历史结果，不能作为当前配置成绩。</p></section>
+<section><h2>当前参数</h2><div id="facts" class="facts"></div><p class="muted">内参/畸变决定物理画面可见范围；uv继续使用训练约定的虚拟视场。o_b表示光心到目标的向量，安装位移只参与投影。检测噪声、距离代理和丢检仍是近似模型，未运行真实视频检测器。</p></section>
+<section><h2>验证与限制</h2><p>14°旋转与C观测一致；RAW投影与OpenCV对照通过。70 Hz运行、33.3 ms图像历史、2/4/8/16/32周期时序输入和47–63 ms执行器队列均有回归覆盖。</p><ul id="limits"></ul><p>最大推力2.8 N及总延迟55±8 ms仍是假设。相机bench接受不等于自主飞行批准。</p><p><a href="replay.html">查看当前3D轨迹回放</a> · <a id="report">文字报告与证据</a></p><button id="download">下载完整评估JSON</button><details><summary>协议、配置与源码哈希</summary><pre id="provenance"></pre></details></section>
+<script type="application/json" id="data">__LATEST_DATA__</script>
+<script>
+'use strict';
+const d=JSON.parse(document.getElementById('data').textContent), $=id=>document.getElementById(id), p=d.configs[0].effective;
+const pct=x=>(100*x).toFixed(2)+'%', esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+$('protocol').textContent=`测试种子 ${d.protocol.test_seeds.join(' / ')}；每种子 ${d.protocol.n} 回合；fresh start；完整 ${p.task.horizon} 步 / ${(p.body.dt_ctrl*p.task.horizon).toFixed(0)} 秒。`;
+$('bars').innerHTML=d.aggregates.map(a=>`<div>${esc(a.checkpoint)}<strong> · ${pct(a.success_mean)}</strong> · ${a.success_count}/${a.episodes}<div class="bar"><div class="fill" style="width:${100*a.success_mean}%"></div></div></div>`).join('');
+$('rows').innerHTML=d.results.map(r=>`<tr><td>${esc(r.checkpoint)}</td><td>${r.seed}</td><td>${pct(r.success)}</td><td>${pct(r.collision)}</td><td>${pct(r.timeout_only)}</td></tr>`).join('');
+const facts=[['相机上仰',`${p.cam.tilt_deg}°`],['质量',`${(p.body.mass*1000).toFixed(0)} g`],['光心位置 / 前、上',`${p.cam.offset_x*1000} / ${p.cam.offset_z*1000} mm`],['厚度 / 桨径',`${p.body.thickness*1000} / ${p.body.prop_dia*1000} mm`],['保守扫掠外廓',`${p.body.collision_box_side*1000} mm`],['门洞净开口',`${p.gate.width*1000} × ${p.gate.height*1000} mm`],['识别板 / 灯条',`${p.cam.target_width*1000} × ${p.cam.target_height*1000} / ${p.cam.lamp_length*1000} mm`],['相机 / 控制',`${p.cam.width} × ${p.cam.height} / ${Math.round(1/p.body.dt_ctrl)} Hz`],['标定焦距 fx / fy',`${p.cam.fx.toFixed(2)} / ${p.cam.fy.toFixed(2)} px`]];
+$('facts').innerHTML=facts.map(([label,value])=>`<div class="fact">${label}<strong>${value}</strong></div>`).join('');
+$('limits').innerHTML=(d.audit?.findings||[]).map(f=>`<li>${esc(f.detail)}</li>`).join('');
+$('report').href='../'+d.report_path;
+$('provenance').textContent=JSON.stringify({protocol:d.protocol,configs:d.configs,checkpoints:d.checkpoints,source_sha256:d.source_sha256},null,2);
+$('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.download='hardware-14deg-evaluation.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
+</script></body></html>

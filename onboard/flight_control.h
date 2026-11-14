@@ -3,7 +3,8 @@
 
 #include "msp.h"
 
-#define FLIGHT_MASS_KG 0.109f
+#include "hardware_config.h"
+#define FLIGHT_MASS_KG HARDWARE_MASS_KG
 #define FLIGHT_MAX_THRUST_N 2.8f
 #define FLIGHT_MAX_RATE_RAD_S 10.0f
 

@@ -22,10 +22,9 @@ Observation (42 dims, all yaw-invariant -- there is no magnetometer):
     41    k_hat-1  online thrust-efficiency estimate (IMU vs executed thrust)
 
 o_b uses the inverse projection (pixels -> unit ray -> body frame, scaled by
-range), so it is immune to the camera mount tilt.  A naive uv*range feature
-is not: a 12 deg tilt is a constant 0.44 offset in uv, so uv*range invents
-tan(12 deg)*range = 0.21 m of vertical error per metre of range, which is
-larger than the whole gate.  See tools/vis.py.
+range), so it is immune to camera mount tilt. A naive uv*range feature is not:
+tilt is a constant image offset, which invents a range-proportional vertical
+position error. See tools/vis.py.
 """
 from __future__ import annotations
 
@@ -631,6 +630,7 @@ class GapEnv:
         kx = cam.width / (2.0 * cam.f)
         ky = cam.height / (2.0 * cam.f)
         if cam.observation_contract == 'lamp':
+            kx = 0.8540813798
             ky = 0.4804207761
         z_h = logr_h.exp()
         u_c = uv_h[:, 0] * kx

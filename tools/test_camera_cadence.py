@@ -16,8 +16,9 @@ from train.temporal_policy import TemporalPolicy, HISTORY_INDICES, HISTORY_DELAY
 
 def main():
     torch.set_num_threads(2)
-    p = load('cfg/hardware-109g-raw640-70fps.json')
+    p = load('cfg/hardware-current.json')
     assert (p.cam.width, p.cam.height, p.cam.proc_width) == (640, 480, 640)
+    assert (p.cam.target_width,p.cam.target_height,p.cam.lamp_length)==(.135,.125,.056)
     assert abs(p.body.dt_ctrl*p.task.horizon-12) < 1e-10
     p.task.dr = False
     p.task.sigma_v = 0

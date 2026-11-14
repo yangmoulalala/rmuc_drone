@@ -5,7 +5,9 @@ import argparse
 import io
 import json
 import math
+import platform
 import signal
+import socket
 import sys
 import threading
 import time
@@ -266,6 +268,21 @@ def remote_running(client):
     return stdout.channel.recv_exit_status() == 0
 
 
+def preview_addresses(port):
+    addresses = [("local", f"http://127.0.0.1:{port}/")]
+    if "microsoft" in platform.release().lower():
+        try:
+            # UDP connect selects the default route without sending a packet.
+            # Windows can reach this address even if WSL localhost forwarding fails.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                address = probe.getsockname()[0]
+            addresses.insert(0, ("Windows / WSL", f"http://{address}:{port}/"))
+        except OSError:
+            pass
+    return addresses
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="172.32.0.93")
@@ -280,11 +297,12 @@ def main():
 
     state = PreviewState()
     Handler.state = state
+    addresses = preview_addresses(args.port)
     # Bind first: a second launch must not stop the working camera/policy.
     try:
         server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     except OSError as exc:
-        parser.exit(1, f"Port {args.port} is occupied. Open http://127.0.0.1:{args.port}/ "
+        parser.exit(1, f"Port {args.port} is occupied. Open {addresses[0][1]} "
                     f"or choose --port {args.port + 1}. ({exc})\n")
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -311,7 +329,8 @@ def main():
         if state.jpeg is None:
             details = stderr.read().decode(errors="replace") if stdout.channel.exit_status_ready() else ""
             raise RuntimeError("No first camera frame. " + state.error + " " + details)
-        print(f"Preview: http://127.0.0.1:{args.port}/", flush=True)
+        for label, url in addresses:
+            print(f"Preview ({label}): {url}", flush=True)
         print("First frame received. Ctrl-C stops preview and restores previous policy state.", flush=True)
         server.timeout = 0.5
         while state.running:

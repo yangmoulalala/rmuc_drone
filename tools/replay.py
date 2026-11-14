@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 
 from sim.env import GapEnv
+from sim.camera import sensor_pixels
 from sim.expert import expert_action
 from sim.params import load
 from sim.quad import quat_to_R
@@ -124,6 +125,8 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
         Rgb = torch.stack([torch.stack([(env.R_G[:, :, j]*R_b[:, :, kk]).sum(-1)
                             for kk in range(3)], -1) for j in range(3)], 1)
         f = env.feat
+        # Features contain rectified geometry; show RAW sensor coordinates.
+        px, py = sensor_pixels(f['corners_px'][...,0], f['corners_px'][...,1], p.cam)
         eu, ev, mg = env._aperture(s.p, env.R_G, R_b)
         live = (~env.done).cpu().tolist()
         for i in range(n):
@@ -154,7 +157,7 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
                 sil=silhouette([[float(Rgb[i, j, kk]) for kk in range(3)]
                                 for j in range(3)], b),
                 # Privileged projected corners, NOT a measured policy quad.
-                px=[[rnd(f["corners_px"][i, j, 0], 1), rnd(f["corners_px"][i, j, 1], 1)]
+                px=[[rnd(px[i, j], 1), rnd(py[i, j], 1)]
                     for j in range(4)],
                 act=[rnd(a[i, j], 6) for j in range(4)],
                 khat=rnd(obs[i, 41]+1, 4),
@@ -202,8 +205,9 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="runs/hw109_temporal_20261113_s44/best.pt")
-    ap.add_argument("--cfg", default="cfg/hardware-109g-raw640-70fps.json")
+    active = json.loads(Path('cfg/current-policy.json').read_text())
+    ap.add_argument("--ckpt", default=active['checkpoint'])
+    ap.add_argument("--cfg", default="cfg/hardware-current.json")
     ap.add_argument("--out", default="runs/replay.json")
     ap.add_argument("--n", type=int, default=24, help="episodes to record")
     ap.add_argument("--seed", type=int, default=98765)
@@ -235,6 +239,10 @@ def main():
                 max_rate=b.max_rate)
     cam = dict(width=p.cam.width, height=p.cam.height, f=p.cam.f,
                hfov=p.cam.hfov_deg, tilt=p.cam.tilt_deg, proc_width=p.cam.proc_width,
+               fx=p.cam.fx, fy=p.cam.fy, cx=p.cam.cx, cy=p.cam.cy, distortion=p.cam.distortion,
+               target_width=p.cam.target_width, target_height=p.cam.target_height,
+               lamp_length=p.cam.lamp_length,
+               offset_x=p.cam.offset_x, offset_z=p.cam.offset_z,
                min_quad_px=p.cam.min_quad_px, observation_contract=p.cam.observation_contract,
                quad_features=p.cam.quad_features)
     task = dict(dt=b.dt_ctrl, horizon=p.task.horizon, delay=p.task.delay_s,
@@ -244,6 +252,16 @@ def main():
 
     sha = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     summary = None
+    current_results = Path(active['evaluation'])
+    if not args.expert and current_results.exists():
+        saved = json.loads(current_results.read_text())
+        compatible_cfg = any(c['effective'] == dataclasses.asdict(p) for c in saved['configs'])
+        matches = [c['path'] for c in saved['checkpoints'] if c['sha256'] == sha(args.ckpt)]
+        if compatible_cfg and matches:
+            aggregate = next(a for a in saved['aggregates']
+                             if a['checkpoint'] == matches[0] and a['cfg'] == args.cfg)
+            summary = dict(source=str(current_results), sha256=sha(current_results),
+                           aggregate=aggregate, protocol=saved['protocol'])
     saved_path = Path('artifacts/camera640-70fps-sim-20261113/results.json')
     if not args.expert and saved_path.exists():
         saved = json.loads(saved_path.read_text())

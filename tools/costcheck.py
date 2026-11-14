@@ -46,7 +46,7 @@ def run(pol, n=256, dmax=3.0, dmin=1.5, horizon=150, tag=""):
 def hover(e, obs, k):
     from train.policy import hover_action
     a = torch.zeros(obs.shape[0], 4, device=obs.device)
-    a[:, 0] = hover_action(p)
+    a[:, 0] = hover_action(e.p)
     return a
 
 
@@ -60,5 +60,12 @@ def baseline(e, obs, k):
 
 
 if __name__ == "__main__":
-    run(hover, n=256, tag="HOVER")
-    run(baseline, n=256, tag="BASELINE")
+    import argparse
+    from sim.params import load
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--cfg', help='Explicit hardware config; omit for legacy diagnostic')
+    args = ap.parse_args()
+    if args.cfg:
+        p = load(args.cfg)
+    run(hover, n=256, tag="HOVER", horizon=p.task.horizon)
+    run(baseline, n=256, tag="BASELINE", horizon=p.task.horizon)
