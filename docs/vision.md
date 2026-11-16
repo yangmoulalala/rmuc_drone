@@ -22,6 +22,8 @@
 python3 tools/live_preview.py --port 8765 --every 4
 ```
 
+默认显示方向为0°，保持当前RAW图像正向；已移除原先固定180°旋转造成的倒置。网页`Rotate 180°`按钮可切换0°/180°，启动时也可用`--rotation 180`。图像、检测框/灯条四边形和中心点同步旋转，文字保持正向。`/status`及`/frame.json`提供`display_rotation_deg`；原始NV12和检测坐标保持传感器方向。显示设置独立于策略观测，不修改相机内参、机体坐标变换或飞控配置。
+
 默认每4帧发一次预览，理论约17.5 FPS，实际受SSH/编码负载影响。收到首帧后终端打印访问地址，保持该终端运行：Windows 浏览器优先打开 `Preview (Windows / WSL)` 后的地址，WSL 内使用 `http://127.0.0.1:8765/`。端口已占用时先检查已有页面；换端口不能让第二个进程同时占用相机。
 
 若已显示 `First frame received`，但 Windows 无法访问 `127.0.0.1`，可能是 WSL NAT 模式的 localhost 转发失效。脚本已监听 `0.0.0.0`，可直接通过 WSL IPv4 地址访问。旧版脚本未打印此地址时，在 Windows PowerShell 执行 `wsl -d ubuntu24 -- hostname -I`，选取 WSL 网卡的 IPv4 地址，在浏览器打开 `http://<WSL-IP>:8765/`。WSL 重启后地址可能改变，以本次启动输出为准。

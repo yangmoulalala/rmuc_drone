@@ -25,7 +25,7 @@ FRAME_BYTES = WIDTH * HEIGHT * 3 // 2
 
 
 class PreviewState:
-    def __init__(self):
+    def __init__(self, display_rotation_deg=0):
         self.condition = threading.Condition()
         self.jpeg = None
         self.sequence = 0
@@ -34,6 +34,7 @@ class PreviewState:
         self.last_frame = 0.0
         self.raw_frame = None
         self.meta = None
+        self.display_rotation_deg = display_rotation_deg
 
     def publish(self, jpeg, raw_frame=None, meta=None):
         with self.condition:
@@ -110,23 +111,26 @@ def read_exact(channel, size):
 def make_jpeg(frame, meta):
     width, height = meta.get("width", WIDTH), meta.get("height", HEIGHT)
     rgb = nv12_to_rgb(frame, width, height)
-    image = Image.fromarray(np.rot90(rgb, 2), "RGB")
+    rotation = meta.get('display_rotation_deg', 0)
+    if rotation not in (0, 180):
+        raise ValueError('unsupported display rotation')
+    def point(x, y):
+        return (width-1-x, height-1-y) if rotation == 180 else (x, y)
+    def box(a, b, c, d):
+        return (*point(c, d), *point(a, b)) if rotation == 180 else (a, b, c, d)
+    image = Image.fromarray(np.rot90(rgb, 2) if rotation == 180 else rgb, "RGB")
     draw = ImageDraw.Draw(image)
     if meta["valid"]:
-        x0 = width - 1 - meta["x1"]
-        y0 = height - 1 - meta["y1"]
-        x1 = width - 1 - meta["x0"]
-        y1 = height - 1 - meta["y0"]
+        x0, y0, x1, y1 = box(meta['x0'], meta['y0'], meta['x1'], meta['y1'])
         def polygon(coords, colour, stroke_width):
-            points = [(width-1-coords[k], height-1-coords[k+1])
+            points = [point(coords[k], coords[k+1])
                       for k in range(0, len(coords), 2)]
             draw.line(points+[points[0]],fill=colour,width=stroke_width)
         if meta.get('board_quad') and meta.get('lamp_pair'):
             polygon(meta['board_quad'],(255,40,40),2)
         else:
             draw.rectangle((x0, y0, x1, y1), outline=(255, 40, 40), width=2)
-        cx = width - 1 - meta["cx"]
-        cy = height - 1 - meta["cy"]
+        cx, cy = point(meta['cx'], meta['cy'])
         draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=(40, 255, 80))
         if meta.get("lamp_pair"):
             if meta.get('lamp_quads'):
@@ -135,7 +139,7 @@ def make_jpeg(frame, meta):
             else:
                 for k in (0, 4):
                     a,b,c,d = meta["lamp_boxes"][k:k+4]
-                    draw.rectangle((width-1-c,height-1-d,width-1-a,height-1-b),
+                    draw.rectangle(box(a,b,c,d),
                                    outline=(80,220,255),width=1)
     label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
              f"area {meta['area']}  fill {meta['fill']:.2f}\n"
@@ -171,6 +175,8 @@ def run_reader(channel, state):
             frame = read_exact(channel, meta["frame_bytes"])
             if frame is None:
                 raise OSError("Incomplete camera frame")
+            with state.condition:
+                meta['display_rotation_deg'] = state.display_rotation_deg
             state.publish(make_jpeg(frame, meta), frame, meta)
     except Exception as exc:
         state.error = str(exc)
@@ -184,6 +190,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         return
+
+    def do_POST(self):
+        if self.path != '/rotate':
+            self.send_error(404)
+            return
+        # Display only: never change camera, policy or UART configuration.
+        with self.state.condition:
+            self.state.display_rotation_deg = 180-self.state.display_rotation_deg
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         if self.path in ('/raw.nv12','/frame.json'):
@@ -202,6 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"frames": self.state.sequence,
                                "running": self.state.running,
                                "error": self.state.error,
+                               "display_rotation_deg": self.state.display_rotation_deg,
                                "age": round(time.monotonic()-self.state.last_frame, 1)}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -224,10 +241,11 @@ class Handler(BaseHTTPRequestHandler):
             body = (b"<!doctype html><meta charset=utf-8><title>RV1103 preview</title>"
                     b"<style>body{margin:0;background:#202124;color:#ddd;font:14px sans-serif}"
                     b"img{display:block;width:min(960px,100vw);height:auto;margin:auto}</style>"
-                    b"<p id='status'>Connecting camera...</p><img id='video' src='/mjpeg'>"
+                    b"<p><button id='rotate' onclick=\"fetch('/rotate',{method:'POST'})\">Rotate 180&deg;</button> "
+                    b"<span id='status'>Connecting camera...</span></p><img id='video' src='/mjpeg'>"
                     b"<script>setInterval(async()=>{try{let s=await(await fetch('/status')).json();"
                     b"document.getElementById('status').textContent=s.error||"
-                    b"('Frames: '+s.frames+' | Last frame: '+s.age+'s ago');"
+                    b"('Frames: '+s.frames+' | Last frame: '+s.age+'s ago | View rotation: '+s.display_rotation_deg+'deg');"
                     b"}catch(e){}},1000);</script>")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -291,11 +309,13 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--every", type=int, default=4,
                         help="send every Nth camera frame (default: 4)")
+    parser.add_argument('--rotation', type=int, choices=(0, 180), default=0,
+                        help='initial display rotation only (default: 0; webpage button toggles 180 degrees)')
     args = parser.parse_args()
     if args.every < 1:
         parser.error("--every must be positive")
 
-    state = PreviewState()
+    state = PreviewState(args.rotation)
     Handler.state = state
     addresses = preview_addresses(args.port)
     # Bind first: a second launch must not stop the working camera/policy.
