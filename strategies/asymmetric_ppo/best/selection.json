@@ -1,0 +1,23 @@
+{
+  "checkpoint": "strategies/asymmetric_ppo/best/policy.pt",
+  "sha256": "986a39e4bf8e04c8e0b936e90f9ddf3207058957bd6aebf89647db7e864bc75e",
+  "seed": 61,
+  "iteration": 50,
+  "eval_sel": {
+    "success": 0.517578125,
+    "collision": 0.482421875,
+    "miss": 0.0,
+    "timeout": 0.0,
+    "margin_mm": 4.630143288522959,
+    "v_gate": 1.7523308992385864,
+    "t_cross": 5.005017280578613,
+    "thrust_local_fraction": 0.8540679812431335,
+    "thrust_saturation_fraction": 1.667667311266996e-05,
+    "mean_rc_us": 1677.21142578125
+  },
+  "selection_seed": 1234,
+  "selection_n": 512,
+  "criterion": "maximum SEL1234/n512 success including the initialization",
+  "original_frozen_selection": "results/frozen-selection.json",
+  "note": "Seed 61 is selected by validation, never replaced by seed 62 on held-out scores."
+}

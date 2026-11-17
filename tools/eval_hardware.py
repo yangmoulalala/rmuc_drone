@@ -3,8 +3,8 @@
 Uses the canonical held-out seed, fresh starts, full configured horizon and
 identical random draws per configuration. No training or board communication.
 Example (from repository root):
-    .venv/bin/python -m tools.eval_hardware --cfg cfg/tuned.json \
-        cfg/hardware-109g.json --out artifacts/hardware-eval
+    .venv/bin/python -m tools.eval_hardware --cfg cfg/hardware-current.json \
+        --out work/hardware-eval
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import time
 import torch
 
 from sim.params import load, _to_dict
-from train.bptt import TEST_SEED, evaluate
+from train.evaluation import TEST_SEED, evaluate
 from train.policy import Policy
 
 
@@ -30,7 +30,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--cfg', nargs='+', required=True)
     ap.add_argument('--checkpoints', nargs='+', default=[
-        'runs/rec192_s1_r7.pt', 'runs/h192near_r22.pt', 'runs/rec192_s2_r8.pt'])
+        'strategies/temporal_dagger/best/policy.pt', 'strategies/visual_inertial/best/policy.pt', 'strategies/asymmetric_ppo/best/policy.pt'])
     ap.add_argument('--n', type=int, default=2048)
     ap.add_argument('--seed', type=int, default=TEST_SEED)
     ap.add_argument('--seeds', nargs='+', type=int,
@@ -58,7 +58,7 @@ def main():
                      tf32=torch.backends.cuda.matmul.allow_tf32),
         source_sha256={str(p): sha256(p) for p in (
             Path('sim/params.py'), Path('sim/env.py'), Path('sim/quad.py'),
-            Path('sim/camera.py'), Path('sim/thrust.py'), Path('train/bptt.py'), Path(__file__))},
+            Path('sim/camera.py'), Path('sim/thrust.py'), Path('train/evaluation.py'), Path(__file__))},
         configs=[], checkpoints=[], results=[], aggregates=[])
     params = []
     for cfg in args.cfg:

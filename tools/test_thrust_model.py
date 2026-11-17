@@ -1,5 +1,6 @@
 """Physical mapping, saturation, delay and gradient regression checks."""
 import copy
+import math
 import torch
 from sim.params import load
 from sim.thrust import curve, inverse, executed_thrust
@@ -8,7 +9,7 @@ from sim.quad import step as quad_step
 
 
 def main():
-    p = load('cfg/hardware-109g-log-thrust.json')
+    p = load('cfg/hardware-current.json')
     m = p.thrust
     u = torch.linspace(0, 1, 1001, dtype=torch.float64)
     v = torch.full_like(u, 3.2)
@@ -45,6 +46,9 @@ def main():
     torch.testing.assert_close(env.a_norm_prev[:, 0], torch.full((8,), 2*cap/p.body.max_thrust-1))
     assert env.stat['thrust_saturated'].sum() == 8
     env.step(torch.zeros(8, 4))
+    # At 70 Hz the delayed first command needs more than three control steps.
+    for _ in range(math.ceil((p.task.delay_s+p.task.delay_jitter_s)/p.body.dt_ctrl)):
+        env.step(torch.zeros(8, 4))
     env.s.v.sum().backward()
     assert action.grad is not None and torch.isfinite(action.grad).all() and action.grad.abs().sum() > 0
 

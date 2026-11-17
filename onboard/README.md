@@ -2,7 +2,7 @@
 
 ## 当前110 g／14°时序策略接入（2026-11-15）
 
-用户要求检测器不变，本轮未修改`vision.c/h`和`raw10.c/h`。板端当前策略为`hw110_14deg_lamp56_temporal_s55_r5`，权重精确来自`runs/hw110_14deg_lamp56_20261115_s55/candidate/policy.h`。相机射线按14°上仰旋转；当前配置与权重哈希见`cfg/current-policy.json`。新硬件标签重新采集，按SEL1234/n512选round5，正式三测试种子成功2530/6144（41.18%），属于仿真。42维原始观测经`t−2/4/8/16/32`个30 Hz周期的历史编码为142维；机载`flight_policy.c`在ARM、Override、FAILSAFE状态切换或超过250 ms时间间隔时重置两层历史。初始化质量110 g，法向/quad屏蔽、aspect固定1、k_hat固定1，保持候选观测契约。
+用户要求检测器不变，本轮未修改`vision.c/h`和`raw10.c/h`。板端当前策略为`hw110_14deg_lamp56_temporal_s55_r5`，权重精确来自`onboard/policy.h`（原导出身份见`strategies/temporal_dagger/best/export/export-manifest.original.json`）。相机射线按14°上仰旋转；当前配置与权重哈希见`cfg/current-policy.json`。新硬件标签重新采集，按SEL1234/n512选round5，正式三测试种子成功2530/6144（41.18%），属于仿真。42维原始观测经`t−2/4/8/16/32`个30 Hz周期的历史编码为142维；机载`flight_policy.c`在ARM、Override、FAILSAFE状态切换或超过250 ms时间间隔时重置两层历史。初始化质量110 g，法向/quad屏蔽、aspect固定1、k_hat固定1，保持候选观测契约。
 
 `flight_control.c`使用`thrust_map.h`将牛顿推力按实时电池电压转换为接收机油门，并把电压饱和后的牛顿归一化动作写回成功发送动作的历史；角速度历史使用离散PWM正向计算的实际命令。MSP2_INAV_ANALOG提供0.01 V电压和电池节数，数据超过1500 ms、非1S或电压不在2.5–4.5 V合理范围内时阻止策略输出。该范围仅为读数合理性检查，日志标定支持仍只有3.04–3.41 V及RC1588–1776；未测延拓保留。
 

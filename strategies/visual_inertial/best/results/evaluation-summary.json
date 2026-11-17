@@ -1,0 +1,114 @@
+{
+  "experiment": "visual-inertial-control-2026-11-15",
+  "config": "cfg/hardware-current.json",
+  "task": "fresh start; informed_p=0; full 840 control steps",
+  "parameters": {
+    "speed_mps": 1.25,
+    "switch_range_m": 2.0,
+    "min_seen_frames": 20,
+    "pose_hypotheses": 27
+  },
+  "assumed_nav_sensor": {
+    "enabled": true,
+    "update_hz": 17.5,
+    "gaussian_sigma_mps": 0.05,
+    "fixed_bias_range_mps": 0.02
+  },
+  "held_out": {
+    "total": {
+      "n": 12288,
+      "success": 11174,
+      "success_rate": 0.90934245,
+      "wilson_95": [
+        0.904137,
+        0.914292
+      ]
+    },
+    "per_seed": [
+      {
+        "seed": 98765,
+        "n": 2048,
+        "success": 1834,
+        "collision": 146,
+        "timeout": 68,
+        "switched": 1920,
+        "success_rate": 0.89550781
+      },
+      {
+        "seed": 98766,
+        "n": 2048,
+        "success": 1850,
+        "collision": 132,
+        "timeout": 68,
+        "switched": 1924,
+        "success_rate": 0.90332031
+      },
+      {
+        "seed": 98767,
+        "n": 2048,
+        "success": 1877,
+        "collision": 125,
+        "timeout": 48,
+        "switched": 1932,
+        "success_rate": 0.91650391
+      },
+      {
+        "seed": 98768,
+        "n": 2048,
+        "success": 1889,
+        "collision": 121,
+        "timeout": 38,
+        "switched": 1946,
+        "success_rate": 0.92236328
+      },
+      {
+        "seed": 98769,
+        "n": 2048,
+        "success": 1873,
+        "collision": 122,
+        "timeout": 53,
+        "switched": 1943,
+        "success_rate": 0.91455078
+      },
+      {
+        "seed": 98770,
+        "n": 2048,
+        "success": 1851,
+        "collision": 137,
+        "timeout": 60,
+        "switched": 1932,
+        "success_rate": 0.90380859
+      }
+    ]
+  },
+  "no_nav_validation": {
+    "n": 1024,
+    "success": 853,
+    "success_rate": 0.83300781,
+    "per_seed": [
+      {
+        "seed": 1234,
+        "n": 512,
+        "success": 432,
+        "collision": 31,
+        "timeout": 50,
+        "switched": 486,
+        "success_rate": 0.84375
+      },
+      {
+        "seed": 2468,
+        "n": 512,
+        "success": 421,
+        "collision": 33,
+        "timeout": 58,
+        "switched": 483,
+        "success_rate": 0.82226562
+      }
+    ]
+  },
+  "limitations": [
+    "Navigation velocity and specific force are synthesized from simulation state.",
+    "MTF02 velocity quality and cadence are not independently measured or integrated in onboard MSP.",
+    "Research controller is not deployed and has no flight validation."
+  ]
+}

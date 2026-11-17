@@ -4,11 +4,12 @@ This runs the REAL policy in the REAL GapEnv (fresh start, full horizon, the
 same protocol as the held-out evaluation) and dumps every frame the replay
 needs.  Nothing here is a re-implementation of the simulator: positions come
 from env.s.p, the gate from env.p_G / env.R_G, the perceived quad from
-env.perc, and the margin from env._aperture.  tools/check_replay.py asserts
-that the outcome counts match train/bptt.py evaluate() bit for bit.
+env.perc, and the margin from env._aperture. tools/check_replay.py verifies
+outcomes against the independent evaluation entry point for each controller.
 
-    python tools/replay.py --ckpt runs/h192near_r22.pt --n 24 --out runs/replay.json
-    python tools/build_replay.py                      # -> runs/replay.html
+    python -m tools.replay --n 24 --out work/replay.json
+    python -m tools.replay --controller policy --out /tmp/policy-replay.json
+    python tools/build_replay.py                      # -> work/replay.html
 
 Frames are stored in the GATE frame: x = along the gate normal (distance to
 the plane, positive before crossing), y = gate u (right), z = gate v (up).
@@ -35,6 +36,31 @@ from sim.params import load
 from sim.quad import quat_to_R
 from train.policy import Policy
 from train.temporal_policy import TemporalPolicy
+
+
+VISUAL_INERTIAL_MANIFEST = 'cfg/visual-inertial-candidate.json'
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def visual_inertial_manifest():
+    """Bind replay and formal statistics to the evaluated algorithm/sensors."""
+    candidate = json.loads(Path(VISUAL_INERTIAL_MANIFEST).read_text())
+    for path, digest in candidate['evaluated_sha256'].items():
+        if sha256(path) != digest:
+            raise ValueError(f'visual-inertial candidate differs from evaluated source: {path}')
+    if sha256(candidate['evaluation']) != candidate['evaluation_sha256']:
+        raise ValueError('visual-inertial evaluation summary has changed')
+    summary = json.loads(Path(candidate['evaluation']).read_text())
+    options, parameters, nav = candidate['controller'], summary['parameters'], summary['assumed_nav_sensor']
+    expected = dict(speed=parameters['speed_mps'], switch_range=parameters['switch_range_m'],
+                    min_seen=parameters['min_seen_frames'], multiple=parameters['pose_hypotheses'] == 27,
+                    nav_velocity=nav['enabled'], nav_sigma=nav['gaussian_sigma_mps'])
+    if options != expected or candidate['cfg'] != summary['config']:
+        raise ValueError('visual-inertial replay parameters differ from the formal evaluation')
+    return candidate
 
 
 def rnd(x, k=4):
@@ -101,7 +127,7 @@ def load_policy(path, dev):
 
 
 @torch.no_grad()
-def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
+def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0, visual_inertial=None):
     """Closed-loop episodes -> list of dicts (frames, outcome, cross)."""
     b = p.body
     env = GapEnv(p, dev)
@@ -110,11 +136,35 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
     torch.manual_seed(seed)                      # perception noise uses the global RNG
     obs = env.reset(n, gen=gen, informed_p=0.0, horizon=p.task.horizon)
 
+    controller = sensor = None
+    if visual_inertial:
+        from strategies.visual_inertial.evaluate import SensorSimulator
+        from strategies.visual_inertial.controller import MultiHypothesisController
+        # Match research_visual_inertial.run's RNG order: actor construction
+        # happens AFTER reset and before the first noisy transition.
+        pol, _ = load_policy(visual_inertial['checkpoint'], dev)
+        options = visual_inertial['controller']
+        controller = MultiHypothesisController(p, **{key: options[key]
+            for key in ('speed', 'switch_range', 'min_seen')})
+        sensor = SensorSimulator(env, seed, nav_velocity=options['nav_velocity'],
+                                 nav_sigma=options['nav_sigma'])
+
     eps = [dict(id=i, frames=[], outcome="truncated", cross=None) for i in range(n)]
     H = max_frames or p.task.horizon
 
     for k in range(H):
+        packet = sensor.read(env) if sensor else None
         a = expert_action(env) if pol is None else (pol.act(env, obs) if isinstance(pol, TemporalPolicy) else pol(obs))
+        if controller:
+            a = controller.control(obs, packet, a)
+            # Only selected estimates and the actual packet are serialized;
+            # all privileged geometry below remains visualization diagnostics.
+            belief = dict(active=controller.active.cpu().tolist(), commit=controller.commit.cpu().tolist(),
+                seen=controller.seen.cpu().tolist(), hypothesis=controller.choice.cpu().tolist(),
+                range=controller.r.norm(dim=-1).cpu().tolist(),
+                speed=controller.v.norm(dim=-1).cpu().tolist(), gain=controller.gain.cpu().tolist())
+            sensors = {key: value.cpu().tolist() if torch.is_tensor(value) else value
+                       for key, value in packet.items()}
         # --- record the state BEFORE the step that consumes this observation
         s = env.s
         R_b = quat_to_R(s.q)
@@ -162,6 +212,15 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
                 act=[rnd(a[i, j], 6) for j in range(4)],
                 khat=rnd(obs[i, 41]+1, 4),
             ))
+            if controller:
+                eps[i]['frames'][-1].update(
+                    controller=dict(stage=('fallback' if not belief['active'][i] else
+                        'crossing' if belief['commit'][i] else 'rendezvous'),
+                        hypothesis=belief['hypothesis'][i], seen=belief['seen'][i],
+                        range=rnd(belief['range'][i]), speed=rnd(belief['speed'][i]),
+                        gain=rnd(belief['gain'][i])),
+                    sensors={key: value[i] if isinstance(value, list) else value
+                             for key, value in sensors.items()})
 
         pp, dprev = s.p.clone(), env.d_prev.clone()
         obs, cost, done, info = env.step(a)
@@ -195,7 +254,7 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
                 eps[i]['frames'].append(terminal)
         for i in torch.nonzero(info["timeout"] & ~cr).flatten().tolist():
             eps[i]["outcome"] = "timeout"
-        if done.all():
+        if env.done.all():
             break
 
     for e in eps:
@@ -206,9 +265,11 @@ def record(p, pol, dev, n, seed, dmin=1.5, dmax=15.0, max_frames=0):
 def main():
     ap = argparse.ArgumentParser()
     active = json.loads(Path('cfg/current-policy.json').read_text())
-    ap.add_argument("--ckpt", default=active['checkpoint'])
+    ap.add_argument('--controller', choices=('visual-inertial', 'policy'), default='visual-inertial',
+                    help='default: frozen 27-hypothesis visual-inertial research candidate; policy uses current-policy.json')
+    ap.add_argument("--ckpt", help='checkpoint for --controller policy; visual-inertial uses its frozen fallback')
     ap.add_argument("--cfg", default="cfg/hardware-current.json")
-    ap.add_argument("--out", default="runs/replay.json")
+    ap.add_argument("--out", default="work/replay.json")
     ap.add_argument("--n", type=int, default=24, help="episodes to record")
     ap.add_argument("--seed", type=int, default=98765)
     ap.add_argument("--dmin", type=float, default=1.5)
@@ -220,7 +281,12 @@ def main():
         ap.error('n must be positive and max-frames nonnegative')
 
     torch.set_num_threads(4)
-    torch.backends.cuda.matmul.allow_tf32 = True
+    candidate = visual_inertial_manifest() if args.controller == 'visual-inertial' and not args.expert else None
+    if candidate and (args.cfg != candidate['cfg'] or args.ckpt not in (None, candidate['checkpoint'])):
+        ap.error('visual-inertial replay requires the frozen config and fallback checkpoint')
+    args.ckpt = candidate['checkpoint'] if candidate else (args.ckpt or active['checkpoint'])
+    # Research held-out evaluation used the PyTorch default (TF32 disabled).
+    torch.backends.cuda.matmul.allow_tf32 = not bool(candidate)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     p = load(args.cfg)
     b = p.body
@@ -229,7 +295,7 @@ def main():
     if not args.expert:
         pol, ck = load_policy(args.ckpt, dev)
 
-    eps = record(p, pol, dev, args.n, args.seed, args.dmin, args.dmax, args.max_frames)
+    eps = record(p, pol, dev, args.n, args.seed, args.dmin, args.dmax, args.max_frames, candidate)
 
     gate = dict(w=p.gate.width, h=p.gate.height, bar=p.gate.bar)
     body = dict(mass=b.mass, collision_box_side=b.collision_box_side,
@@ -253,7 +319,7 @@ def main():
     sha = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     summary = None
     current_results = Path(active['evaluation'])
-    if not args.expert and current_results.exists():
+    if not candidate and not args.expert and current_results.exists():
         saved = json.loads(current_results.read_text())
         compatible_cfg = any(c['effective'] == dataclasses.asdict(p) for c in saved['configs'])
         matches = [c['path'] for c in saved['checkpoints'] if c['sha256'] == sha(args.ckpt)]
@@ -262,23 +328,35 @@ def main():
                              if a['checkpoint'] == matches[0] and a['cfg'] == args.cfg)
             summary = dict(source=str(current_results), sha256=sha(current_results),
                            aggregate=aggregate, protocol=saved['protocol'])
-    saved_path = Path('artifacts/camera640-70fps-sim-20261113/results.json')
-    if not args.expert and saved_path.exists():
-        saved = json.loads(saved_path.read_text())
-        for model, candidate in saved['checkpoints'].items():
-            if candidate['sha256'] == sha(args.ckpt) and saved['configs']['raw640_70hz'] == dataclasses.asdict(p):
-                summary = dict(source=str(saved_path), sha256=sha(saved_path),
-                    aggregate=next(a for a in saved['aggregates'] if a['model'] == model),
-                    protocol=saved['protocol'])
+
+    if candidate:
+        saved = json.loads(Path(candidate['evaluation']).read_text())
+        results = saved['held_out']
+        total = results['total']
+        summary = dict(source=candidate['evaluation'], sha256=sha(candidate['evaluation']),
+            aggregate=dict(success_mean=total['success']/total['n'], success_count=total['success'],
+                episodes=total['n'], test_seeds=[r['seed'] for r in results['per_seed']],
+                wilson_95=total['wilson_95']), protocol=saved['task'])
+
+    sources = ['tools/replay.py', 'sim/env.py', 'sim/params.py',
+               'sim/camera.py', 'sim/quad.py', 'sim/thrust.py', 'train/temporal_policy.py',
+               'train/policy.py']
+    if candidate:
+        sources += [VISUAL_INERTIAL_MANIFEST, 'strategies/visual_inertial/controller.py',
+                    'strategies/visual_inertial/evaluate.py']
 
     out = dict(
         meta=dict(ckpt=("expert (privileged)" if args.expert else args.ckpt),
                   cfg=args.cfg, n=args.n, seed=args.seed, dmin=args.dmin,
                   dmax=args.dmax, device=dev, hidden=(0 if args.expert else ck.get("hidden", 96)),
                   architecture='expert' if args.expert else ck.get('architecture', 'MLP'),
+                  controller='visual-inertial' if candidate else 'expert' if args.expert else 'policy',
+                  policy_id=candidate['policy_id'] if candidate else None,
+                  policy_label=candidate['label'] if candidate else None,
+                  visual_inertial=candidate,
+                  allow_tf32=torch.backends.cuda.matmul.allow_tf32,
                   checkpoint_sha256=None if args.expert else sha(args.ckpt), cfg_sha256=sha(args.cfg),
-                  source_sha256={s: sha(s) for s in ('tools/replay.py', 'sim/env.py', 'sim/params.py',
-                      'sim/camera.py', 'sim/quad.py', 'sim/thrust.py', 'train/temporal_policy.py')},
+                  source_sha256={s: sha(s) for s in sources},
                   full_horizon=not args.max_frames or args.max_frames >= p.task.horizon,
                   selection='all fresh-start batch episodes in original order; no outcome filtering',
                   coordinate_frame='gate', frames_total=sum(e["n"] for e in eps)),

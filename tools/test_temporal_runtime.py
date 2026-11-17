@@ -11,9 +11,13 @@ def main():
         default=root/'onboard')
     args=ap.parse_args();header=(args.candidate/'policy.h').resolve()
     build=root/'onboard/build/native';build.mkdir(parents=True,exist_ok=True)
-    sources=['drone_shadow.c','raw10.c','vision.c','camera_model.c','msp.c','control_guard.c','obs.c',
-             'policy_runtime.c','temporal_obs.c','flight_policy.c','flight_control.c']
-    command=['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-include',str(header)]
+    # Follow the maintained build source list, including concurrent UART,
+    # safety and recorder modules; do not keep a second stale linker recipe.
+    common = next(line.split('=', 1)[1].split() for line in
+                  (root/'onboard/Makefile').read_text().splitlines()
+                  if line.startswith('COMMON ='))
+    sources=['drone_shadow.c', *common]
+    command=['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-pthread','-include',str(header)]
     binary=build/'temporal_input_guard_test'
     subprocess.run(command+[str(root/'onboard'/p) for p in sources]+['-lm','-o',str(binary)],check=True)
     result=subprocess.run([str(binary),'--input','/nonexistent-temporal-guard-frame'],capture_output=True,text=True)
@@ -32,7 +36,7 @@ static const float ACME_POLICY_W2[1]={0}, ACME_POLICY_b2[1]={0};
 static const float ACME_POLICY_W3[4]={0}, ACME_POLICY_b3[4]={0};
 ''')
         wrong=build/'wrong_input_guard_test'
-        subprocess.run(['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-include',str(stub)]+
+        subprocess.run(['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-pthread','-include',str(stub)]+
             [str(root/'onboard'/p) for p in sources]+['-lm','-o',str(wrong)],check=True)
         rejected=subprocess.run([str(wrong),'--input','/nonexistent-frame'],capture_output=True,text=True)
         assert rejected.returncode==2 and 'model=42, frontend=142' in rejected.stderr

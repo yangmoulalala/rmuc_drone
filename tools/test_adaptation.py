@@ -7,7 +7,9 @@ from sim.params import load
 
 
 def main():
-    p=load('cfg/hardware-109g-imu-adapt.json')
+    p=load('cfg/hardware-current.json')
+    p.task.thrust_feature=True
+    p.task.thrust_estimator='imu'
     force=torch.tensor([1.]); gain=torch.ones(1)
     for _ in range(100):
         force=predict_force(force,torch.tensor([1.2]),torch.tensor([1.2]),p)
@@ -32,7 +34,8 @@ def main():
     torch.testing.assert_close(env.sensor_gain[[1,2,4,5,6,7]],before[[1,2,4,5,6,7]])
     # RAW sensitivity must not initialize invisible targets from truth or pass
     # simulated aspect to a frontend which reports aspect=1.
-    raw=load('cfg/hardware-109g-raw320-sensitivity.json')
+    raw=load('cfg/hardware-current.json')
+    raw.cam.min_blob_px=1000.  # Explicitly force invisible targets for the cold-start regression.
     e=GapEnv(raw,'cpu'); x=e.reset(32,d_min=14.,d_max=15.)
     assert not x[:,8].any()
     assert not x[:,6:8].any() and not x[:,9].any() and not x[:,10].any()

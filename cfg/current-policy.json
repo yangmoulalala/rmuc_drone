@@ -1,8 +1,8 @@
 {
   "policy_id": "hw110_14deg_lamp56_temporal_s55_r5",
   "config": "cfg/hardware-current.json",
-  "checkpoint": "runs/hw110_14deg_lamp56_20261115_s55/best.pt",
-  "candidate": "runs/hw110_14deg_lamp56_20261115_s55/candidate",
+  "checkpoint": "strategies/temporal_dagger/best/policy.pt",
+  "candidate": "strategies/temporal_dagger/best/export",
   "evaluation": "artifacts/hw110-14deg-lamp56-20261115/results.json",
   "golden": "onboard/fixtures/golden_hw110_14deg.txt",
   "checkpoint_sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794",

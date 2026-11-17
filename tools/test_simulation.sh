@@ -55,14 +55,16 @@ EOF
 echo "[3/4] expert solves the nominal task (no DR)"
 $PY - <<'EOF'
 from sim.params import Params
-from train.bptt import evaluate, expert_fn
+from train.evaluation import evaluate, expert_fn
 p = Params(); p.task.dr = False
 m = evaluate(p, expert_fn, "cpu", n=128)
 assert m["success"] > 0.95, m
 print(f"  expert success {m['success']:.3f}  OK")
 EOF
 
-echo "[4/4] training smoke (5 iters)"
-$PY train/bptt.py --envs 32 --iters 5 --seg 16 --eval-every 5 --eval-n 32 \
-  --out runs/_smoke --seed 0 --no-baseline --device cpu | tail -3
+echo "[4/4] strategy and temporal-data regressions"
+$PY -m tools.test_dagger_data
+$PY -m tools.test_approach_teacher
+$PY -m strategies.asymmetric_ppo.test
+$PY -m strategies.visual_inertial.test
 echo "ALL OK"

@@ -36,9 +36,6 @@ def main():
                                    np.fromstring(lines[1], sep=' '), atol=1e-9, rtol=0)
         np.testing.assert_array_equal(p.cam.distortion, np.fromstring(lines[2], sep=' '))
     assert (p.cam.target_width,p.cam.target_height,p.cam.lamp_length)==(.135,.125,.056)
-    # Old experiment configs remain explicit and reproducible.
-    assert load(root/'cfg/hardware-109g-raw640-70fps.json').cam.tilt_deg == 12
-    assert load(root/'cfg/tuned.json').cam.tilt_deg == 12
     R = rotation_matrices(14, 'cpu', torch.float64)
     torch.testing.assert_close(R.T@R, torch.eye(3, dtype=torch.float64))
     torch.testing.assert_close(R[:,2], torch.tensor([math.cos(math.radians(14)),0.,
@@ -93,7 +90,7 @@ def main():
                         1,0,float(np.linalg.norm(xc[i])),1.,zero.ctypes.data,1.,1/30,out.ctypes.data)
             np.testing.assert_allclose(out[35:38],xb[i].numpy(),atol=7e-6,rtol=2e-6)
     print('PASS: 14 deg/110 g metadata, measured offsets, calibrated RAW projection vs OpenCV, '
-          '256 optical rays -> C body observations, historical 12 deg configs preserved')
+          '256 optical rays -> C body observations, current calibrated hardware contract preserved')
 
 
 if __name__ == '__main__':

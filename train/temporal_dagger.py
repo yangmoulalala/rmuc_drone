@@ -10,7 +10,7 @@ import torch
 from sim.env import GapEnv
 from sim.expert import expert_action
 from sim.params import load
-from train.bptt import evaluate
+from train.evaluation import evaluate
 from train.dagger import BANDS, train
 from train.temporal_policy import TemporalPolicy, HISTORY_INDICES, HISTORY_DELAYS
 from train.approach_teacher import RayApproachTeacher, renormalize_policy
@@ -41,7 +41,7 @@ def collect(p, pol, n, seed, teacher=False, teacher_heading='gate'):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cfg', default='cfg/hardware-current.json')
-    ap.add_argument('--init', default='runs/hw109_temporal_20261113_s44/best.pt')
+    ap.add_argument('--init', default='strategies/temporal_dagger/best/policy.pt')
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--seed', type=int, default=41)
     ap.add_argument('--rounds', type=int, default=10)

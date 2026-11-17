@@ -1,0 +1,698 @@
+{
+  "date": "2026-11-17",
+  "archive": "/home/yang/drone-cleanup-archive-20261117-0600",
+  "actions": [
+    {
+      "action": "archive",
+      "path": "runs",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/runs",
+      "bytes": 32454783938
+    },
+    {
+      "action": "relocate",
+      "path": "train/asymmetric_ppo.py",
+      "destination": "strategies/asymmetric_ppo/train.py"
+    },
+    {
+      "action": "relocate",
+      "path": "tools/evaluate_asymmetric_ppo.py",
+      "destination": "strategies/asymmetric_ppo/evaluate.py"
+    },
+    {
+      "action": "relocate",
+      "path": "tools/run_asymmetric_ppo.sh",
+      "destination": "strategies/asymmetric_ppo/run.sh"
+    },
+    {
+      "action": "relocate",
+      "path": "tools/test_asymmetric_ppo.py",
+      "destination": "strategies/asymmetric_ppo/test.py"
+    },
+    {
+      "action": "relocate",
+      "path": "train/visual_inertial_control.py",
+      "destination": "strategies/visual_inertial/controller.py"
+    },
+    {
+      "action": "relocate",
+      "path": "tools/research_visual_inertial.py",
+      "destination": "strategies/visual_inertial/evaluate.py"
+    },
+    {
+      "action": "relocate",
+      "path": "tools/test_visual_inertial.py",
+      "destination": "strategies/visual_inertial/test.py"
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/asymmetric-ppo-20261115",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/asymmetric-ppo-20261115",
+      "bytes": 362728
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/visual-inertial-20261115",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/visual-inertial-20261115",
+      "bytes": 15123521
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/policy-improvement-20261115",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/policy-improvement-20261115",
+      "bytes": 81872
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/hw109-training-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/hw109-training-20261112",
+      "bytes": 1794722
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/hardware-sim-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/hardware-sim-20261112",
+      "bytes": 113118
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/hw110-14deg-20261114",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/hw110-14deg-20261114",
+      "bytes": 174229
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/impact-research-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/impact-research-20261113",
+      "bytes": 6355
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/policy-research-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/policy-research-20261113",
+      "bytes": 344885
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/camera640-70fps-sim-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/camera640-70fps-sim-20261113",
+      "bytes": 62189
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/hw110-14deg-lamp56-eval-20261115.log",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/hw110-14deg-lamp56-eval-20261115.log",
+      "bytes": 5724
+    },
+    {
+      "action": "archive",
+      "path": "tools/absorb.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/absorb.py",
+      "bytes": 3185
+    },
+    {
+      "action": "archive",
+      "path": "tools/bcdiag.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/bcdiag.py",
+      "bytes": 1034
+    },
+    {
+      "action": "archive",
+      "path": "tools/bias.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/bias.py",
+      "bytes": 4704
+    },
+    {
+      "action": "archive",
+      "path": "tools/bptt_sweep.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/bptt_sweep.sh",
+      "bytes": 528
+    },
+    {
+      "action": "archive",
+      "path": "tools/chaos.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/chaos.py",
+      "bytes": 3901
+    },
+    {
+      "action": "archive",
+      "path": "tools/collect_viz.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/collect_viz.py",
+      "bytes": 5474
+    },
+    {
+      "action": "archive",
+      "path": "tools/costbreak.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/costbreak.py",
+      "bytes": 2579
+    },
+    {
+      "action": "archive",
+      "path": "tools/costterms.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/costterms.py",
+      "bytes": 3412
+    },
+    {
+      "action": "archive",
+      "path": "tools/crosserr.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/crosserr.py",
+      "bytes": 2691
+    },
+    {
+      "action": "archive",
+      "path": "tools/dbg1.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dbg1.py",
+      "bytes": 361
+    },
+    {
+      "action": "archive",
+      "path": "tools/dbg2.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dbg2.py",
+      "bytes": 536
+    },
+    {
+      "action": "archive",
+      "path": "tools/dbg3.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dbg3.py",
+      "bytes": 691
+    },
+    {
+      "action": "archive",
+      "path": "tools/determinism.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/determinism.py",
+      "bytes": 1796
+    },
+    {
+      "action": "archive",
+      "path": "tools/dg_from_bc.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dg_from_bc.sh",
+      "bytes": 744
+    },
+    {
+      "action": "archive",
+      "path": "tools/dg_variant.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dg_variant.sh",
+      "bytes": 1008
+    },
+    {
+      "action": "archive",
+      "path": "tools/diag.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/diag.py",
+      "bytes": 3286
+    },
+    {
+      "action": "archive",
+      "path": "tools/diag_range.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/diag_range.py",
+      "bytes": 309
+    },
+    {
+      "action": "archive",
+      "path": "tools/dircheck.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/dircheck.py",
+      "bytes": 4448
+    },
+    {
+      "action": "archive",
+      "path": "tools/distmatch.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/distmatch.py",
+      "bytes": 2277
+    },
+    {
+      "action": "archive",
+      "path": "tools/envcheck.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/envcheck.sh",
+      "bytes": 416
+    },
+    {
+      "action": "archive",
+      "path": "tools/eval.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/eval.py",
+      "bytes": 1372
+    },
+    {
+      "action": "archive",
+      "path": "tools/eval_all.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/eval_all.sh",
+      "bytes": 206
+    },
+    {
+      "action": "archive",
+      "path": "tools/eval_camera_cadence.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/eval_camera_cadence.py",
+      "bytes": 6044
+    },
+    {
+      "action": "archive",
+      "path": "tools/eval_impact.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/eval_impact.py",
+      "bytes": 4287
+    },
+    {
+      "action": "archive",
+      "path": "tools/eval_seeds.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/eval_seeds.py",
+      "bytes": 2374
+    },
+    {
+      "action": "archive",
+      "path": "tools/failstart.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/failstart.py",
+      "bytes": 3961
+    },
+    {
+      "action": "archive",
+      "path": "tools/fixedbatch.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/fixedbatch.py",
+      "bytes": 3462
+    },
+    {
+      "action": "archive",
+      "path": "tools/gradcheck.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/gradcheck.py",
+      "bytes": 2963
+    },
+    {
+      "action": "archive",
+      "path": "tools/gradhorizon.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/gradhorizon.py",
+      "bytes": 3113
+    },
+    {
+      "action": "archive",
+      "path": "tools/gradsplit.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/gradsplit.py",
+      "bytes": 2220
+    },
+    {
+      "action": "archive",
+      "path": "tools/gradterms.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/gradterms.py",
+      "bytes": 3369
+    },
+    {
+      "action": "archive",
+      "path": "tools/gradtimeline.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/gradtimeline.py",
+      "bytes": 2517
+    },
+    {
+      "action": "archive",
+      "path": "tools/imitfloor.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/imitfloor.py",
+      "bytes": 2297
+    },
+    {
+      "action": "archive",
+      "path": "tools/infocheck.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/infocheck.py",
+      "bytes": 2995
+    },
+    {
+      "action": "archive",
+      "path": "tools/ircheck.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/ircheck.py",
+      "bytes": 2176
+    },
+    {
+      "action": "archive",
+      "path": "tools/launch.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/launch.sh",
+      "bytes": 425
+    },
+    {
+      "action": "archive",
+      "path": "tools/linesearch.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/linesearch.py",
+      "bytes": 3488
+    },
+    {
+      "action": "archive",
+      "path": "tools/margin_attitude.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/margin_attitude.py",
+      "bytes": 2873
+    },
+    {
+      "action": "archive",
+      "path": "tools/noiseabl.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/noiseabl.py",
+      "bytes": 2142
+    },
+    {
+      "action": "archive",
+      "path": "tools/obsstats.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/obsstats.py",
+      "bytes": 2798
+    },
+    {
+      "action": "archive",
+      "path": "tools/optsweep.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/optsweep.py",
+      "bytes": 3643
+    },
+    {
+      "action": "archive",
+      "path": "tools/outcome.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/outcome.py",
+      "bytes": 2288
+    },
+    {
+      "action": "archive",
+      "path": "tools/pdf2txt.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/pdf2txt.sh",
+      "bytes": 192
+    },
+    {
+      "action": "archive",
+      "path": "tools/pdfhead.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/pdfhead.py",
+      "bytes": 367
+    },
+    {
+      "action": "archive",
+      "path": "tools/percept_limit.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/percept_limit.py",
+      "bytes": 2935
+    },
+    {
+      "action": "archive",
+      "path": "tools/report_template.html",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/report_template.html",
+      "bytes": 20096
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_acquisition.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_acquisition.py",
+      "bytes": 2846
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_adaptive_residual.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_adaptive_residual.py",
+      "bytes": 1511
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_diagnose.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_diagnose.py",
+      "bytes": 2123
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_failures.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_failures.py",
+      "bytes": 2315
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_finalize.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_finalize.py",
+      "bytes": 6381
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_geometry_sensitivity.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_geometry_sensitivity.py",
+      "bytes": 1337
+    },
+    {
+      "action": "archive",
+      "path": "tools/research_report.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/research_report.py",
+      "bytes": 12220
+    },
+    {
+      "action": "archive",
+      "path": "tools/seedmix.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/seedmix.py",
+      "bytes": 2470
+    },
+    {
+      "action": "archive",
+      "path": "tools/seedspread.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/seedspread.py",
+      "bytes": 2573
+    },
+    {
+      "action": "archive",
+      "path": "tools/showparams.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/showparams.py",
+      "bytes": 308
+    },
+    {
+      "action": "archive",
+      "path": "tools/smoke.sh",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/smoke.sh",
+      "bytes": 909
+    },
+    {
+      "action": "archive",
+      "path": "tools/tiltcheck.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/tiltcheck.py",
+      "bytes": 3171
+    },
+    {
+      "action": "archive",
+      "path": "tools/trace.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/trace.py",
+      "bytes": 980
+    },
+    {
+      "action": "archive",
+      "path": "tools/trace2.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/trace2.py",
+      "bytes": 1422
+    },
+    {
+      "action": "archive",
+      "path": "tools/transfer.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/transfer.py",
+      "bytes": 3025
+    },
+    {
+      "action": "archive",
+      "path": "tools/vis.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/vis.py",
+      "bytes": 16504
+    },
+    {
+      "action": "archive",
+      "path": "cfg/ft_near.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/ft_near.json",
+      "bytes": 1705
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-features.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-features.json",
+      "bytes": 1796
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-impact-raw320.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-impact-raw320.json",
+      "bytes": 2435
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-impact-sim1280.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-impact-sim1280.json",
+      "bytes": 2438
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-imu-adapt.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-imu-adapt.json",
+      "bytes": 2422
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-log-thrust.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-log-thrust.json",
+      "bytes": 2343
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-raw320-sensitivity.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-raw320-sensitivity.json",
+      "bytes": 2376
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g-raw640-70fps.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g-raw640-70fps.json",
+      "bytes": 2434
+    },
+    {
+      "action": "archive",
+      "path": "cfg/hardware-109g.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/hardware-109g.json",
+      "bytes": 1739
+    },
+    {
+      "action": "archive",
+      "path": "cfg/tuned.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/cfg/tuned.json",
+      "bytes": 1457
+    },
+    {
+      "action": "archive",
+      "path": "docs/asymmetric-ppo.md",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/docs/asymmetric-ppo.md",
+      "bytes": 4562
+    },
+    {
+      "action": "archive",
+      "path": "docs/research-notes.md",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/docs/research-notes.md",
+      "bytes": 16054
+    },
+    {
+      "action": "archive",
+      "path": "docs/training.md",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/docs/training.md",
+      "bytes": 17510
+    },
+    {
+      "action": "archive",
+      "path": "docs/cleanup.md",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/docs/cleanup.md",
+      "bytes": 1002
+    },
+    {
+      "action": "archive",
+      "path": "train/bc.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/train/bc.py",
+      "bytes": 4263
+    },
+    {
+      "action": "archive",
+      "path": "train/bptt.py",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/train/bptt.py",
+      "bytes": 15874
+    },
+    {
+      "action": "archive",
+      "path": "train/__pycache__",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/train/__pycache__",
+      "bytes": 92539
+    },
+    {
+      "action": "archive",
+      "path": "sim/__pycache__",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/sim/__pycache__",
+      "bytes": 112743
+    },
+    {
+      "action": "archive",
+      "path": "tools/__pycache__",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/tools/__pycache__",
+      "bytes": 218915
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/log-thrust-training-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/log-thrust-training-20261113",
+      "bytes": 669593,
+      "retained": [
+        "rc-thrust-fit.json",
+        "calibration-check.png",
+        "piecewise-validation.json",
+        "verification-record.json"
+      ]
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/blackbox-flight-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/blackbox-flight-20261112",
+      "bytes": 43206899
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/blackbox-preflight-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/blackbox-preflight-20261112",
+      "bytes": 234545
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/camera-resolution-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/camera-resolution-20261113",
+      "bytes": 6083626
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/camera120-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/camera120-20261112",
+      "bytes": 2060642
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/control-rate-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/control-rate-20261112",
+      "bytes": 468830
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/gap-domain-audit-20261113",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/gap-domain-audit-20261113",
+      "bytes": 17396
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/recognition120-20261112",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/recognition120-20261112",
+      "bytes": 557191
+    },
+    {
+      "action": "archive",
+      "path": "artifacts/rv1103-performance.json",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/retired/artifacts/rv1103-performance.json",
+      "bytes": 74658
+    },
+    {
+      "action": "archive",
+      "path": "work/* cleanup-generated verification outputs",
+      "destination": "/home/yang/drone-cleanup-archive-20261117-0600/verification/cleanup-20261117",
+      "bytes": 31632916
+    }
+  ],
+  "branches": {
+    "main": "a8d72be173eef41982c5c3bb58cda0562664d85c",
+    "codex/asymmetric-ppo-research": "b4f7a884f360d7b2ae8ca3c24d985ce2d8c24106",
+    "codex/visual-inertial-control": "c3a6a05b7daf2cc719476f216e78ce68e746a5a9"
+  },
+  "protected_sources_before": "/home/yang/drone-cleanup-archive-20261117-0600/protected-source-sha256.json",
+  "additional_archived_files": [
+    "docs/hardware-calibration.md",
+    "tools/camera_report_template.html"
+  ],
+  "retained_best_records": {
+    "temporal_dagger": {
+      "checkpoint": "strategies/temporal_dagger/best/policy.pt",
+      "sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794"
+    },
+    "asymmetric_ppo": {
+      "checkpoint": "strategies/asymmetric_ppo/best/policy.pt",
+      "sha256": "986a39e4bf8e04c8e0b936e90f9ddf3207058957bd6aebf89647db7e864bc75e"
+    },
+    "visual_inertial_fallback": {
+      "checkpoint": "strategies/visual_inertial/best/policy.pt",
+      "sha256": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a"
+    }
+  },
+  "active_artifact_roots": [
+    "feedback-100hz-control-70hz-20261117",
+    "flight-log-review-20261116-185145",
+    "flight-loss-audit-20261116-223501",
+    "flight-loss-fix-20261117",
+    "flight-speed-audit-20261113",
+    "hardware-calibration",
+    "hw110-14deg-lamp56-20261115",
+    "log-thrust-training-20261113",
+    "onboard-adaptation-20261113",
+    "s55-camera-policy-approval-20261116",
+    "s55-policy-direction-20261116",
+    "s55-target-loss-20261116-192541",
+    "s55-target-loss-20261116-211813"
+  ]
+}

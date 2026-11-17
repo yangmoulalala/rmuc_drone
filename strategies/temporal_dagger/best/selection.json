@@ -1,0 +1,25 @@
+{
+  "policy_id": "hw110_14deg_lamp56_temporal_s55_r5",
+  "checkpoint": "strategies/temporal_dagger/best/policy.pt",
+  "sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794",
+  "seed": 55,
+  "round": 5,
+  "selection_seed": 1234,
+  "selection_n": 512,
+  "eval_sel": {
+    "success": 0.44140625
+  },
+  "test_seeds": [
+    98765,
+    98766,
+    98767
+  ],
+  "test_n": 2048,
+  "test_success_count": 2530,
+  "test_episodes": 6144,
+  "horizon": 840,
+  "informed_p": 0.0,
+  "criterion": "highest SEL1234/n512 success within the s55 round0-8 run; held-out tests were not used for selection",
+  "checkpoint_source": "runs/hw110_14deg_lamp56_20261115_s55/best.pt before migration",
+  "original_export_manifest": "best/export/export-manifest.original.json"
+}

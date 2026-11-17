@@ -1,7 +1,7 @@
 """Assemble the single-file 3D replay page.
 
-    python tools/build_replay.py                       # uses runs/replay.json
-    python tools/build_replay.py --data runs/replay.json --out runs/replay.html
+    python tools/build_replay.py                       # uses work/replay.json
+    python tools/build_replay.py --data work/replay.json --out work/replay.html
 
 three.js is inlined from tools/vendor/three.min.js so the page opens straight
 from disk (file://) with no server, no CDN, no network.
@@ -16,10 +16,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--data", default=os.path.join(ROOT, "runs/replay.json"))
+ap.add_argument("--data", default=os.path.join(ROOT, "work/replay.json"))
 ap.add_argument("--tpl", default=os.path.join(HERE, "replay_template.html"))
 ap.add_argument("--three", default=os.path.join(HERE, "vendor/three.min.js"))
-ap.add_argument("--out", default=os.path.join(ROOT, "runs/replay.html"))
+ap.add_argument("--out", default=os.path.join(ROOT, "work/replay.html"))
 args = ap.parse_args()
 
 for path in (args.data, args.tpl, args.three):

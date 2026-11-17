@@ -1,0 +1,31 @@
+{
+  "policy_id": "hw110_14deg_visual_inertial_27_v125_r2",
+  "label": "视觉惯性 EKF · 27姿态假设",
+  "cfg": "cfg/hardware-current.json",
+  "checkpoint": "runs/hw110_14deg_ray_20261115_s56/best.pt",
+  "controller": {
+    "speed": 1.25,
+    "switch_range": 2.0,
+    "min_seen": 20,
+    "multiple": true,
+    "nav_velocity": true,
+    "nav_sigma": 0.05
+  },
+  "sensor_assumptions": {
+    "nav_update_steps": 4,
+    "nav_bias_mps": 0.02,
+    "status": "simulation assumptions; MTF02 velocity not yet integrated or independently calibrated"
+  },
+  "evaluation": "artifacts/visual-inertial-20261115/evaluation-summary.json",
+  "evaluation_sha256": "0b4e2126ac71df259871dc7e59fcae5cdbfbbd8a2bcd3612ce7930085e7cb70d",
+  "evaluated_sha256": {
+    "cfg/hardware-current.json": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
+    "runs/hw110_14deg_ray_20261115_s56/best.pt": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a",
+    "sim/camera.py": "0dabae752d0f39d168a0284593d636d2b2eda89fbbcde7a8a3ac5791c640e0db",
+    "sim/env.py": "7cd70455ccb6683ee56125e405e0d766b1e98deec2d97880316a89460e12af45",
+    "sim/quad.py": "4a547989f5b3ad9073e0a8846ed7d3fcc3d5b3e38e8189887483c9ce4a075e96",
+    "train/temporal_policy.py": "dcced2fd72fba586fc3532fcdb26d73dda3992f469d867206ad2dd128434aba9",
+    "train/visual_inertial_control.py": "c71a61baeb6e421e1231f337841aad4b89dbe8f5f232ee2a7d59e5110c348c38",
+    "tools/research_visual_inertial.py": "c625991b693a7054f33a8caab14fb6919d860b27308b849abe1b7c33a092b253"
+  }
+}

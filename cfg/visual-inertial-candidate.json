@@ -1,0 +1,36 @@
+{
+  "policy_id": "hw110_14deg_visual_inertial_27_v125_r2",
+  "label": "视觉惯性 EKF · 27姿态假设",
+  "cfg": "cfg/hardware-current.json",
+  "checkpoint": "strategies/visual_inertial/best/policy.pt",
+  "controller": {
+    "speed": 1.25,
+    "switch_range": 2.0,
+    "min_seen": 20,
+    "multiple": true,
+    "nav_velocity": true,
+    "nav_sigma": 0.05
+  },
+  "sensor_assumptions": {
+    "nav_update_steps": 4,
+    "nav_bias_mps": 0.02,
+    "status": "simulation assumptions; MTF02 velocity not yet integrated or independently calibrated"
+  },
+  "evaluation": "strategies/visual_inertial/best/results/evaluation-summary.json",
+  "evaluation_sha256": "0b4e2126ac71df259871dc7e59fcae5cdbfbbd8a2bcd3612ce7930085e7cb70d",
+  "evaluated_sha256": {
+    "cfg/hardware-current.json": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
+    "strategies/visual_inertial/best/policy.pt": "0563332ea5a582e419c8a53927b8ba3af1544768a0366aa44eaef28ea21b178a",
+    "sim/camera.py": "0dabae752d0f39d168a0284593d636d2b2eda89fbbcde7a8a3ac5791c640e0db",
+    "sim/env.py": "7cd70455ccb6683ee56125e405e0d766b1e98deec2d97880316a89460e12af45",
+    "sim/quad.py": "4a547989f5b3ad9073e0a8846ed7d3fcc3d5b3e38e8189887483c9ce4a075e96",
+    "train/temporal_policy.py": "dcced2fd72fba586fc3532fcdb26d73dda3992f469d867206ad2dd128434aba9",
+    "strategies/visual_inertial/controller.py": "c71a61baeb6e421e1231f337841aad4b89dbe8f5f232ee2a7d59e5110c348c38",
+    "strategies/visual_inertial/evaluate.py": "5be39614d2c29dfcd9051ba96552eec06b6e3ea0f0e268683a7034f59b3178b9"
+  },
+  "layout_migration": {
+    "date": "2026-11-17",
+    "original": "strategies/visual_inertial/best/results/candidate.original.json",
+    "note": "Controller, checkpoint and physical simulation bytes unchanged. Evaluator imports and checkpoint/output paths relocated; original published hashes and reports remain immutable. CLI defaults now match the frozen controller; run() and SensorSimulator are unchanged."
+  }
+}

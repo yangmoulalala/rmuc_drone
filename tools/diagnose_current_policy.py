@@ -10,7 +10,7 @@ from sim.env import GapEnv
 from sim.expert import expert_action
 from sim.params import load
 from sim.quad import quat_to_R
-from train.bptt import evaluate
+from train.evaluation import evaluate
 from train.temporal_policy import TemporalPolicy
 
 
@@ -64,10 +64,10 @@ def failures(p, pol, n, seed):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--cfg', default='cfg/hardware-current.json')
-    ap.add_argument('--checkpoint', default='runs/hw110_14deg_lamp56_20261115_s55/best.pt')
+    ap.add_argument('--checkpoint', default='strategies/temporal_dagger/best/policy.pt')
     ap.add_argument('--n', type=int, default=1024)
     ap.add_argument('--failures-only', action='store_true')
-    ap.add_argument('--out', type=Path, default=Path('artifacts/policy-improvement-20261115/diagnosis.json'))
+    ap.add_argument('--out', type=Path, default=Path('work/policy-diagnosis.json'))
     args = ap.parse_args()
     torch.set_num_threads(4)
     p = load(args.cfg)

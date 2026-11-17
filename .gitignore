@@ -1,43 +1,19 @@
-# --- Python ---
 __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
-
-# --- experiment outputs (14 GB; regenerate, do not version) ---
-# Deliberately NOT a blanket runs/ ignore: the small, hand-written result
-# files ARE worth versioning (they carry the numbers cited in AGENTS.md).
-# Only the bulky, reproducible things are excluded.
-runs/*/dataset.pt
-runs/*/dataset.pt.tmp
-runs/*/last.pt
-runs/*/best.pt
-runs/*/round-*.pt
-runs/*/*.log
-runs/*/*.html
-runs/*/candidate/policy_test
-runs/*/candidate/*.log
-runs/*/candidate/thrust_map_test
-# Keep the small selected checkpoint required by runs/replay.json.
-!runs/hw109_temporal_20261113_s44/best.pt
-!runs/hw110_14deg_20261114_s54/best.pt
-!runs/hw110_14deg_lamp56_20261115_s55/best.pt
-!runs/hw110_14deg_ray_20261115_s56/best.pt
-!runs/hw110_14deg_ray_20261115_s57/best.pt
-
-# --- local deployment dependencies and generated files ---
 .toolchains/
+# New experiments, generated dashboards, local builds and board evidence.
+work/
+runs/
 onboard/build/
 artifacts/
-work/
+# Keep active firmware sources visible; ignore only generated firmware builds.
+inav g4/inav-g4alt/build/
+# strategies/*/best and onboard/model remain versionable.
 *.bak_*
 *.backup
-
-# --- large binary reference data (238 MB CAD file) ---
-# The PDFs stay: docs/03 cites them by name and they are small enough.
 refer/*.step
-
-# --- OS / editor noise ---
 *:Zone.Identifier
 .DS_Store
 Thumbs.db
