@@ -8,8 +8,8 @@ work/
 runs/
 onboard/build/
 artifacts/
-# Keep active firmware sources visible; ignore only generated firmware builds.
-inav g4/inav-g4alt/build/
+# Keep the firmware checkout in its own repository.
+inav-g4alt/
 # strategies/*/best and onboard/model remain versionable.
 *.bak_*
 *.backup
