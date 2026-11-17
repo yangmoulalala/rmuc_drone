@@ -15,10 +15,8 @@
 #define MSP_BOARD_INFO 4
 #define MSP_RX_MAP 64
 #define MSP_RC 105
-#define MSP_RAW_IMU 102
 #define MSP_ACTIVEBOXES 113
 #define MSP_BOXIDS 119
-#define MSP_ATTITUDE 108
 #define MSP_SET_RAW_RC 200
 
 enum {
@@ -48,6 +46,73 @@ static int16_t le_i16(const uint8_t *p)
     return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
+static uint32_t le_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+}
+
+static void handle_snapshot(MspClient *m, uint64_t now)
+{
+    const uint8_t *p=m->payload;
+    if(m->length!=36 || p[0]!=2) {++m->snapshot_rejected;return;}
+    uint32_t id=le_u32(p+32);
+    uint64_t requested=0;
+    for(unsigned i=0;i<MSP_SNAPSHOT_PENDING;++i) {
+        if(m->snapshot_pending[i].id==id && m->snapshot_pending[i].sent_ms) {
+            requested=m->snapshot_pending[i].sent_ms;
+            m->snapshot_pending[i].sent_ms=0;
+            break;
+        }
+    }
+    if(!requested || requested>now || now-requested>MSP_SNAPSHOT_TIMEOUT_MS) {
+        ++m->snapshot_rejected;return;
+    }
+    if(!m->snapshot_supported)m->attitude_valid=m->imu_valid=0;
+    m->snapshot_supported=1;
+    uint32_t fc=le_u32(p+2),att_age=le_u32(p+6),gyro_age=le_u32(p+10);
+    if(p[1]!=3 || att_age>100000 || gyro_age>100000) {
+        m->attitude_valid=m->imu_valid=0;++m->snapshot_rejected;return;
+    }
+    if(m->snapshot_count && (int32_t)(fc-m->snapshot_fc_us)<=0) {
+        if(fc!=m->snapshot_fc_us) {
+            ++m->snapshot_resets;m->snapshot_fc_us=fc;
+            m->attitude_valid=m->imu_valid=0;m->last_snapshot_ms=0;
+            m->gyro_history_count=0;
+        }
+        ++m->snapshot_rejected;return;
+    }
+    float angles[3],rates[3];
+    for(int i=0;i<3;++i) {
+        angles[i]=le_i16(p+14+2*i)*.1f;
+        rates[i]=(int32_t)le_u32(p+20+4*i)*.0000174532925199433f;
+        if(fabsf(rates[i])>30 || fabsf(angles[i])>(i==1?90:i==0?180:360)) {
+            ++m->snapshot_rejected;return;
+        }
+    }
+    /* Receipt minus full RTT is a conservative lower bound for snapshot time.
+     * This bounds freshness; it is not an exact synchronization of FC/camera clocks. */
+    uint64_t att_ms=(att_age+999)/1000+now-requested;
+    uint64_t gyro_ms=(gyro_age+999)/1000+now-requested;
+    if(att_ms>=now || gyro_ms>=now) {++m->snapshot_rejected;return;}
+    m->roll_deg=angles[0];m->pitch_deg=angles[1];m->yaw_deg=angles[2];
+    memcpy(m->rates_rad_s,rates,sizeof(rates));
+    m->last_attitude_ms=now-att_ms;m->last_imu_ms=now-gyro_ms;
+    m->attitude_valid=m->imu_valid=1;++m->attitude_count;++m->imu_count;
+    m->last_snapshot_ms=now;m->snapshot_fc_us=fc;++m->snapshot_count;
+    m->snapshot_attitude_age_us=att_age;m->snapshot_gyro_age_us=gyro_age;
+    m->snapshot_rtt_ms=(unsigned)(now-requested);
+    /* RTT variation can move conservative sample times backwards. Never
+     * reorder historical rotations; a rollback starts a fresh history. */
+    if(m->gyro_history_count && m->last_imu_ms<m->gyro_history[m->gyro_history_count-1].time_ms)
+        m->gyro_history_count=0;
+    if(m->gyro_history_count==MSP_GYRO_HISTORY) {
+        memmove(m->gyro_history,m->gyro_history+1,sizeof(m->gyro_history)-sizeof(m->gyro_history[0]));
+        --m->gyro_history_count;
+    }
+    MspGyroSample *sample=&m->gyro_history[m->gyro_history_count++];
+    sample->time_ms=m->last_imu_ms;memcpy(sample->rates,rates,sizeof(rates));
+}
+
 static void handle_message(MspClient *msp)
 {
     uint64_t now = monotonic_ms();
@@ -57,7 +122,9 @@ static void handle_message(MspClient *msp)
     msp->last_message_length = msp->length;
     if(msp->command==MSP_SET_RAW_RC){++msp->rc_ack_count;msp->last_rc_ack_ms=now;}
 
-    if (msp->command == MSP_API_VERSION && msp->length >= 3) {
+    if(msp->command==MSP2_DRONE_STATE_SNAPSHOT) {
+        handle_snapshot(msp,now);
+    } else if (msp->command == MSP_API_VERSION && msp->length >= 3) {
         msp->api_major = p[1];
         msp->api_minor = p[2];
         msp->last_identity_ms = now;
@@ -75,25 +142,6 @@ static void handle_message(MspClient *msp)
         memcpy(msp->board, p, n);
         msp->board[n] = '\0';
         msp->last_identity_ms = now;
-    } else if (msp->command == MSP_ATTITUDE && msp->length >= 6) {
-        float roll = (float)le_i16(p) * 0.1f;
-        float pitch = (float)le_i16(p + 2) * 0.1f;
-        float yaw = (float)le_i16(p + 4);
-        msp->prev_roll_deg = roll;
-        msp->prev_pitch_deg = pitch;
-        msp->prev_yaw_deg = yaw;
-        msp->prev_attitude_ms = now;
-        msp->roll_deg = roll;
-        msp->pitch_deg = pitch;
-        msp->yaw_deg = yaw;
-        msp->last_attitude_ms = now;
-        msp->attitude_valid = 1;
-    } else if (msp->command == MSP_RAW_IMU && msp->length >= 18) {
-        int i;
-        /* iNAV 10 emits gyroRateDps(), already in degrees/second. */
-        for(i=0;i<3;++i) msp->rates_rad_s[i]=(float)le_i16(p+6+2*i)*0.01745329251994329577f;
-        msp->imu_valid=1;
-        msp->last_imu_ms=now;
     } else if (msp->command == MSP_BOXIDS && msp->length <= sizeof(msp->box_ids)) {
         memcpy(msp->box_ids,p,msp->length);
         msp->box_count=msp->length;
@@ -251,12 +299,32 @@ static int msp_send_v1(MspClient *msp, uint16_t command,
 
 int msp_send_request(MspClient *msp, uint16_t command)
 {
+    if(command==MSP2_DRONE_STATE_SNAPSHOT) {
+        uint64_t now=monotonic_ms();
+        int slot=-1;
+        for(unsigned i=0;i<MSP_SNAPSHOT_PENDING;++i) {
+            MspSnapshotRequest *r=&msp->snapshot_pending[i];
+            if(r->sent_ms && (now<r->sent_ms || now-r->sent_ms>MSP_SNAPSHOT_TIMEOUT_MS)) {
+                r->sent_ms=0;++msp->snapshot_timeouts;
+            }
+            if(!r->sent_ms && slot<0)slot=(int)i;
+        }
+        if(slot<0 || msp->fd<0)return -1;
+        uint32_t id=++msp->snapshot_next_id;
+        if(!id)id=++msp->snapshot_next_id;
+        uint8_t packet[13]={'$','X','<',0,0x30,0x2f,4,0,
+            (uint8_t)id,(uint8_t)(id>>8),(uint8_t)(id>>16),(uint8_t)(id>>24),0};
+        for(unsigned i=3;i<12;++i)packet[12]=crc8_dvb_s2(packet[12],packet[i]);
+        if(write(msp->fd,packet,sizeof(packet))!=(ssize_t)sizeof(packet))return -1;
+        msp->snapshot_pending[slot]=(MspSnapshotRequest){.id=id,.sent_ms=now};
+        ++msp->snapshot_requests;
+        return 0;
+    }
     if(command<=255)return msp_send_v1(msp, command, NULL, 0);
     {
         uint8_t packet[9]={'$','X','<',0,(uint8_t)command,(uint8_t)(command>>8),0,0,0};
-        int i;
         if(msp->fd<0)return -1;
-        for(i=3;i<8;++i)packet[8]=crc8_dvb_s2(packet[8],packet[i]);
+        for(unsigned i=3;i<8;++i)packet[8]=crc8_dvb_s2(packet[8],packet[i]);
         return write(msp->fd,packet,sizeof(packet))==(ssize_t)sizeof(packet)?0:-1;
     }
 }
@@ -275,7 +343,7 @@ int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8])
 int msp_poll(MspClient *msp)
 {
     uint8_t buf[256];
-    int count = 0;
+    int count = 0, reads = 0;
     ssize_t n;
     if (msp->fd < 0) return -1;
     do {
@@ -285,7 +353,7 @@ int msp_poll(MspClient *msp)
             count += (int)n;
             for (i = 0; i < n; ++i) parse_byte(msp, buf[i]);
         }
-    } while (n > 0);
+    } while (n > 0 && ++reads < 4);
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
     return count;
 }
@@ -303,8 +371,7 @@ void msp_request_identity(MspClient *msp)
 
 void msp_request_telemetry(MspClient *msp)
 {
-    msp_send_request(msp, MSP_ATTITUDE);
-    msp_send_request(msp, MSP_RAW_IMU);
+    msp_send_request(msp, MSP2_DRONE_STATE_SNAPSHOT);
 }
 
 void msp_request_modes(MspClient *msp)

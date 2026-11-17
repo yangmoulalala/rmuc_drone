@@ -6,9 +6,9 @@ FIXTURE_CFLAGS = -DVISION_WIDTH=320 -DVISION_HEIGHT=240
 ARM_CC ?= ../.toolchains/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc
 NATIVE = build/native
 ARM = build/arm
-COMMON = raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c
-HEADERS = hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h thrust_map.h
-PROGRAMS = obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test camera_reset camera_geometry_probe
+COMMON = fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c
+HEADERS = fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h
+PROGRAMS = fc_link_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker
 
 .PHONY: all test arm clean
 all: $(addprefix $(NATIVE)/,$(PROGRAMS))
@@ -17,10 +17,25 @@ $(NATIVE) $(ARM):
 	mkdir -p $@
 
 $(NATIVE)/drone_shadow: drone_shadow.c $(COMMON) $(HEADERS) | $(NATIVE)
-	$(CC) $(CFLAGS) -o $@ drone_shadow.c $(COMMON) $(LDLIBS)
+	$(CC) $(CFLAGS) -pthread -o $@ drone_shadow.c $(COMMON) $(LDLIBS)
+
+$(NATIVE)/fc_link_test: fc_link_test.c fc_link.c fc_link.h msp.c msp.h control_guard.c control_guard.h | $(NATIVE)
+	$(CC) $(CFLAGS) -pthread -o $@ fc_link_test.c fc_link.c msp.c control_guard.c $(LDLIBS)
+
+$(ARM)/fc_link_test: fc_link_test.c fc_link.c fc_link.h msp.c msp.h control_guard.c control_guard.h | $(ARM)
+	$(ARM_CC) $(CFLAGS) -pthread -o $@ fc_link_test.c fc_link.c msp.c control_guard.c $(LDLIBS)
 
 $(NATIVE)/camera_reset: camera_reset.c | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ camera_reset.c
+
+$(NATIVE)/flight_recorder_test: flight_recorder_test.c flight_recorder.c flight_recorder.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ flight_recorder_test.c flight_recorder.c
+
+$(NATIVE)/viewer_stream: viewer_stream.c viewer_ipc.h vision.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ viewer_stream.c
+
+$(NATIVE)/flight_recorder_worker: flight_recorder.c flight_recorder.h | $(NATIVE)
+	$(CC) $(CFLAGS) -DFLIGHT_RECORDER_WORKER -o $@ flight_recorder.c
 
 $(NATIVE)/camera_geometry_probe: camera_geometry_probe.c camera_model.c camera_model.h hardware_config.h vision.c vision.h | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ camera_geometry_probe.c camera_model.c vision.c $(LDLIBS)
@@ -43,21 +58,36 @@ $(NATIVE)/msp_guard_test: msp_guard_test.c msp.c msp.h control_guard.c control_g
 $(NATIVE)/flight_control_test: flight_control_test.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(HEADERS) | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ flight_control_test.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(LDLIBS)
 
+$(NATIVE)/flight_safety_test: flight_safety_test.c flight_safety.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(HEADERS) | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ flight_safety_test.c flight_safety.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(LDLIBS)
+
 test: all
+	$(NATIVE)/fc_link_test
 	$(NATIVE)/obs_timing_test
 	$(NATIVE)/raw10_test fixtures/sc3336-320x240.raw10
 	$(NATIVE)/vision_test
 	$(NATIVE)/policy_test fixtures/golden_hw110_14deg.txt
 	$(NATIVE)/msp_guard_test
 	$(NATIVE)/flight_control_test
+	$(NATIVE)/flight_safety_test
+	$(NATIVE)/flight_recorder_test
 	python3 ../tools/test_camera_model.py
 	python3 ../tools/test_camera_distortion.py
 	python3 ../tools/test_preview_dimensions.py
+	cd .. && python3 -m tools.test_camera_orientation
+	cd .. && python3 -m tools.test_viewer_ipc
+	cd .. && python3 -m tools.test_fc_snapshot
 
-arm: $(ARM)/drone_shadow $(ARM)/camera_reset $(ARM)/fc_setup $(ARM)/camera_geometry_probe
+arm: $(ARM)/drone_shadow $(ARM)/camera_reset $(ARM)/fc_setup $(ARM)/camera_geometry_probe $(ARM)/viewer_stream $(ARM)/flight_recorder_worker
+
+$(ARM)/flight_recorder_worker: flight_recorder.c flight_recorder.h | $(ARM)
+	$(ARM_CC) $(CFLAGS) -DFLIGHT_RECORDER_WORKER -o $@ flight_recorder.c
+
+$(ARM)/viewer_stream: viewer_stream.c viewer_ipc.h vision.h | $(ARM)
+	$(ARM_CC) $(CFLAGS) -o $@ viewer_stream.c
 
 $(ARM)/drone_shadow: drone_shadow.c $(COMMON) $(HEADERS) | $(ARM)
-	$(ARM_CC) $(CFLAGS) -o $@ drone_shadow.c $(COMMON) $(LDLIBS)
+	$(ARM_CC) $(CFLAGS) -pthread -o $@ drone_shadow.c $(COMMON) $(LDLIBS)
 
 $(ARM)/camera_reset: camera_reset.c | $(ARM)
 	$(ARM_CC) $(CFLAGS) -o $@ camera_reset.c

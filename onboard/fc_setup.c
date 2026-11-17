@@ -29,6 +29,13 @@ int main(int argc,char **argv)
  MspClient m;uint8_t modes[256];unsigned n,i;int apply=argc==2 && !strcmp(argv[1],"--apply-aux4");
  const char setting[]="msp_override_channels";
  if(msp_open(&m,"/dev/ttyS4")){perror("uart");return 1;}
+ if(argc==2 && !strcmp(argv[1],"--read-control-interface")){
+   if(msp_send_request(&m,MSP2_DRONE_STATE_SNAPSHOT)){msp_close(&m);return 1;}
+   for(int wait=0;wait<60 && !m.snapshot_count;++wait){usleep(1000);msp_poll(&m);}
+   printf("snapshot_protocol=2 snapshot_ok=%d snapshot_rtt_ms=%u snapshot_fc_us=%u\n",
+          m.snapshot_count>0,m.snapshot_rtt_ms,m.snapshot_fc_us);
+   int ok=m.snapshot_count>0;msp_close(&m);return ok?0:1;
+ }
  query(&m,1,"api");query(&m,3,"fc_version");query(&m,64,"rx_map");
  if(query(&m,119,"box_ids") || query(&m,113,"active_boxes"))return 1;
  if(msp_mode_active(&m,0)){fprintf(stderr,"FC is armed; refusing configuration changes\n");return 1;}

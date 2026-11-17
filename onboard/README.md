@@ -1,8 +1,68 @@
-# RV1103 台架部署（2026-11-12）
+# RV1103 机载部署
+
+## 2026-11-17 丢标修复候选（本地，尚未安装）
+
+2026-11-17按用户要求改为新固件专用：姿态与gyro合并反馈目标100 Hz，策略与RC目标70 Hz。独立UART线程按10 ms请求，不受70 FPS相机阻塞；MSPv2 0x2F30协议v2必须回显请求编号，并提供FC时钟及两类样本年龄，允许有界流水请求。移除旧遥测轮询/回退，缺少新接口启动时拒绝输出，运行中超过60 ms没有有效新快照即保护。BETAFPVG473串口任务250 Hz、低优先级，每次每端口一条命令；保留PID/ARM/配置结构。权重、检测器、K/D及原授权不变；gyro对齐、600 ms渐入、1.2 rad/s限速、RAW/20°预测约束及500 ms回正/超时锁定继续保留。尚未刷入或实飞，板端当前仍旧版且Override=1。报告见[100/70修复报告](../artifacts/feedback-100hz-control-70hz-20261117/report.md)。
+
+
+## 2026-11-16 22:17：策略方向核对与并行Viewer（当前）
+
+用户确认Viewer rotation0画面正向，且飞控报告机体近水平；正向RAW图像的去畸变射线与训练契约同向。21:58依据错误倒装假设加入的180°策略变换已撤销，当前`CAMERA_SENSOR_ROLL_DEG=0`，`policy_uv=sensor_uv`。u相对光轴向右为正，v向上为正；机体系为FLU（前、左、上），仍做14°上仰变换。K/D、检测器、s55权重及120 ms窗口不变。Viewer默认0°、网页按钮或`--rotation 180`切换显示；显示旋转不参与策略输入。此修正不能反推更早试飞丢标的原因。
+
+```sh
+# 默认并行模式，打开和关闭均不停止策略
+python3 tools/live_preview.py --port 8765 --every 8
+# 只测Viewer生命周期，不做TERM/STOP恢复测试
+python3 tools/test_board_runtime.py --viewer-only --out artifacts/new-viewer-check
+```
+
+策略独占相机/UART，把同帧NV12及调试字段发布到`/tmp/drone-viewer.shm`；只读relay经SSH转发。默认传320×240、电脑放大到640×480，识别保持原640×480。画面含ARM/接管/FAILSAFE/ANGLE、保护原因、几何/丢标/容错、RAW与策略uv、实际发送和建议RC、遥测帧龄及电压。`Sent R/P/T/Y`与`Plan R/P/Y/T`顺序不同。校准使用显式`--mode shadow`或未解锁时`--full-resolution`。更多见[视觉说明](../docs/vision.md#预览)。
+
+独立`flight_recorder_worker`写`/userdata/drone-flight.jsonl`和`.1`，每份最多192 KiB；记录启动基线、ARM/接管时10 Hz采样和状态变化。含boot ID、原始几何、策略uv、丢标时长、姿态、电压和已发送RC。非阻塞提交，磁盘错误只关闭诊断；状态有`flight_recorder_active/submitted/dropped`。约1秒同步，断电可丢最后约1秒，未做断电测试；这不是图像录像，空间有限会覆盖最老记录。`/tmp`日志仍会在重启后丢失，落地后应及时取证。
+
+最终安装22:17:05完成，未ARM/Override关闭，原相机授权保留。策略CFS nice−10、relay+10（非实时FIFO），状态`camera_sensor_roll_deg=0`、`policy_nice=-10`、recorder/viewer发布正常。真实同帧策略与RAW uv均(+0.1205,−0.3972)，native C机体FLU射线约(+0.45854,−0.04643,+0.02561)m，与独立矩阵计算一致；正向画面右侧目标得到body-y负（右）方向。
+
+默认Viewer并行11.84秒台架6/6目标有效：相机/策略70.04 Hz、RC发送/确认69.59 Hz，零采集丢帧/通信错误；系统CPU均值94.20%、可用内存最低11076 KiB。未ARM/未接管，不是最坏场景或实飞验证。Viewer开/关同PID验证通过；27方向、256射线、原生/ARM、旋转几何、时序回归通过。
+
+证据与边界见[`方向报告`](../artifacts/s55-policy-direction-20261116/report.md)；程序SHA256为`28dbbb0a4fd3e12a3d7da71ff4b91b039c4faf30b2cd6460d017202577ff3ee3`。本次备份回滚（先未ARM并关闭接管）：
+
+```sh
+python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261116-221653/rollback.sh
+```
+
+注意该备份恢复的是先前错误180°方向版，仅用于安装故障恢复，不能当方向正确的飞行版本。21:58并行Viewer/记录器历史安装及显示修正证据另存`artifacts/s55-target-loss-20261116-211813/`。
+
+以下为历史改动及其安装证据；当前部署以上述记录为准。
+
+## 2026-11-16 19:32：短时丢标窗口
+
+针对用户报告“丢标后油门变为0”，已安装120 ms有界容错。初次获取仍需连续5帧，RAW模式还需160 ms；只有获取成功、且程序确实成功发送过有效目标下的策略动作后，丢检窗口才可生效。短时丢检期间`control_state=policy_coasting`，继续s55推理，输入仍为`valid=0`及真实丢标年龄，保留最新有效几何；不会把旧图像伪装为当前检测，也不固定或抬高油门。窗口内恢复检测不再额外等待160 ms。超过120 ms仍最低油门，恢复前重新满足初次获取条件；此改动没有解决持续离开视野，也不是悬停或自动降落。模式/ARM/FAILSAFE切换、遥测/电压/标定/几何错误均不享受容错。默认保护优先报告非视觉硬故障。
+
+新增`target_loss_ms`（从最后有效测量处理起的毫秒，尚未见过目标为−1）、`target_coasting`及状态中的`target_loss_grace_ms=120`。19:32:45安装时未ARM/接管关闭，原相机授权保留，服务恢复运行。回归和ARM构建通过；未做新版本实际接管或飞行验证。试飞后设备已重启，当前抓取日志不含用户报告的飞行，无法判断真实丢标时长或图像原因。落地后仍建议保留板端供电并先保存日志；21:58版本另增加上述有界持久记录。
+
+证据`artifacts/s55-target-loss-20261116-192541/`；回滚（先未ARM并关闭接管）：
+
+```sh
+python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261116-193238/rollback.sh
+```
+
+## 2026-11-16：用户授权s55相机策略输出
+
+用户确认退出行为已通过，并明确授权已接受的RAW640模型用于s55实际策略输出；不重复相机标定。独立授权文件`cfg/camera-policy-approval-raw640-s55.txt`绑定RAW10/640×480、编译内参契约SHA和s55策略身份，通过`--camera-policy-approval`加载。当前模型仍保留`bench`来源标签；`camera_policy_approved=1`、`camera_calibrated=1`表示授权已经生效，不表示新增飞行验收。没有授权文件时仍保护，文件错误或不匹配时拒绝启动。原目标稳定性、遥测、模式、FAILSAFE、电压和动作映射检查保留。
+
+19:06:49已部署并确认s55推理有效、授权生效、未ARM、Override关闭、服务恢复运行。相机约70 FPS，RC约69 Hz；当时0.67 V/0S且无目标，未做实际接管/电机测试。安装证据`artifacts/s55-camera-policy-approval-20261116/deployment/`；回滚命令（须先未解锁并关闭接管）：
+
+```sh
+python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261116-190641/rollback.sh
+```
+
+授权安装入口为`python3 tools/deploy_onboard.py --approve-camera-policy`；普通更新保留既有授权。部署先检查未ARM/接管关闭，停止服务后独占UART只读复核，备份程序、配置和原授权，校验相机及上传哈希，失败自动回滚。回滚会移除本次新增的授权并恢复旧版本。日志在状态变化时立即记录，增加`camera_policy_approved/armed/override_active/angle_active/fc_failsafe/sent_rc`；`proposal_rc`仍只表示建议值，`sent_rc`是映射后的物理通道顺序。
+
+以下2026-11-15及更早章节的“bench阻止输出”描述为当时状态。当前相机授权以上述状态为准，其余建模和飞行限制仍适用。
 
 ## 当前110 g／14°时序策略接入（2026-11-15）
 
-用户要求检测器不变，本轮未修改`vision.c/h`和`raw10.c/h`。板端当前策略为`hw110_14deg_lamp56_temporal_s55_r5`，权重精确来自`onboard/policy.h`（原导出身份见`strategies/temporal_dagger/best/export/export-manifest.original.json`）。相机射线按14°上仰旋转；当前配置与权重哈希见`cfg/current-policy.json`。新硬件标签重新采集，按SEL1234/n512选round5，正式三测试种子成功2530/6144（41.18%），属于仿真。42维原始观测经`t−2/4/8/16/32`个30 Hz周期的历史编码为142维；机载`flight_policy.c`在ARM、Override、FAILSAFE状态切换或超过250 ms时间间隔时重置两层历史。初始化质量110 g，法向/quad屏蔽、aspect固定1、k_hat固定1，保持候选观测契约。
+用户要求检测器不变，本轮未修改`vision.c/h`和`raw10.c/h`。板端当前策略为`hw110_14deg_lamp56_temporal_s55_r5`，权重精确来自`runs/hw110_14deg_lamp56_20261115_s55/candidate/policy.h`。相机射线按14°上仰旋转；当前配置与权重哈希见`cfg/current-policy.json`。新硬件标签重新采集，按SEL1234/n512选round5，正式三测试种子成功2530/6144（41.18%），属于仿真。42维原始观测经`t−2/4/8/16/32`个30 Hz周期的历史编码为142维；机载`flight_policy.c`在ARM、Override、FAILSAFE状态切换或超过250 ms时间间隔时重置两层历史。初始化质量110 g，法向/quad屏蔽、aspect固定1、k_hat固定1，保持候选观测契约。
 
 `flight_control.c`使用`thrust_map.h`将牛顿推力按实时电池电压转换为接收机油门，并把电压饱和后的牛顿归一化动作写回成功发送动作的历史；角速度历史使用离散PWM正向计算的实际命令。MSP2_INAV_ANALOG提供0.01 V电压和电池节数，数据超过1500 ms、非1S或电压不在2.5–4.5 V合理范围内时阻止策略输出。该范围仅为读数合理性检查，日志标定支持仍只有3.04–3.41 V及RC1588–1776；未测延拓保留。
 
@@ -32,15 +92,13 @@
 
 ## 输出保护与状态
 
-策略输出需要目标连续有效 5 帧（RAW模式另需连续160 ms及当前模式内参）、姿态和陀螺仪更新时间不超过 250 ms、模式更新时间不超过 750 ms，且 Override 开启、飞控未进入 FAILSAFE、ANGLE/HORIZON 关闭。
-未满足条件时，程序发送零角速度摇杆和最低油门。丢目标也是最低油门，**这不是悬停或自动降落**。
-人工模式下飞控不采用 MSP 主通道；程序不发送 ARM 命令，AUX 数据来自接收机状态。
-姿态取 MSP_ATTITUDE，角速度取 MSP_RAW_IMU 中的实际 gyro dps，再转 rad/s。
+以下为当前源码候选；尚未安装到板端。策略初次获取仍需连续5帧（RAW另需连续160 ms）及相机批准，取得目标并成功发出动作后，允许500 ms有界回正/阻尼恢复；超时锁定，模式会话切换才能重新获取。原电压/映射/模式保护继续生效。
 
-当前默认640×480，识别约70 FPS、策略与RC发送/确认约69 Hz。每帧完成RAW10转换、识别与推理；上一幅观测和四个历史动作仍按训练的33.3 ms物理间隔取样，丢目标年龄按时间累计。串口轮流查询遥测并定时发送，不在识别循环内阻塞等待；漏过发送时刻不补发旧动作。
-默认RAW设置为`--policy-hz 70 --rc-hz 70`；参数允许推理30–120 Hz、RC 1–120 Hz，均受相机帧率限制。高于70 Hz的RC需要重新验证飞控处理预算，当前固件120 Hz测试不能稳定确认且遥测超时。115200波特率保持不变；iNAV的约100条命令/秒处理能力是瓶颈，RC之外需留出约24 Hz遥测和1 Hz回读。
+新固件MSPv2 0x2F30 v2同时提供姿态和gyro，每秒100次独立查询；旧MSP_ATTITUDE/MSP_RAW_IMU回复不用于控制。有效快照年龄不得超过60 ms，姿态≤200 ms、gyro≤150 ms，模式≤750 ms；Override开启、无FAILSAFE/ANGLE冲突及当前相机批准仍是输出条件。程序不会ARM；AUX通道保持接收机读数。保护输出为中立角速度和最低油门，500 ms恢复使用模型mg/cos推力，没有高度闭环。
 
-**没有达到原项目要求的 250 Hz。** `rc_tx_hz` 表示成功写入串口频率，`rc_ack_hz` 表示飞控确认频率；两者都不能直接证明电机内环频率。
+默认`--policy-hz 70 --rc-hz 70`，每张新图最多计算/发送一次，不补发过时动作，实际控制上限受相机和CPU影响。UART线程单独接收/请求，所有写操作通过同一互斥锁，不和主线程争读。32个gyro样本完整传给旋转对齐，100 Hz与70 Hz之间的样本不会被遗漏。状态记录`attitude_rx_hz/gyro_rx_hz/rc_tx_hz/rc_ack_hz`和请求超时、错过调度、实际最大迟到等指标，目标频率不等于实际飞控或电机带宽。
+
+115200/8N1全双工下，100×13+70×22+慢查询约2906 B/s上行，100×45+70×6+慢回复约5120 B/s下行；100+70+10=180命令/s，低于250 Hz串口任务名义预算。该预算需要在真飞控负载下核验；100 Hz是机载反馈目标，70 Hz是外部控制目标。部署工具先要求未ARM/Override关闭，然后只读确认新版状态接口；旧固件时不会替换运行程序。
 
 在 WSL 项目目录执行：
 

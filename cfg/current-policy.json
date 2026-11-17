@@ -1,8 +1,8 @@
 {
   "policy_id": "hw110_14deg_lamp56_temporal_s55_r5",
   "config": "cfg/hardware-current.json",
-  "checkpoint": "strategies/temporal_dagger/best/policy.pt",
-  "candidate": "strategies/temporal_dagger/best/export",
+  "checkpoint": "runs/hw110_14deg_lamp56_20261115_s55/best.pt",
+  "candidate": "runs/hw110_14deg_lamp56_20261115_s55/candidate",
   "evaluation": "artifacts/hw110-14deg-lamp56-20261115/results.json",
   "golden": "onboard/fixtures/golden_hw110_14deg.txt",
   "checkpoint_sha256": "b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794",
@@ -14,8 +14,57 @@
     "success": 0.44140625
   },
   "camera_model_sha256": "b09eeddaaffbbccbe8d026d885058040d95ed172028ad8206f130a7b78b996f1",
-  "status": "simulation-trained with 56 mm lamp range; camera model stays bench; protected bench deployment only",
-  "deployment": "artifacts/hw110-14deg-lamp56-20261115/deployment-20261115-003011/deployment.json",
+  "status": "user-authorized s55; upright RAW right+/up+ direction restored (sensor roll 0); same-frame board uv verified and native C FLU ray audited; concurrent Viewer and persistent diagnostics; no flight verification of this runtime",
+  "protected_bench_deployment": "artifacts/hw110-14deg-lamp56-20261115/deployment-20261115-003011/deployment.json",
+  "camera_policy_authorization_deployment": "artifacts/s55-camera-policy-approval-20261116/deployment/deployment.json",
+  "deployment": "artifacts/s55-policy-direction-20261116/deployment/deployment.json",
+  "target_loss_grace_ms": 120,
+  "camera_policy_approval": "cfg/camera-policy-approval-raw640-s55.txt",
   "config_sha256": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
-  "golden_sha256": "77ffe07c5be5f67f64fffd31b42bd9d449edff0df0bd5e34b936576ebbfcd3d2"
+  "golden_sha256": "77ffe07c5be5f67f64fffd31b42bd9d449edff0df0bd5e34b936576ebbfcd3d2",
+  "runtime_camera_sensor_roll_deg": 0,
+  "viewer": {
+    "mode": "shared policy capture; read-only relay",
+    "transport_size": [
+      320,
+      240
+    ],
+    "every_sensor_frames": 8,
+    "display_rotation_deg": 0,
+    "policy_nice": -10,
+    "relay_nice": 10,
+    "bench_performance": "artifacts/s55-policy-direction-20261116/performance.json",
+    "display_rotation_options_deg": [
+      0,
+      180
+    ]
+  },
+  "flight_recorder": {
+    "path": "/userdata/drone-flight.jsonl",
+    "max_file_bytes": 196608,
+    "files": 2,
+    "sync_interval_s": 1,
+    "note": "bounded telemetry, no images; power-loss tail possible"
+  },
+  "direction_verification": "artifacts/s55-policy-direction-20261116/direction-after.json",
+  "runtime_fix_candidate": {
+    "status": "local candidate; not installed or flight validated",
+    "report": "artifacts/feedback-100hz-control-70hz-20261117/report.md",
+    "policy_weights_changed": false,
+    "camera_model_changed": false,
+    "rc_hz": 70,
+    "snapshot_command": "0x2F30",
+    "snapshot_target_hz": 100,
+    "fc_serial_task_target_hz": 250,
+    "rate_limit_rad_s": 1.2,
+    "tilt_prediction_limit_deg": 20,
+    "startup_ms": 600,
+    "target_loss_recovery_ms": 500,
+    "target_loss_timeout_latched": true,
+    "policy_hz": 70,
+    "snapshot_protocol_version": 2,
+    "snapshot_required": true,
+    "feedback_independent_of_camera": true,
+    "snapshot_freshness_ms": 60
+  }
 }

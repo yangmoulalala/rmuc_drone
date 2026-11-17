@@ -1,0 +1,174 @@
+#include "flight_safety.h"
+#include "flight_control.h"
+#include "hardware_config.h"
+#include <math.h>
+#include <string.h>
+
+static float clip(float x,float lo,float hi) {return fminf(hi,fmaxf(lo,x));}
+static void rotate(float v[3],const float w[3],float dt)
+{
+    float n=sqrtf(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
+    float a=n*dt,c=cosf(a),s=n>1e-7f?sinf(a)/n:dt;
+    float k=n>1e-7f?(1-c)/(n*n):dt*dt*.5f;
+    float cross[3]={w[1]*v[2]-w[2]*v[1],w[2]*v[0]-w[0]*v[2],w[0]*v[1]-w[1]*v[0]};
+    float dot=w[0]*v[0]+w[1]*v[1]+w[2]*v[2];
+    for(int i=0;i<3;++i)v[i]=c*v[i]-s*cross[i]+k*w[i]*dot;
+}
+static void integrate(const FlightAlignment *a,float v[3],uint64_t from,uint64_t to)
+{
+    unsigned index=0;
+    while(index+1<a->count && a->times[index+1]<=from)++index;
+    while(from<to) {
+        uint64_t end=to;
+        if(index+1<a->count && a->times[index+1]<end)end=a->times[index+1];
+        if(end>from)rotate(v,a->rates[index],(end-from)*.001f);
+        from=end;
+        if(index+1<a->count && a->times[index+1]<=from)++index;
+    }
+}
+static void body_ray(const float uv[2],float r[3])
+{
+    float x=uv[0]*.8540813798f,y=-uv[1]*.4804207761f;
+    r[0]=CAMERA_TILT_SIN*y+CAMERA_TILT_COS;
+    r[1]=-x;r[2]=-CAMERA_TILT_COS*y+CAMERA_TILT_SIN;
+}
+int flight_align(FlightAlignment *a,const MspClient *m,uint64_t now,uint64_t image,
+                 const float uv[2],float g[3],float aligned[2])
+{
+    float ray[3],x,y,z;
+    if(!m->imu_valid || !m->attitude_valid || !m->last_imu_ms || !m->last_attitude_ms ||
+       image>now || now-image>120 || m->last_imu_ms>now || m->last_attitude_ms>now ||
+       now-m->last_imu_ms>150 || now-m->last_attitude_ms>200)return -1;
+    if(m->gyro_history_count) {
+        a->count=m->gyro_history_count;
+        for(unsigned i=0;i<a->count;++i) {
+            a->times[i]=m->gyro_history[i].time_ms;
+            memcpy(a->rates[i],m->gyro_history[i].rates,sizeof(a->rates[i]));
+        }
+    }
+    if(a->count && (m->last_imu_ms<a->times[a->count-1] ||
+                   now-a->times[a->count-1]>250))a->count=0;
+    if(!a->count || m->last_imu_ms!=a->times[a->count-1]) {
+        if(a->count==ALIGNMENT_HISTORY) {
+            memmove(a->times,a->times+1,sizeof(a->times)-sizeof(a->times[0]));
+            memmove(a->rates,a->rates+1,sizeof(a->rates)-sizeof(a->rates[0]));--a->count;
+        }
+        a->times[a->count]=m->last_imu_ms;
+        for(int i=0;i<3;++i) {
+            if(!isfinite(m->rates_rad_s[i]) || fabsf(m->rates_rad_s[i])>30)return -1;
+            a->rates[a->count][i]=m->rates_rad_s[i];
+        }
+        ++a->count;
+    }
+    if(!isfinite(uv[0]) || !isfinite(uv[1]) || !isfinite(m->roll_deg) || !isfinite(m->pitch_deg))return -1;
+    flight_gravity(m->roll_deg,m->pitch_deg,g);
+    integrate(a,g,m->last_attitude_ms,now);
+    body_ray(uv,ray);integrate(a,ray,image,now);
+    x=-ray[1];y=CAMERA_TILT_SIN*ray[0]-CAMERA_TILT_COS*ray[2];
+    z=CAMERA_TILT_COS*ray[0]+CAMERA_TILT_SIN*ray[2];
+    if(z<.05f)return -1;
+    aligned[0]=x/z/.8540813798f;aligned[1]=-y/z/.4804207761f;
+    return 0;
+}
+void flight_safety_reset(FlightSafety *s) {memset(s,0,sizeof(*s));}
+
+static int pixels(const float ray[3],float xy[2])
+{
+    float z=CAMERA_TILT_COS*ray[0]+CAMERA_TILT_SIN*ray[2];
+    float x=-ray[1]/z,y=(CAMERA_TILT_SIN*ray[0]-CAMERA_TILT_COS*ray[2])/z;
+    float r2=x*x+y*y,radial=1+r2*(CAMERA_K1+r2*(CAMERA_K2+r2*CAMERA_K3));
+    if(z<.05f)return -1;
+    xy[0]=CAMERA_FX*(x*radial+2*CAMERA_P1*x*y+CAMERA_P2*(r2+2*x*x))+CAMERA_CX;
+    xy[1]=CAMERA_FY*(y*radial+CAMERA_P1*(r2+2*y*y)+2*CAMERA_P2*x*y)+CAMERA_CY;
+    return isfinite(xy[0]) && isfinite(xy[1])?0:-1;
+}
+/* Project onto one linear half-space J*w <= bound. Braking constraints take
+ * priority over the startup slew limiter; small commands cannot stop momentum. */
+static void constrain(float w[3],const float j[3],float bound)
+{
+    float dot=0,n=0;
+    for(int i=0;i<3;++i){dot+=j[i]*w[i];n+=j[i]*j[i];}
+    if(dot>bound && n>1e-8f)for(int i=0;i<3;++i)w[i]-=(dot-bound)*j[i]/n;
+}
+int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const float rates[3],
+                        const float uv[2],float lamp,int recovery,const float proposed[4],float out[4])
+{
+    float ray[3]={0,0,0},xy[2]={0,0},jac[2][3]={{0}},w[3],force,dt,ramp,margin;
+    if(!isfinite(lamp))return -1;
+    for(int i=0;i<4;++i)if(!isfinite(proposed[i]))return -1;
+    for(int i=0;i<3;++i)if(!isfinite(g[i]) || !isfinite(rates[i]))return -1;
+    if(!isfinite(uv[0]) || !isfinite(uv[1]) || -g[2]<.5f)return -1;
+    if(!s->active || now<s->last_ms || now-s->last_ms>250) {
+        flight_safety_reset(s);s->active=1;s->engaged_ms=now;s->last_ms=now;
+    }
+    dt=clip((now-s->last_ms)*.001f,0,.05f);
+    ramp=clip((now-s->engaged_ms)/(float)SAFETY_STARTUP_MS,0,1);
+    float norm=g[0]*g[0]+g[1]*g[1]+g[2]*g[2];
+    if(fabsf(norm-1)>0.02f)return -1;
+    force=(clip(proposed[0],-1,1)+1)*.5f*FLIGHT_MAX_THRUST_N;
+    for(int i=0;i<3;++i) {
+        float desired=recovery?(i==0?3*g[1]-.3f*rates[0]:
+                         i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
+        float limit=recovery?SAFETY_RATE_LIMIT:.25f+(SAFETY_RATE_LIMIT-.25f)*ramp;
+        w[i]=clip(desired,-limit,limit);
+        if(!recovery)w[i]=clip(w[i],s->previous_rates[i]-3*dt,s->previous_rates[i]+3*dt);
+    }
+    /* A bounded model-based level/tilt-compensated thrust command. It is not
+     * an altitude controller: no uncalibrated height/velocity is invented. */
+    if(recovery || ramp<1)force=fmaxf(force,FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1));
+    if(recovery)force=FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1);
+    if(!recovery) {
+        body_ray(uv,ray);
+        if(pixels(ray,xy))return -1;
+        for(int i=0;i<3;++i) {
+            float turned[3],axis[3]={0,0,0},pos[2];
+            memcpy(turned,ray,sizeof(turned));axis[i]=1;rotate(turned,axis,.001f);
+            if(pixels(turned,pos))return -1;
+            for(int j=0;j<2;++j)jac[j][i]=(pos[j]-xy[j])*1000;
+        }
+    }
+    margin=clip(16+lamp*.6f,28,100);
+    for(int pass=0;pass<6;++pass) {
+        float j[3];
+        /* Image constraints apply only with a current detection. During loss
+         * the stale ray must not override the deterministic level recovery. */
+        if(!recovery)for(int dim=0;dim<2;++dim) {
+            float high=(dim?480:640)-margin;
+            constrain(w,jac[dim],(high-xy[dim])/.18f);
+            for(int i=0;i<3;++i)j[i]=-jac[dim][i];
+            constrain(w,j,(xy[dim]-margin)/.18f);
+        }
+        float sin_tilt=sqrtf(g[0]*g[0]+g[1]*g[1]);
+        if(sin_tilt>1e-5f) {
+            float tilt=atan2f(sin_tilt,-g[2]);
+            float tilt_j[3]={-g[1]/sin_tilt,g[0]/sin_tilt,0};
+            constrain(w,tilt_j,(SAFETY_TILT_LIMIT-tilt)/.18f);
+        }
+        for(int i=0;i<3;++i)w[i]=clip(w[i],-SAFETY_RATE_LIMIT,SAFETY_RATE_LIMIT);
+    }
+    /* Check the full finite rotation, including lens distortion and the tilt
+     * cone. Scaling toward hold is feasible even at an already-clipped edge.
+     * This predicts commanded rotation only, not actuator delay or translation. */
+    for(int pass=0;pass<14;++pass) {
+        float predicted_g[3],predicted_ray[3],pos[2];
+        memcpy(predicted_g,g,sizeof(predicted_g));rotate(predicted_g,w,.18f);
+        int allowed=-predicted_g[2]>=fminf(-g[2],cosf(SAFETY_TILT_LIMIT))-1e-5f;
+        if(!recovery) {
+            memcpy(predicted_ray,ray,sizeof(predicted_ray));rotate(predicted_ray,w,.18f);
+            allowed=allowed && !pixels(predicted_ray,pos);
+            for(int dim=0;dim<2 && allowed;++dim) {
+                float low=fminf(margin,xy[dim]),high=fmaxf((dim?480:640)-margin,xy[dim]);
+                allowed=pos[dim]>=low-.1f && pos[dim]<=high+.1f;
+            }
+        }
+        if(allowed)break;
+        for(int i=0;i<3;++i)w[i]=pass==13?0:w[i]*.5f;
+    }
+    out[0]=clip(2*force/FLIGHT_MAX_THRUST_N-1,-1,1);s->limited=fabsf(out[0]-proposed[0])>1e-5f;
+    for(int i=0;i<3;++i) {
+        out[i+1]=w[i]/FLIGHT_MAX_RATE_RAD_S;
+        if(fabsf(out[i+1]-proposed[i+1])>1e-5f)s->limited=1;
+        s->previous_rates[i]=w[i];
+    }
+    s->last_ms=now;return 0;
+}

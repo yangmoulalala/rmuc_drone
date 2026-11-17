@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show the RV1103 camera and its detector result in a local MJPEG page."""
+"""View the running policy's shared camera and same-frame diagnostics over MJPEG."""
 
 import argparse
 import io
@@ -64,7 +64,8 @@ def nv12_to_rgb(frame, width=WIDTH, height=HEIGHT):
 
 
 def parse_header(line):
-    fields = line.decode("ascii").strip().split()
+    geometry, separator, debug = line.decode("ascii").strip().partition(" DEBUG1 ")
+    fields = geometry.split()
     if len(fields) not in (14, 28, 53) or fields[0] != "FRAME":
         raise ValueError("invalid frame header")
     frame_bytes = int(fields[13])
@@ -93,6 +94,10 @@ def parse_header(line):
             raise ValueError('unsupported camera geometry')
         meta['lamp_quads'] = list(map(float, fields[29:45]))
         meta['board_quad'] = list(map(float, fields[45:53]))
+    if separator:
+        meta['debug'] = json.loads(debug)
+        if not isinstance(meta['debug'], dict):
+            raise ValueError('invalid viewer debug metadata')
     return meta
 
 
@@ -111,6 +116,17 @@ def read_exact(channel, size):
 def make_jpeg(frame, meta):
     width, height = meta.get("width", WIDTH), meta.get("height", HEIGHT)
     rgb = nv12_to_rgb(frame, width, height)
+    if meta.get('debug') and width == 320:
+        # Transport a thumbnail, draw readable diagnostics at VGA on the PC.
+        # /raw.nv12 and /frame.json still describe the true 320-pixel payload.
+        rgb = rgb.repeat(2, axis=0).repeat(2, axis=1)
+        meta = dict(meta)
+        for key in ('x0', 'y0', 'x1', 'y1', 'cx', 'cy', 'lamp_length'):
+            meta[key] *= 2
+        for key in ('lamp_boxes', 'lamp_quads', 'board_quad'):
+            meta[key] = [value*2 for value in meta.get(key, [])]
+        meta['area'] *= 4
+        width, height = width*2, height*2
     rotation = meta.get('display_rotation_deg', 0)
     if rotation not in (0, 180):
         raise ValueError('unsupported display rotation')
@@ -153,6 +169,41 @@ def make_jpeg(frame, meta):
         label+=f"\nBoard outline (estimated)  angle {angle:.1f} deg"
     draw.rectangle((5, 5, 255, 61 if meta.get('board_quad') else 48), fill=(0, 0, 0))
     draw.multiline_text((9, 8), label, fill=(255, 255, 255), spacing=1)
+    debug = meta.get('debug')
+    if debug:
+        try:
+            font = ImageFont.truetype('DejaVuSansMono.ttf', 6 if width <= 320 else 12)
+        except OSError:
+            font = ImageFont.load_default()
+        control = debug['control_state']
+        colour = ((70, 235, 140) if control == 'policy_active' else
+                  (255, 200, 60) if control in ('policy_coasting', 'target_recovery') else (255, 110, 100))
+        uv, raw_uv = debug['uv'], debug['sensor_uv']
+        raw_xy = debug.get('sensor_xy', [meta['cx'], meta['cy']])
+        view_x, view_y = point(meta['cx'], meta['cy'])
+        position = (f"RAW xy {raw_xy[0]:.1f},{raw_xy[1]:.1f} | VIEW xy {view_x:.1f},{view_y:.1f}"
+                    if meta['valid'] else "RAW / VIEW xy unavailable")
+        ray = f"Policy uv {uv[0]:+.3f},{uv[1]:+.3f} | RAW uv {raw_uv[0]:+.3f},{raw_uv[1]:+.3f}" if meta['valid'] else 'Policy / RAW uv unavailable'
+        distance = f"{debug['range_m']:.3f}m" if debug['geometry_valid'] else '--'
+        lines = [
+            f"{debug['mode'].upper()} | {control} | ARM {debug['armed']} TAKEOVER {debug['override']} FS {debug['failsafe']} ANGLE {debug['angle']}",
+            f"Target {meta['valid']} geom {debug['geometry_valid']} | loss {debug['loss_ms']}ms / {debug['grace_ms']}ms | recover {debug['coasting']}",
+            position + f" | sensor {debug['sensor_roll_deg']} view {rotation}deg",
+            ray + ' | range ' + distance,
+            'Sent R/P/T/Y   ' + ' / '.join(map(str, debug['sent_rc'])) + f" | {debug['battery']:.2f}V",
+            'Plan R/P/Y/T   ' + ' / '.join(map(str, debug['proposal_rc'])) + f" | valid {debug['proposal_valid']}",
+            f"Att R/P/Y {debug['att'][0]:+.1f}/{debug['att'][1]:+.1f}/{debug['att'][2]:+.1f} | {debug['fps']:.1f} camera fps | age {debug['capture_age_ms']:.1f}ms",
+            f"MSP att/gyro {debug['attitude_age_ms']}/{debug['gyro_age_ms']}ms | TX {debug['rc_tx_count']} ACK {debug['rc_ack_count']} ERR {debug['rc_tx_errors']}",
+        ]
+        if 'safety_limited' in debug:
+            lines.append(f"Limit {debug['safety_limited']} latch {debug['loss_latched']} | FC snapshot {debug['snapshot_active']} #{debug['snapshot_count']}")
+        spacing = 9 if width <= 320 else 16
+        panel_height = len(lines)*spacing+8
+        top = max(70, height-panel_height)
+        panel = ImageDraw.Draw(image, 'RGBA')
+        panel.rectangle((0, top, width, height), fill=(0, 0, 0, 190))
+        for i, text in enumerate(lines):
+            panel.text((4, top+4+i*spacing), text, font=font, fill=(*colour, 255) if i == 0 else (240, 244, 248, 255))
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=82, optimize=True)
     return output.getvalue()
@@ -167,7 +218,7 @@ def run_reader(channel, state):
                 if not chunk:
                     raise OSError("Board camera stream closed")
                 line.extend(chunk)
-                if len(line) > 1024:
+                if len(line) > 4096:
                     raise ValueError("oversized frame header")
             if not line.startswith(b"FRAME "):
                 continue
@@ -195,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != '/rotate':
             self.send_error(404)
             return
-        # Display only: never change camera, policy or UART configuration.
+        # Display only. Never send camera, UART or policy commands from this UI.
         with self.state.condition:
             self.state.display_rotation_deg = 180-self.state.display_rotation_deg
         self.send_response(204)
@@ -215,10 +266,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path == "/status":
+            with self.state.condition:
+                debug = (self.state.meta or {}).get('debug', {})
             body = json.dumps({"frames": self.state.sequence,
                                "running": self.state.running,
                                "error": self.state.error,
                                "display_rotation_deg": self.state.display_rotation_deg,
+                               "debug": debug,
                                "age": round(time.monotonic()-self.state.last_frame, 1)}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -244,8 +298,11 @@ class Handler(BaseHTTPRequestHandler):
                     b"<p><button id='rotate' onclick=\"fetch('/rotate',{method:'POST'})\">Rotate 180&deg;</button> "
                     b"<span id='status'>Connecting camera...</span></p><img id='video' src='/mjpeg'>"
                     b"<script>setInterval(async()=>{try{let s=await(await fetch('/status')).json();"
-                    b"document.getElementById('status').textContent=s.error||"
-                    b"('Frames: '+s.frames+' | Last frame: '+s.age+'s ago | View rotation: '+s.display_rotation_deg+'deg');"
+                    b"let stale=s.age>1||!s.running;"
+                    b"document.getElementById('video').style.opacity=stale?'0.45':'1';"
+                    b"document.getElementById('status').style.color=stale?'#ff7777':'#ddd';"
+                    b"document.getElementById('status').textContent=(stale?'STALE | ':'')+(s.error||"
+                    b"('Frames: '+s.frames+' | Last frame: '+s.age+'s ago | View rotation: '+s.display_rotation_deg+'deg | '+(s.debug.mode||'shadow')+' | '+(s.debug.control_state||'')));"
                     b"}catch(e){}},1000);</script>")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -307,13 +364,17 @@ def main():
     parser.add_argument("--user", default="root")
     parser.add_argument("--password", default="luckfox")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--every", type=int, default=4,
-                        help="send every Nth camera frame (default: 4)")
+    parser.add_argument("--every", type=int, default=8,
+                        help="send every Nth camera frame (default: 8; about 8.75 viewer fps at 70 camera fps)")
+    parser.add_argument("--mode", choices=('viewer', 'shadow'), default='viewer',
+                        help='viewer attaches without stopping policy; shadow pauses policy for isolated camera work')
+    parser.add_argument('--full-resolution', action='store_true',
+                        help='transfer full 640x480 in viewer mode (higher board/SSH load); shadow is always full size')
     parser.add_argument('--rotation', type=int, choices=(0, 180), default=0,
                         help='initial display rotation only (default: 0; webpage button toggles 180 degrees)')
     args = parser.parse_args()
-    if args.every < 1:
-        parser.error("--every must be positive")
+    if args.every < 1 or args.every > 1000:
+        parser.error("--every must be between 1 and 1000")
 
     state = PreviewState(args.rotation)
     Handler.state = state
@@ -336,10 +397,20 @@ def main():
         client.connect(args.host, username=args.user, password=args.password,
                        timeout=8, banner_timeout=8, auth_timeout=8,
                        allow_agent=False, look_for_keys=False)
-        policy_was_running = remote_running(client)
-        if policy_was_running:
-            client.exec_command("/oem/drone/stop_policy.sh")[1].channel.recv_exit_status()
-        command = (f"/oem/drone/run_preview.sh {args.every} {remote_pid}")
+        if args.mode == 'viewer':
+            # This helper only reads RAM. Closing it cannot stop the policy.
+            command = f"echo $$ > {remote_pid}; exec /oem/drone/viewer_stream /tmp/drone-viewer.shm {args.every}" + (' full' if args.full_resolution else '')
+        else:
+            policy_was_running = remote_running(client)
+            if policy_was_running:
+                _, current, _ = client.exec_command('cat /tmp/drone-policy.status')
+                status = dict(line.split('=', 1) for line in current.read().decode().splitlines() if '=' in line)
+                if status.get('armed') != '0' or status.get('override_active') != '0':
+                    policy_was_running = False
+                    raise RuntimeError('Shadow preview requires disarmed and takeover off; use the default viewer to observe flight')
+                if client.exec_command("/oem/drone/stop_policy.sh")[1].channel.recv_exit_status():
+                    raise RuntimeError('Policy did not stop')
+            command = f"/oem/drone/run_preview.sh {args.every} {remote_pid}"
         _, stdout, stderr = client.exec_command(command)
         stdout.channel.settimeout(12)
         reader = threading.Thread(target=run_reader, args=(stdout.channel, state), daemon=True)
@@ -351,7 +422,8 @@ def main():
             raise RuntimeError("No first camera frame. " + state.error + " " + details)
         for label, url in addresses:
             print(f"Preview ({label}): {url}", flush=True)
-        print("First frame received. Ctrl-C stops preview and restores previous policy state.", flush=True)
+        print("First frame received. " + ("Viewer only: policy continues when this window closes."
+              if args.mode == 'viewer' else "Shadow preview: Ctrl-C restores previous policy state."), flush=True)
         server.timeout = 0.5
         while state.running:
             server.handle_request()
@@ -366,9 +438,12 @@ def main():
         state.close()
         server.server_close()
         try:
-            command = (f"if [ -f {remote_pid} ]; then kill -TERM $(cat {remote_pid}); fi; "
-                       f"i=0; while [ -f {remote_pid} ] && [ $i -lt 50 ]; do "
-                       "i=$((i + 1)); sleep 0.1; done")
+            command = f"if [ -f {remote_pid} ]; then kill -TERM $(cat {remote_pid}) 2>/dev/null || true; fi; "
+            if args.mode == 'viewer':
+                command += f"rm -f {remote_pid}"
+            else:
+                command += (f"i=0; while [ -f {remote_pid} ] && [ $i -lt 50 ]; do "
+                            "i=$((i + 1)); sleep 0.1; done")
             client.exec_command(command)[1].channel.recv_exit_status()
             if stdout:
                 stdout.channel.close()

@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+#define MSP2_DRONE_STATE_SNAPSHOT 0x2F30
+#define MSP_SNAPSHOT_PENDING 8
+#define MSP_GYRO_HISTORY 32
+#define MSP_SNAPSHOT_TIMEOUT_MS 60
+
+typedef struct { uint32_t id; uint64_t sent_ms; } MspSnapshotRequest;
+typedef struct { uint64_t time_ms; float rates[3]; } MspGyroSample;
+
 typedef struct {
     int fd;
     uint8_t state;
@@ -16,6 +24,17 @@ typedef struct {
     uint8_t checksum;
     uint8_t payload[256];
     uint64_t last_rx_ms;
+    uint64_t last_snapshot_ms;
+    uint32_t snapshot_next_id;
+    MspSnapshotRequest snapshot_pending[MSP_SNAPSHOT_PENDING];
+    unsigned snapshot_requests, snapshot_timeouts;
+    MspGyroSample gyro_history[MSP_GYRO_HISTORY];
+    unsigned gyro_history_count;
+    uint32_t snapshot_fc_us;
+    unsigned snapshot_count, snapshot_rejected, snapshot_resets;
+    uint32_t snapshot_attitude_age_us, snapshot_gyro_age_us;
+    unsigned snapshot_rtt_ms;
+    int snapshot_supported;
     uint64_t last_attitude_ms;
     uint64_t last_imu_ms;
     uint64_t last_modes_ms;
@@ -24,10 +43,6 @@ typedef struct {
     float roll_deg;
     float pitch_deg;
     float yaw_deg;
-    float prev_roll_deg;
-    float prev_pitch_deg;
-    float prev_yaw_deg;
-    uint64_t prev_attitude_ms;
     float rates_rad_s[3];
     int imu_valid;
     uint8_t box_ids[64];
@@ -44,6 +59,7 @@ typedef struct {
     int rc_map_count;
     uint64_t last_rc_ms;
     unsigned replies;
+    unsigned attitude_count, imu_count;
     unsigned errors;
     unsigned rc_ack_count;
     uint64_t last_rc_ack_ms;

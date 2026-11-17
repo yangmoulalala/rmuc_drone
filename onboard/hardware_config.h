@@ -7,6 +7,9 @@
 #define CAMERA_TILT_DEG 14.0f
 #define CAMERA_TILT_SIN 0.2419218956f
 #define CAMERA_TILT_COS 0.9702957263f
+/* RAW image is upright with the FC/body level (confirmed in Viewer at 0 deg).
+ * Preserve rectified right+/up+ uv; display rotation is independent. */
+#define CAMERA_SENSOR_ROLL_DEG 0
 #define HARDWARE_MASS_KG 0.110f
 #define CAMERA_OFFSET_X_M 0.025f
 #define CAMERA_OFFSET_Z_M 0.020f

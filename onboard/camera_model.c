@@ -5,6 +5,17 @@
 #include <stdio.h>
 #include <string.h>
 
+void camera_sensor_to_policy_uv(const float sensor_uv[2], float policy_uv[2])
+{
+#if CAMERA_SENSOR_ROLL_DEG == 180
+    policy_uv[0]=-sensor_uv[0]; policy_uv[1]=-sensor_uv[1];
+#elif CAMERA_SENSOR_ROLL_DEG == 0
+    policy_uv[0]=sensor_uv[0]; policy_uv[1]=sensor_uv[1];
+#else
+#error "Unsupported camera sensor roll"
+#endif
+}
+
 static void project(const CameraModel *m, float x, float y, float p[2], float j[3])
 {
     const float *d=m->distortion;
@@ -94,6 +105,29 @@ int camera_model_load(CameraModel *model,const char *path,const char *mode,int w
        strcmp(source_mode,mode) || strcmp(stage,"bench") ||
        candidate.width!=width || candidate.height!=height || camera_model_validate(&candidate))return -1;
     *model=candidate;
+    return 0;
+}
+
+int camera_model_policy_approval(const CameraModel *model,const char *path,
+                                 const char *mode,const char *policy_id)
+{
+    char magic[32],source_mode[16],camera_hash[65],approved_policy[128],extra;
+    int width,height,count,trailing;
+    FILE *file;
+    if(!path || !policy_id || !camera_model_matches_hardware(model) ||
+       camera_model_validate(model))return -1;
+    file=fopen(path,"r");
+    if(!file)return -1;
+    count=fscanf(file,"%31s %15s %d %d %64s %127s",magic,source_mode,
+                 &width,&height,camera_hash,approved_policy);
+    trailing=fscanf(file," %c",&extra);
+    fclose(file);
+    /* The hash names the compiled, numerically checked calibration contract.
+     * Deployment separately verifies the exact board calibration file hash. */
+    if(count!=6 || trailing!=EOF || strcmp(magic,"DRONE_CAMERA_POLICY_V1") ||
+       (strcmp(source_mode,"raw10") && strcmp(source_mode,"nv12")) ||
+       strcmp(source_mode,mode) || width!=model->width || height!=model->height ||
+       strcmp(camera_hash,CAMERA_MODEL_SHA256) || strcmp(approved_policy,policy_id))return -1;
     return 0;
 }
 

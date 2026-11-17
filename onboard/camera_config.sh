@@ -12,6 +12,7 @@ esac
 set -- --device "$CAMERA_DEVICE" --pixel-format "$CAMERA_MODE" --policy-hz 70 --rc-hz 70
 camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_640x480
 camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_640x480
+camera_policy_approval_file=/oem/drone/camera_policy_approval_${CAMERA_MODE}_640x480
 if [ -e "$camera_model_file" ]; then
     # The runtime validates version, capture mode, dimensions and bench stage.
     # A malformed candidate fails startup instead of falling back to old values.
@@ -23,4 +24,8 @@ elif [ -r "$camera_intrinsics_file" ]; then
         echo 'camera_intrinsics must contain: fx fy cx cy (pixels, current mode)' >&2; exit 2;
     }
     set -- "$@" --fx "$camera_fx" --fy "$camera_fy" --cx "$camera_cx" --cy "$camera_cy"
+fi
+if [ -e "$camera_policy_approval_file" ]; then
+    # An invalid approval fails startup; it never silently grants another model.
+    set -- "$@" --camera-policy-approval "$camera_policy_approval_file"
 fi

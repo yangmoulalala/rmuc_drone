@@ -10,12 +10,14 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "msp.h"
+#include "fc_link.h"
 #include "obs.h"
 #include "policy_runtime.h"
 #include "vision.h"
@@ -23,8 +25,11 @@
 #include "raw10.h"
 #include "flight_control.h"
 #include "flight_policy.h"
+#include "flight_safety.h"
 #include "camera_model.h"
 #include "thrust_map.h"
+#include "flight_recorder.h"
+#include "viewer_ipc.h"
 
 #define BUFFER_COUNT 3
 #define FRAME_BYTES (VISION_WIDTH * VISION_HEIGHT * 3 / 2)
@@ -51,6 +56,9 @@ typedef struct {
     const char *device;
     const char *uart;
     const char *log_path;
+    const char *flight_log_path;
+    const char *viewer_shm_path;
+    int viewer_every;
     const char *status_path;
     const char *input_path;
     const char *dump_invalid_path;
@@ -66,6 +74,7 @@ typedef struct {
     unsigned intrinsics_mask;
     float fx,fy,cx,cy;
     const char *camera_model_path;
+    const char *camera_policy_approval_path;
 } Options;
 
 enum { OUTPUT_SHADOW = 0, OUTPUT_NEUTRAL = 1, OUTPUT_POLICY = 2 };
@@ -289,6 +298,9 @@ static void defaults(Options *opt)
     opt->device = "/dev/video12";
     opt->uart = "/dev/ttyS4";
     opt->log_path = "/tmp/drone-shadow.log";
+    opt->flight_log_path = NULL;
+    opt->viewer_shm_path = NULL;
+    opt->viewer_every = 4;
     opt->status_path = "/tmp/drone-shadow.status";
     opt->input_path = NULL;
     opt->dump_invalid_path = NULL;
@@ -301,6 +313,7 @@ static void defaults(Options *opt)
     opt->output_mode = OUTPUT_SHADOW;
     opt->raw10=0;opt->intrinsics_mask=0;
     opt->camera_model_path=NULL;
+    opt->camera_policy_approval_path=NULL;
     opt->policy_hz=70;opt->rc_hz=70;
     /* Legacy values are diagnostic placeholders in RAW mode until calibrated. */
     opt->fx=1498.6873719f*VISION_WIDTH/2560.0f;
@@ -337,8 +350,12 @@ static int parse_options(int argc, char **argv, Options *opt)
         else if (!strcmp(argv[i], "--cx") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cx))return -1;opt->intrinsics_mask|=4;}
         else if (!strcmp(argv[i], "--cy") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cy))return -1;opt->intrinsics_mask|=8;}
         else if (!strcmp(argv[i], "--camera-model") && i+1<argc) opt->camera_model_path=argv[++i];
+        else if (!strcmp(argv[i], "--camera-policy-approval") && i+1<argc) opt->camera_policy_approval_path=argv[++i];
         else if (!strcmp(argv[i], "--uart") && i + 1 < argc) opt->uart = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) opt->log_path = argv[++i];
+        else if (!strcmp(argv[i], "--flight-log") && i + 1 < argc) opt->flight_log_path = argv[++i];
+        else if (!strcmp(argv[i], "--viewer-shm") && i + 1 < argc) opt->viewer_shm_path = argv[++i];
+        else if (!strcmp(argv[i], "--viewer-every") && i + 1 < argc) opt->viewer_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--status") && i + 1 < argc) opt->status_path = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc) opt->input_path = argv[++i];
         else if (!strcmp(argv[i], "--dump-invalid") && i + 1 < argc) opt->dump_invalid_path = argv[++i];
@@ -362,6 +379,7 @@ static int parse_options(int argc, char **argv, Options *opt)
     }
     if (opt->log_every < 1) opt->log_every = 1;
     if (opt->stream_every < 0) opt->stream_every = 0;
+    if (opt->viewer_every<1 || opt->viewer_every>1000) return -1;
     return 0;
 }
 
@@ -433,16 +451,25 @@ int main(int argc, char **argv)
     Options opt;
     Capture capture;
     MspClient msp;
+    FcLink link;
+    FcLinkStats link_stats={0};
+    int have_link=0;
     VisionConfig vision_cfg;
     VisionDetection detection;
     FlightPolicy flight_policy;
+    FlightAlignment alignment={0};
+    FlightSafety safety={0};
+    float aligned_uv[2]={0,0},aligned_gravity[3]={0,0,-1},safe_action[4]={-1,0,0,0};
+    int alignment_valid=0;
+    TargetGuard target_guard;
+    int last_control_session=-1;
     CameraModel camera_model;
     int camera_model_loaded=0,camera_geometry_valid=0;
+    int camera_policy_approved=0;
     FILE *log;
     uint64_t started, last_status_ms;
     double next_policy_us=0,next_rc_us=0;
-    uint64_t next_telemetry_ms=0,last_rc_query_ms=0,valid_since_ms=0;
-    unsigned telemetry_turn=0,policy_count=0;
+    unsigned policy_count=0;
     int policy_valid=0;
     uint64_t last_rc_tx_us=0;
     float frame_processing_ms=0,frame_processing_max_ms=0;
@@ -455,10 +482,19 @@ int main(int argc, char **argv)
     unsigned frame_number = 0;
     float fps = 0.0f;
     int have_capture = 0, have_msp = 0;
-    int output_enabled = 0, valid_streak = 0;
+    int output_enabled = 0;
     int dumped_invalid = 0;
     const char *block_reason="starting";
+    const char *last_logged_state=NULL;
+    const char *control_state="starting";
+    FlightRecorder recorder;
+    ViewerPublisher viewer;
+    uint64_t last_flight_record_ms=0;
+    int previous_flight=-1,previous_valid=-1,previous_geometry=-1;
+    const char *previous_flight_state=NULL;
+    char boot_id[64]="unknown";
     unsigned rc_tx_count=0,rc_tx_errors=0;
+    uint16_t last_sent_rc[8]={1500,1500,1000,1500,1000,1000,1000,1000};
     uint16_t baseline_aux[4] = {1000, 1000, 1000, 1000};
     const char *output_name;
     uint8_t input_frame[FRAME_BYTES],converted_frame[FRAME_BYTES];
@@ -488,6 +524,13 @@ int main(int argc, char **argv)
         }
         camera_model_loaded=1;
     }
+    if(opt.camera_policy_approval_path) {
+        if(!camera_model_loaded || camera_model_policy_approval(&camera_model,
+                opt.camera_policy_approval_path,opt.raw10?"raw10":"nv12",policy_identity())) {
+            fprintf(stderr,"invalid/mismatched camera policy approval\n");return 2;
+        }
+        camera_policy_approved=1;
+    }
     raw10_init();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -495,14 +538,29 @@ int main(int argc, char **argv)
     vision_cfg.board_width_m = opt.target_width_m;
     vision_cfg.board_height_m = opt.target_height_m;
     vision_cfg.lamp_length_m = opt.lamp_length_m;
-    /* Bench candidates enable geometry diagnostics, never policy authorization. */
-    camera_calibrated=opt.intrinsics_mask==15 && !camera_model_loaded;
+    /* Calibration loading and explicit policy approval are separate decisions. */
+    camera_calibrated=camera_policy_approved || (opt.intrinsics_mask==15 && !camera_model_loaded);
     flight_policy_reset(&flight_policy);
+    target_guard_reset(&target_guard);
     memset(&msp, 0, sizeof(msp));
     msp.fd = -1;
     output_name = opt.output_mode == OUTPUT_POLICY ? "policy" :
                   (opt.output_mode == OUTPUT_NEUTRAL ? "neutral" : "shadow");
 
+    /* Fork before opening hardware: the recorder owns only its socket/file. */
+    if (flight_recorder_start(&recorder,opt.flight_log_path))
+        perror("flight recorder start");
+    if (viewer_publisher_open(&viewer,opt.viewer_shm_path))
+        perror("viewer publisher start");
+    /* Normal CFS scheduling, with control preferred over SSH/viewer work.
+     * No real-time scheduling: kernel/camera/serial tasks remain schedulable. */
+    if (opt.output_mode==OUTPUT_POLICY && opt.viewer_shm_path &&
+        setpriority(PRIO_PROCESS,0,-10))perror("policy scheduling priority");
+    {
+        FILE *boot=fopen("/proc/sys/kernel/random/boot_id","r");
+        if (boot) { if (!fgets(boot_id,sizeof(boot_id),boot)) strcpy(boot_id,"unknown"); fclose(boot); }
+        boot_id[strcspn(boot_id,"\r\n")]=0;
+    }
     log = open_log(opt.log_path);
     if (!log) { perror(opt.log_path); return 1; }
     setvbuf(log, NULL, _IOLBF, 0);
@@ -542,8 +600,14 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            if (opt.output_mode != OUTPUT_SHADOW && msp.rc_count >= 8 &&
-                valid_primary_map(&msp)) {
+            if(fc_link_start(&link,&msp)==0) {
+                have_link=1;
+                for(int attempt=0;attempt<50 && !msp.snapshot_count;++attempt) {
+                    usleep(10000);fc_link_read(&link,&msp,&link_stats);
+                }
+            }
+            if (opt.output_mode != OUTPUT_SHADOW && have_link && msp.snapshot_count &&
+                msp.attitude_valid && msp.imu_valid && msp.rc_count >= 8 && valid_primary_map(&msp)) {
                 int i;
                 output_enabled = 1;
                 for (i = 0; i < 4; ++i) baseline_aux[i] = msp.rc[4 + i];
@@ -565,8 +629,9 @@ int main(int argc, char **argv)
             msp.rc_map[0], msp.rc_map[1], msp.rc_map[2], msp.rc_map[3],
             output_enabled);
     if (opt.output_mode != OUTPUT_SHADOW && !output_enabled) {
-        fprintf(log, "{\"event\":\"output_refused\",\"reason\":\"no_valid_rc_readback\"}\n");
+        fprintf(log, "{\"event\":\"output_refused\",\"reason\":\"required_snapshot_or_rc_readback_missing\"}\n");
         if(have_capture)capture_close(&capture);
+        if(have_link)fc_link_stop(&link,&msp);
         if(have_msp)msp_close(&msp);
         if(log!=stdout)fclose(log);
         return 1;
@@ -578,6 +643,7 @@ int main(int argc, char **argv)
         unsigned buffer_index = 0;
         uint64_t now;
         float uv[2] = {0.0f, 0.0f};
+        float sensor_uv[2] = {0.0f, 0.0f};
         float gravity[3] = {0.0f, 0.0f, -1.0f};
         float rates[3] = {0.0f, 0.0f, 0.0f};
         uint64_t frame_started_us=0;
@@ -591,21 +657,6 @@ int main(int argc, char **argv)
             data = input_frame;
             bytes = FRAME_BYTES;
         } else {
-            if (have_msp) {
-                msp_poll(&msp);
-                uint64_t request_ms=monotonic_ms();
-                if(request_ms>=next_telemetry_ms) {
-                    static const uint16_t requests[25]={
-                        113,102,108,102,0x2002,113,108,102,111,108,
-                        113,102,108,125,102,113,108,102,0x2002,108,
-                        113,102,108,0x2060,102};
-                    if(!msp.box_count)msp_send_request(&msp,119);
-                    else msp_send_request(&msp,requests[telemetry_turn++%25]);
-                    /* Stock iNAV services one MSP command per 100 Hz serial tick.
-                     * Leave room for 70 RC + ~24 telemetry + 1 readback/s. */
-                    next_telemetry_ms=request_ms+40;
-                }
-            }
             rc = capture_frame(&capture, &data, &bytes, &buffer_index);
             if (rc != 0) {
                 fprintf(log, "{\"event\":\"camera_error\",\"code\":%d,\"errno\":%d}\n", rc, errno);
@@ -671,28 +722,35 @@ int main(int argc, char **argv)
             float rx=(detection.cx-opt.cx)/opt.fx,ry=(detection.cy-opt.cy)/opt.fy;
             z_est*=sqrtf(1.0f+rx*rx+ry*ry);
         }
-        valid_streak = camera_geometry_valid ? valid_streak + 1 : 0;
-        if(!camera_geometry_valid)valid_since_ms=0;
-        else if(!valid_since_ms)valid_since_ms=monotonic_ms();
+        /* K/D and detector geometry remain in raw pixel coordinates. Apply the
+         * configured sensor roll once; the current upright sensor uses 0 deg.
+         * Viewer display rotation never enters policy observations. */
+        sensor_uv[0]=uv[0]; sensor_uv[1]=uv[1];
+        camera_sensor_to_policy_uv(sensor_uv,uv);
+        target_guard_observe(&target_guard,monotonic_ms(),camera_geometry_valid,opt.raw10?160:0);
         if (stream_frame(data, frame_number + 1, opt.stream_every, &detection) != 0) {
             fprintf(log, "{\"event\":\"stream_error\"}\n");
             if (have_capture && !opt.raw10) capture_release(&capture, buffer_index);
             break;
         }
-        if (have_capture && !opt.raw10) capture_release(&capture, buffer_index);
-
-        if (have_msp) {
-            msp_poll(&msp);
+        if (have_link) {
+            fc_link_read(&link,&msp,&link_stats);
             if (msp.attitude_valid) {
                 flight_gravity(msp.roll_deg,msp.pitch_deg,gravity);
                 memcpy(rates, msp.rates_rad_s, sizeof(rates));
             }
         }
 
-        policy_due=!opt.raw10 || rate_due(monotonic_us(),&next_policy_us,opt.policy_hz);
+        {
+            uint64_t clock_ms=monotonic_ms();
+            uint64_t image_ms=have_capture && capture.timestamp_monotonic?capture.timestamp_us/1000:clock_ms;
+            alignment_valid=have_msp && flight_align(&alignment,&msp,clock_ms,image_ms,uv,aligned_gravity,aligned_uv)==0;
+            if(!alignment_valid) {memcpy(aligned_gravity,gravity,sizeof(gravity));memcpy(aligned_uv,uv,sizeof(uv));}
+        }
+        policy_due=rate_due(monotonic_us(),&next_policy_us,opt.policy_hz);
         if(policy_due) {
             policy_valid=flight_policy_step(&flight_policy,&msp,monotonic_us()*1e-6,
-                                           gravity,rates,uv,camera_geometry_valid,z_est,action)==0;
+                                           aligned_gravity,rates,aligned_uv,camera_geometry_valid,z_est,action)==0;
             policy_to_command(action, FLIGHT_MAX_THRUST_N, FLIGHT_MAX_RATE_RAD_S, command);
             proposal_valid=policy_valid && !flight_mapping_block_reason(&msp,monotonic_ms()) &&
                 !flight_map_action(&msp,action,proposal_rc,proposal_applied);
@@ -706,47 +764,76 @@ int main(int argc, char **argv)
             const float *requested_action;
             float mapped_action[4];
             uint16_t semantic[4] = {1500, 1500, 1500, 1000};
-            block_reason=control_block_reason(&msp,valid_streak,monotonic_ms(),camera_calibrated);
+            int session=msp_mode_active(&msp,0) | (msp_mode_active(&msp,50)<<1) |
+                        (msp_mode_active(&msp,27)<<2);
+            if(session!=last_control_session) {target_guard_rearm(&target_guard);flight_safety_reset(&safety);}
+            last_control_session=session;
+            /* Evaluate every non-visual guard during grace as well. */
+            block_reason=control_block_reason(&msp,5,monotonic_ms(),camera_calibrated);
             if(detection.valid && !camera_geometry_valid)block_reason="camera_geometry_invalid";
-            if(!block_reason && opt.raw10 && monotonic_ms()-valid_since_ms<160)
-                block_reason="target_not_stable";
             if(!block_reason)block_reason=flight_mapping_block_reason(&msp,monotonic_ms());
             if(!block_reason && !policy_valid)block_reason="policy_invalid";
+            if(!block_reason && !alignment_valid)block_reason="observation_alignment_invalid";
             if(!block_reason && have_capture && capture.timestamp_monotonic &&
-               monotonic_us()>capture.timestamp_us+250000)block_reason="capture_stale";
+               monotonic_us()>capture.timestamp_us+120000)block_reason="capture_stale";
+            if(block_reason)target_guard_disengage(&target_guard);
+            else block_reason=target_guard_block_reason(&target_guard);
             if(msp.rc_count>=8)
                 for(i=0;i<4;++i)baseline_aux[i]=msp.rc[4+i];
             for (i = 0; i < 4; ++i) rc_sent[4 + i] = baseline_aux[i];
             rc_sent[0] = 1500; rc_sent[1] = 1500; rc_sent[2] = 1500; rc_sent[3] = 1000;
+            /* Only reset the safety state on hard-failure or mode-change blocks.
+             * Visual-only interruptions (not_stable, loss_latched, angle_mode_conflict)
+             * must NOT reset: they fire on nearly every other frame during a typical
+             * approach (target_recovery occupies ~40 % of override time), so resetting
+             * on each one keeps the 600 ms startup ramp from ever completing and
+             * permanently clamps the pitch forward rate to 0.25 rad/s -- the drone
+             * can back up but cannot advance. */
+            if(block_reason &&
+               strcmp(block_reason,"target_not_stable") &&
+               strcmp(block_reason,"target_loss_latched") &&
+               strcmp(block_reason,"angle_mode_conflict"))
+                flight_safety_reset(&safety);
+            /* During visual-only blocks (not_stable, loss_latched, angle_mode_conflict),
+             * substitute a tilt-compensated hover thrust for the bare minimum.
+             * Hard-failure blocks (failsafe, battery, manual, stale) keep 1000. */
+            if(block_reason && output_enabled && alignment_valid &&
+               -aligned_gravity[2] > 0.5f &&
+               msp.battery_volts > 2.5f && isfinite(msp.battery_volts) &&
+               (!strcmp(block_reason,"target_not_stable") ||
+                !strcmp(block_reason,"target_loss_latched") ||
+                !strcmp(block_reason,"angle_mode_conflict"))) {
+                float hover_n = FLIGHT_MASS_KG * 9.81f /
+                                fminf(1.0f, fmaxf(0.65f, -aligned_gravity[2]));
+                float hover_rc = candidate_thrust_rc_us(hover_n, msp.battery_volts);
+                if(isfinite(hover_rc) && hover_rc >= 1000.0f && hover_rc <= 2000.0f)
+                    semantic[3] = (uint16_t)(hover_rc + 0.5f);
+            }
             if (opt.output_mode == OUTPUT_POLICY && !block_reason) {
-                if(flight_map_action(&msp,action,semantic,mapped_action)) {
+                if(flight_safety_apply(&safety,monotonic_ms(),aligned_gravity,rates,aligned_uv,
+                       detection.lamp_length_px,target_guard_coasting(&target_guard),action,safe_action) ||
+                   flight_map_action(&msp,safe_action,semantic,mapped_action)) {
                     block_reason="command_invalid";
+                    target_guard_disengage(&target_guard);
                     semantic[0]=semantic[1]=semantic[2]=1500;semantic[3]=1000;
                 }
             }
             if (output_enabled) map_primary_channels(&msp, semantic, rc_sent);
             requested_action=opt.output_mode==OUTPUT_POLICY && !block_reason ? mapped_action : stopped;
-            if(output_enabled && !opt.raw10) {
-                /* Preserve the legacy 25 FPS / two RC refreshes per frame path. */
-                int burst;
-                for(burst=0;burst<2;++burst) {
-                    if(msp_set_raw_rc(&msp,rc_sent)==0) {
-                        ++rc_tx_count;
-                        memcpy(sent_action,requested_action,sizeof(sent_action));
-                        last_rc_tx_us=monotonic_us();
-                    } else ++rc_tx_errors;
-                    usleep(4000);msp_poll(&msp);
-                }
-            } else if(output_enabled && rate_due(monotonic_us(),&next_rc_us,opt.rc_hz)) {
-                if(msp_set_raw_rc(&msp,rc_sent)==0) {
+            if(output_enabled && rate_due(monotonic_us(),&next_rc_us,opt.rc_hz)) {
+                if(fc_link_send_rc(&link,rc_sent)==0) {
                     ++rc_tx_count;
+                    memcpy(last_sent_rc,rc_sent,sizeof(last_sent_rc));
                     memcpy(sent_action,requested_action,sizeof(sent_action));
                     last_rc_tx_us=monotonic_us();
-                }
-                else ++rc_tx_errors;
+                    if(opt.output_mode==OUTPUT_POLICY && !block_reason)target_guard_sent(&target_guard);
+                } else ++rc_tx_errors;
             }
             if(policy_due)flight_policy_sent(&flight_policy,sent_action);
+            memcpy(rc_sent,last_sent_rc,sizeof(last_sent_rc));
         }
+        control_state=block_reason?block_reason:
+            (target_guard_coasting(&target_guard)?"target_recovery":"policy_active");
         frame_processing_ms=(monotonic_us()-frame_started_us)/1000.0f;
         if(frame_processing_ms>frame_processing_max_ms)frame_processing_max_ms=frame_processing_ms;
 
@@ -754,7 +841,80 @@ int main(int argc, char **argv)
         if(now>started)fps=1000.0f*(frame_number+1)/(now-started);
         ++frame_number;
 
-        if (frame_number % (unsigned)opt.log_every == 0 || opt.input_path) {
+        if (viewer.shared && frame_number%(unsigned)opt.viewer_every==0) {
+            char debug[2048];
+            int length=snprintf(debug,sizeof(debug),
+                "{\"mode\":\"%s\",\"policy_id\":\"%s\",\"t_ms\":%llu,\"fps\":%.2f,"
+                "\"control_state\":\"%s\",\"output_enabled\":%d,\"geometry_valid\":%d,"
+                "\"armed\":%d,\"override\":%d,\"angle\":%d,\"failsafe\":%d,"
+                "\"uv\":[%.5f,%.5f],\"sensor_uv\":[%.5f,%.5f],\"sensor_roll_deg\":%d,"
+                "\"sensor_size\":[%d,%d],\"sensor_xy\":[%.3f,%.3f],"
+                "\"range_m\":%.4f,\"loss_ms\":%lld,\"coasting\":%d,\"grace_ms\":%d,"
+                "\"att\":[%.1f,%.1f,%.1f],\"sent_rc\":[%u,%u,%u,%u],"
+                "\"proposal_rc\":[%u,%u,%u,%u],\"proposal_valid\":%d,\"battery\":%.3f,"
+                "\"capture_age_ms\":%.2f,\"attitude_age_ms\":%llu,\"gyro_age_ms\":%llu,"
+                "\"rc_tx_count\":%u,\"rc_tx_errors\":%u,\"rc_ack_count\":%u,\"recorder_dropped\":%u,"
+                "\"safety_limited\":%d,\"loss_latched\":%d,\"snapshot_active\":%d,\"snapshot_count\":%u}",
+                output_name,policy_identity(),(unsigned long long)(now-started),fps,control_state,
+                output_enabled,camera_geometry_valid,msp_mode_active(&msp,0),msp_mode_active(&msp,50),
+                msp_mode_active(&msp,1),msp_mode_active(&msp,27),uv[0],uv[1],sensor_uv[0],sensor_uv[1],
+                CAMERA_SENSOR_ROLL_DEG,VISION_WIDTH,VISION_HEIGHT,detection.cx,detection.cy,
+                z_est,target_guard_loss_ms(&target_guard,now),
+                target_guard_coasting(&target_guard),TARGET_LOSS_GRACE_MS,msp.roll_deg,msp.pitch_deg,msp.yaw_deg,
+                rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],proposal_rc[0],proposal_rc[1],proposal_rc[2],proposal_rc[3],
+                proposal_valid,msp.battery_volts,have_capture && capture.timestamp_monotonic ?
+                ((double)monotonic_us()-(double)capture.timestamp_us)/1000.0 : -1.0,
+                (unsigned long long)(msp.last_attitude_ms?now-msp.last_attitude_ms:0),
+                (unsigned long long)(msp.last_imu_ms?now-msp.last_imu_ms:0),
+                rc_tx_count,rc_tx_errors,msp.rc_ack_count,recorder.dropped,
+                safety.limited,target_guard.loss_latched,msp.last_snapshot_ms && now-msp.last_snapshot_ms<200,msp.snapshot_count);
+            if(length>0 && length<(int)sizeof(debug))viewer_publish(&viewer,data,frame_number,&detection,debug);
+        }
+        /* NV12 data belongs to DMA until publication has copied it. RAW input
+         * was already released after conversion into our owned buffer. */
+        if (have_capture && !opt.raw10) capture_release(&capture, buffer_index);
+
+        if (opt.flight_log_path) {
+            int in_flight=msp_mode_active(&msp,0);
+            int changed=!previous_flight_state || strcmp(previous_flight_state,control_state) ||
+                previous_valid!=detection.valid || previous_geometry!=camera_geometry_valid || previous_flight!=in_flight;
+            /* Baseline, flight at 10 Hz, every loss/recovery/state change, and
+             * the exit sample. Disarmed idle never rolls away flight evidence. */
+            if (previous_flight<0 || ((in_flight || previous_flight) &&
+                (changed || now-last_flight_record_ms>=100))) {
+                char record[FLIGHT_RECORD_BYTES];
+                int length=snprintf(record,sizeof(record),
+                    "{\"boot_id\":\"%s\",\"pid\":%ld,\"t_ms\":%llu,\"frame\":%u,"
+                    "\"control_state\":\"%s\",\"valid\":%d,\"geometry\":%d,\"xy\":[%.1f,%.1f],"
+                    "\"box\":[%d,%d,%d,%d],\"lamp_px\":%.2f,\"z\":%.3f,"
+                    "\"att\":[%.1f,%.1f,%.1f],\"armed\":%d,\"override\":%d,\"failsafe\":%d,"
+                    "\"loss_ms\":%lld,\"coasting\":%d,\"sent_rc\":[%u,%u,%u,%u],"
+                    "\"proposal_rc\":[%u,%u,%u,%u],\"battery\":%.3f,\"capture_age_ms\":%.2f,"
+                    "\"uv\":[%.4f,%.4f],\"sensor_roll_deg\":%d,\"recorder_dropped\":%u,"
+                    "\"gyro\":[%.3f,%.3f,%.3f],\"attitude_age_ms\":%llu,\"gyro_age_ms\":%llu,"
+                    "\"aligned_uv\":[%.4f,%.4f],\"alignment_valid\":%d,\"safety_limited\":%d,\"loss_latched\":%d,\"snapshot_n\":%u,\"snapshot_rtt_ms\":%u,\"rc_tx_us\":%llu}\n",
+                    boot_id,(long)getpid(),(unsigned long long)(now-started),frame_number,
+                    control_state,detection.valid,camera_geometry_valid,detection.cx,detection.cy,
+                    detection.x0,detection.y0,detection.x1,detection.y1,detection.lamp_length_px,z_est,
+                    msp.roll_deg,msp.pitch_deg,msp.yaw_deg,msp_mode_active(&msp,0),msp_mode_active(&msp,50),
+                    msp_mode_active(&msp,27),target_guard_loss_ms(&target_guard,now),target_guard_coasting(&target_guard),
+                    rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],proposal_rc[0],proposal_rc[1],proposal_rc[2],proposal_rc[3],
+                    msp.battery_volts,have_capture && capture.timestamp_monotonic ?
+                    ((double)monotonic_us()-(double)capture.timestamp_us)/1000.0 : -1.0,
+                    uv[0],uv[1],CAMERA_SENSOR_ROLL_DEG,recorder.dropped,
+                    rates[0],rates[1],rates[2],(unsigned long long)(now-msp.last_attitude_ms),
+                    (unsigned long long)(now-msp.last_imu_ms),aligned_uv[0],aligned_uv[1],alignment_valid,safety.limited,target_guard.loss_latched,
+                    msp.snapshot_count,msp.snapshot_rtt_ms,(unsigned long long)last_rc_tx_us);
+                if (length>0 && length<(int)sizeof(record)) flight_recorder_submit(&recorder,record);
+                else ++recorder.dropped;
+                last_flight_record_ms=now;
+            }
+            previous_flight=in_flight; previous_valid=detection.valid;
+            previous_geometry=camera_geometry_valid; previous_flight_state=control_state;
+        }
+
+        if (frame_number % (unsigned)opt.log_every == 0 || opt.input_path ||
+            !last_logged_state || strcmp(last_logged_state,control_state)) {
             log = rotate_log(log, opt.log_path);
             if (!log) break;
             fprintf(log,
@@ -763,23 +923,32 @@ int main(int argc, char **argv)
                 "\"valid\":%d,\"quad\":%d,\"cx\":%.2f,\"cy\":%.2f,"
                 "\"box\":[%d,%d,%d,%d],\"area\":%d,\"fill\":%.3f,"
                 "\"yellow\":%.3f,\"contrast\":%.1f,\"uv\":[%.4f,%.4f],"
+                "\"sensor_uv\":[%.4f,%.4f],\"camera_sensor_roll_deg\":%d,"
                 "\"lamp_pair\":%d,\"lamp_px\":%.2f,"
-                "\"z\":%.3f,\"camera_geometry_valid\":%d,\"camera_model_loaded\":%d,\"camera_calibrated\":%d,"
+                "\"z\":%.3f,\"camera_geometry_valid\":%d,\"camera_model_loaded\":%d,\"camera_calibrated\":%d,\"camera_policy_approved\":%d,"
                 "\"att\":[%.1f,%.1f,%.1f],\"msp_age_ms\":%llu,"
                 "\"action\":[%.5f,%.5f,%.5f,%.5f],"
                  "\"proposed\":[%.4f,%.4f,%.4f,%.4f],"
                  "\"frame_processing_ms\":%.3f,\"capture_timestamp_us\":%llu,"
                  "\"capture_timestamp_monotonic\":%d,\"rc_tx_us\":%llu,"
                  "\"battery_volts\":%.3f,\"proposal_valid\":%d,"
-                 "\"proposal_rc\":[%u,%u,%u,%u],\"proposal_thrust_in_support\":%d}\n",
+                "\"proposal_rc\":[%u,%u,%u,%u],\"proposal_thrust_in_support\":%d,"
+                "\"target_loss_ms\":%lld,\"target_coasting\":%d,"
+                "\"armed\":%d,\"override_active\":%d,\"angle_active\":%d,\"fc_failsafe\":%d,"
+                "\"sent_rc\":[%u,%u,%u,%u,%u,%u,%u,%u],"
+                "\"safety_version\":1,\"safety_limited\":%d,\"alignment_valid\":%d,"
+                "\"aligned_uv\":[%.5f,%.5f],\"aligned_gravity\":[%.5f,%.5f,%.5f],"
+                "\"gyro\":[%.4f,%.4f,%.4f],\"gyro_age_ms\":%llu,"
+                "\"safe_action\":[%.5f,%.5f,%.5f,%.5f],\"loss_latched\":%d}\n",
                 (unsigned long long)(now - started), frame_number, fps,
                 opt.output_mode==OUTPUT_SHADOW?"true":"false",
-                block_reason?block_reason:"policy_active",rc_tx_count,rc_tx_errors,
+                control_state,rc_tx_count,rc_tx_errors,
                 detection.valid, detection.quad_ok, detection.cx, detection.cy,
                 detection.x0, detection.y0, detection.x1, detection.y1,
                 detection.area, detection.fill, detection.yellow_ratio,
-                detection.contrast, uv[0], uv[1], detection.lamp_pair, detection.lamp_length_px, z_est,
-                camera_geometry_valid,camera_model_loaded,camera_calibrated,
+                detection.contrast, uv[0], uv[1],sensor_uv[0],sensor_uv[1],CAMERA_SENSOR_ROLL_DEG,
+                detection.lamp_pair, detection.lamp_length_px, z_est,
+                camera_geometry_valid,camera_model_loaded,camera_calibrated,camera_policy_approved,
                 msp.roll_deg, msp.pitch_deg, msp.yaw_deg,
                 (unsigned long long)(msp.last_attitude_ms ? now - msp.last_attitude_ms : 0),
                 action[0], action[1], action[2], action[3],
@@ -787,13 +956,18 @@ int main(int argc, char **argv)
                 (unsigned long long)(have_capture?capture.timestamp_us:0),
                 have_capture?capture.timestamp_monotonic:0,(unsigned long long)last_rc_tx_us,
                 msp.battery_volts,proposal_valid,proposal_rc[0],proposal_rc[1],proposal_rc[2],proposal_rc[3],
-                proposal_thrust_support);
+                proposal_thrust_support,target_guard_loss_ms(&target_guard,now),
+                target_guard_coasting(&target_guard),msp_mode_active(&msp,0),msp_mode_active(&msp,50),
+                msp_mode_active(&msp,1),msp_mode_active(&msp,27),
+                rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],rc_sent[4],rc_sent[5],rc_sent[6],rc_sent[7],
+                safety.limited,alignment_valid,aligned_uv[0],aligned_uv[1],aligned_gravity[0],aligned_gravity[1],aligned_gravity[2],
+                rates[0],rates[1],rates[2],(unsigned long long)(now-msp.last_imu_ms),
+                safe_action[0],safe_action[1],safe_action[2],safe_action[3],target_guard.loss_latched);
+            last_logged_state=control_state;
         }
 
         if (now - last_status_ms >= 1000) {
-            if(have_msp && now-last_rc_query_ms>=1000) {
-                msp_request_rc(&msp);last_rc_query_ms=now;msp_poll(&msp);
-            }
+            flight_recorder_check(&recorder);
             now=monotonic_ms();
             char status_temp[512];
             FILE *health=NULL;
@@ -801,13 +975,17 @@ int main(int argc, char **argv)
                snprintf(status_temp,sizeof(status_temp),"%s.new",opt.status_path)<(int)sizeof(status_temp))
                 health=write_status(status_temp, now - started, frame_number, fps, &detection,
                          &msp, output_name, output_enabled);
+            if (health) fprintf(health,"flight_recorder_active=%d\nflight_recorder_submitted=%u\nflight_recorder_dropped=%u\n"
+                                "camera_sensor_roll_deg=%d\npolicy_u=%.6f\npolicy_v=%.6f\nviewer_publisher_active=%d\npolicy_nice=%d\n",
+                                recorder.fd>=0,recorder.submitted,recorder.dropped,CAMERA_SENSOR_ROLL_DEG,uv[0],uv[1],viewer.shared!=NULL,
+                                getpriority(PRIO_PROCESS,0));
             if(health){
                 fprintf(health,"control_state=%s\ngyro_valid=%d\ngyro_age_ms=%llu\n"
                         "override_active=%d\nangle_active=%d\nfc_failsafe=%d\n"
                         "rc_tx_count=%u\nrc_tx_errors=%u\nrc_tx_hz=%.1f\n"
                         "rc_ack_count=%u\nrc_ack_hz=%.1f\nmodes_age_ms=%llu\nattitude_age_ms=%llu\n"
                         "sent_rc=%u,%u,%u,%u,%u,%u,%u,%u\n",
-                        block_reason?block_reason:"policy_active",msp.imu_valid,
+                        control_state,msp.imu_valid,
                         (unsigned long long)(msp.last_imu_ms?now-msp.last_imu_ms:0),
                         msp_mode_active(&msp,50),msp_mode_active(&msp,1),msp_mode_active(&msp,27),
                         rc_tx_count,rc_tx_errors,now>started?1000.0f*rc_tx_count/(now-started):0.0f,
@@ -816,6 +994,24 @@ int main(int argc, char **argv)
                         (unsigned long long)(msp.last_attitude_ms?now-msp.last_attitude_ms:0),
                         rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],rc_sent[4],rc_sent[5],rc_sent[6],rc_sent[7]);
                 fprintf(health,"camera_width=%d\ncamera_height=%d\n",VISION_WIDTH,VISION_HEIGHT);
+                fprintf(health,"attitude_rx_count=%u\ngyro_rx_count=%u\nattitude_rx_hz=%.2f\ngyro_rx_hz=%.2f\n",
+                        msp.attitude_count,msp.imu_count,now>started?1000.0f*msp.attitude_count/(now-started):0,
+                        now>started?1000.0f*msp.imu_count/(now-started):0);
+                fprintf(health,"snapshot_active=%d\nsnapshot_count=%u\nsnapshot_rejected=%u\nsnapshot_resets=%u\nsnapshot_rtt_ms=%u\n"
+                        "snapshot_fc_us=%u\nsnapshot_attitude_age_us=%u\nsnapshot_gyro_age_us=%u\n",
+                        msp.last_snapshot_ms && now-msp.last_snapshot_ms<200,msp.snapshot_count,msp.snapshot_rejected,
+                        msp.snapshot_resets,msp.snapshot_rtt_ms,msp.snapshot_fc_us,msp.snapshot_attitude_age_us,msp.snapshot_gyro_age_us);
+                fprintf(health,"feedback_requested_hz=%d\nsnapshot_protocol_version=2\nsnapshot_required=1\n"
+                        "snapshot_requests=%u\nsnapshot_timeouts=%u\nfeedback_missed_deadlines=%u\n"
+                        "feedback_max_lateness_us=%u\nfeedback_tx_errors=%u\nfeedback_io_errors=%u\n",
+                        FC_FEEDBACK_HZ,msp.snapshot_requests,msp.snapshot_timeouts,link_stats.missed_deadlines,
+                        link_stats.max_lateness_us,link_stats.tx_errors,link_stats.io_errors);
+                fprintf(health,"safety_version=1\nsafety_limited=%d\nalignment_valid=%d\ntarget_loss_recovery_ms=%d\ntarget_loss_latched=%d\n"
+                        "aligned_u=%.6f\naligned_v=%.6f\nsafe_action=%.6f,%.6f,%.6f,%.6f\n",
+                        safety.limited,alignment_valid,TARGET_LOSS_RECOVERY_MS,target_guard.loss_latched,
+                        aligned_uv[0],aligned_uv[1],safe_action[0],safe_action[1],safe_action[2],safe_action[3]);
+                fprintf(health,"target_loss_ms=%lld\ntarget_coasting=%d\ntarget_loss_grace_ms=%d\n",
+                        target_guard_loss_ms(&target_guard,now),target_guard_coasting(&target_guard),TARGET_LOSS_GRACE_MS);
                 {
                     const char *mapping=flight_mapping_block_reason(&msp,now);
                     uint64_t clock_us=monotonic_us();
@@ -851,9 +1047,9 @@ int main(int argc, char **argv)
                         opt.raw10?"raw10":"nv12",camera_calibrated,policy_count,
                         now>started?1000.0f*policy_count/(now-started):0.0f,
                         have_capture?capture.sequence:0,have_capture?capture.dropped:0,
-                        opt.raw10?opt.policy_hz:25.0f,opt.raw10?opt.rc_hz:50.0f);
-                fprintf(health,"camera_model_loaded=%d\ncamera_model_stage=%s\ncamera_geometry_valid=%d\ncamera_range_m=%.6f\n",
-                        camera_model_loaded,camera_model_loaded?"bench":"legacy",camera_geometry_valid,
+                        opt.policy_hz,opt.rc_hz);
+                fprintf(health,"camera_model_loaded=%d\ncamera_model_stage=%s\ncamera_policy_approved=%d\ncamera_geometry_valid=%d\ncamera_range_m=%.6f\n",
+                        camera_model_loaded,camera_model_loaded?"bench":"legacy",camera_policy_approved,camera_geometry_valid,
                         camera_geometry_valid?z_est:0.0f);
                 if(fclose(health)==0)rename(status_temp,opt.status_path);
             }
@@ -864,6 +1060,7 @@ int main(int argc, char **argv)
     }
 
     if (have_capture) capture_close(&capture);
+    if (have_link)fc_link_stop(&link,&msp);
     if (have_msp && output_enabled) {
         uint16_t semantic[4] = {1500, 1500, 1500, 1000};
         uint16_t raw[8];
@@ -877,6 +1074,8 @@ int main(int argc, char **argv)
         }
     }
     if (have_msp) msp_close(&msp);
+    viewer_publisher_close(&viewer);
+    flight_recorder_stop(&recorder);
     if (log && log != stdout) fclose(log);
     return 0;
 }

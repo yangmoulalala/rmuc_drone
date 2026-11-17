@@ -39,6 +39,8 @@ while :; do
     if ! "$BASE/prepare_camera.sh"; then sleep 2; continue; fi
     echo "$(date) starting guarded policy"
     "$BASE/drone_shadow" "$@" --uart /dev/ttyS4 --log-every 120 \
+        --flight-log /userdata/drone-flight.jsonl \
+        --viewer-shm /tmp/drone-viewer.shm --viewer-every 4 \
         --log /tmp/drone-policy.log --status /tmp/drone-policy.status --output policy \
         --target-width 0.135 --target-height 0.125 >/tmp/drone-policy.stderr 2>&1 &
     child=$!
