@@ -259,11 +259,12 @@ static void handle_message(MspClient *msp)
         }
     } else if(msp_is_betaflight(msp) && msp->command==111) {
         msp->tuning_valid=0;
-        if(msp->length>=23) {
+        if(msp->length >= (msp->api_minor>=47 ? 24 : 23)) {
             msp->rc_expo=p[1];msp->yaw_expo=p[10];memcpy(msp->rates,p+2,3);
             msp->bf_rc_rates[0]=p[0];msp->bf_rc_rates[1]=p[12];msp->bf_rc_rates[2]=p[11];
             msp->bf_expo[0]=p[1];msp->bf_expo[1]=p[13];msp->bf_expo[2]=p[10];
             msp->bf_thr_mid=p[6];msp->bf_thr_expo=p[7];
+            msp->bf_thr_hover=msp->api_minor>=47 ? p[23] : 50;
             msp->bf_throttle_limit_type=p[14];msp->bf_throttle_limit_percent=p[15];
             for(int i=0;i<3;++i)msp->bf_rate_limit[i]=(uint16_t)le_i16(p+16+2*i);
             msp->bf_rates_type=p[22];msp->tuning_valid=1;msp->last_tuning_ms=now;

@@ -37,7 +37,7 @@ typedef struct {
     uint32_t arming_disabled_flags;
     uint8_t bf_rc_rates[3], bf_expo[3], bf_rates_type;
     uint16_t bf_rate_limit[3], bf_midrc;
-    uint8_t bf_throttle_limit_type, bf_throttle_limit_percent, bf_thr_mid, bf_thr_expo;
+    uint8_t bf_throttle_limit_type, bf_throttle_limit_percent, bf_thr_mid, bf_thr_expo, bf_thr_hover;
     int bf_rx_valid, bf_custom_snapshot;
     uint64_t last_bf_rx_ms;
 
@@ -108,8 +108,9 @@ typedef struct {
 
 static inline int msp_is_betaflight(const MspClient *m)
 {
-    return !strcmp(m->fc_variant,"BTFL") && m->fc_major==4 && m->fc_minor==5 &&
-           m->api_major==1 && m->api_minor==46;
+    return !strcmp(m->fc_variant,"BTFL") && m->api_major==1 &&
+           ((m->fc_major==4 && m->fc_minor==5 && m->api_minor==46) ||
+            (m->fc_major==26 && m->fc_minor==6 && m->api_minor==48));
 }
 int msp_open(MspClient *msp, const char *device);
 void msp_close(MspClient *msp);

@@ -1,4 +1,5 @@
-/* Captured BF 4.5.1/API1.46 replies plus adversarial wire cases. */
+/* Captured BF 4.5.1/API1.46 replies, source-defined API1.48 extensions,
+ * and adversarial wire cases. */
 #include "msp.c"
 #include "flight_control.h"
 #include "control_guard.h"
@@ -32,6 +33,18 @@ int main(void)
  hex(&m,130,"0100002300000000005e01");assert(m.battery_cells==1 && fabsf(m.battery_volts-3.5f)<1e-5);
  hex(&m,64,"0001030204050607");assert(m.rc_map[2]==3 && m.rc_map[3]==2);
  uint64_t now=monotonic_ms();assert(!flight_mapping_block_reason(&m,now));
+ /* 2026.6.2 / API1.48: CalVer plus length-prefixed version string. */
+ hex(&m,1,"000130");hex(&m,3,"1a060208323032362e362e32");assert(msp_is_betaflight(&m));
+ hex(&m,150,"3b0106002100000000000016000400001a040000000023000300");
+ assert(m.arming_disabled_flags==4 && m.last_modes_ms);
+ hex(&m,111,"07004343430032000000000707000064ce07ce07ce070332");
+ assert(m.tuning_valid && m.bf_thr_hover==50 && !flight_mapping_block_reason(&m,now));
+ hex(&m,111,"07004343430032000000000707000064ce07ce07ce070333");
+ assert(!strcmp(flight_mapping_block_reason(&m,now),"unsupported_bf_throttle_profile"));
+ hex(&m,111,"07004343430032000000000707000064ce07ce07ce0703");assert(!m.tuning_valid);
+ hex(&m,111,"07004343430032000000000707000064ce07ce07ce070332");
+ m.api_minor=49;assert(!msp_is_betaflight(&m));m.api_minor=48;
+
  assert(fabsf(flight_rc_rate(&m,0,1750)-185*.01745329252f)<1e-5);
  assert(fabsf(flight_rc_rate(&m,2,1750)+185*.01745329252f)<1e-5);
  multiple(&m,0);assert(m.snapshot_count==1 && m.attitude_count==1 && m.imu_count==1);
@@ -70,6 +83,6 @@ int main(void)
      }
    }
  }
- puts("Betaflight PASS: real 4.5.1 payloads, bat/Actual/RC map/status extensions, multiple framing, request ages, gyro units/yaw, unavailable acc scale, malformed/checksum rejection, 4 rate curve inverses");
+ puts("Betaflight PASS: real 4.5.1 payloads and source-defined 2026.6.2 extensions, bat/Actual/RC map/status extensions, multiple framing, request ages, gyro units/yaw, unavailable acc scale, malformed/checksum rejection, 4 rate curve inverses");
  return 0;
 }

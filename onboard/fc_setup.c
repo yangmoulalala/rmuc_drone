@@ -99,7 +99,7 @@ int main(int argc,char **argv)
  if(msp_open(&m,"/dev/ttyS4")){perror("uart");return 1;}
  if(query(&m,1,"api") || query(&m,2,"fc_variant") || query(&m,3,"fc_version"))return 1;
  if(!strcmp(m.fc_variant,"BTFL")) {
-   if(!msp_is_betaflight(&m)) {fprintf(stderr,"Unsupported BF version/API; expected 4.5.x/API1.46\n");return 1;}
+   if(!msp_is_betaflight(&m)) {fprintf(stderr,"Unsupported BF version/API; expected 4.5.x/API1.46 or 2026.6.x/API1.48\n");return 1;}
    int result=bf_setup(&m,argc,argv);msp_close(&m);return result;
  }
  if(argc==2 && !strcmp(argv[1],"--read-opflow")){

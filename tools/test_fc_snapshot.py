@@ -86,7 +86,7 @@ def main():
         executable=Path(temporary)/'probe'
         stream=Path(temporary)/'streambuf.c'
         stream.write_text((FIRMWARE/'src/main/common/streambuf.c').read_text().replace('#include "platform.h"','').replace('#include "streambuf.h"','#include "common/streambuf.h"'))
-        subprocess.run(['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror',
+        subprocess.run(['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror','-DNOINLINE=__attribute__((noinline))',
                         '-I',str(ROOT/'onboard'),'-I',str(FIRMWARE/'src/main'),str(source),
                         str(stream),'-lm','-o',str(executable)],check=True)
         subprocess.run([str(executable)],check=True)

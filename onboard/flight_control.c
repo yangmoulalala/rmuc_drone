@@ -11,7 +11,7 @@ static float clip(float x, float lo, float hi)
     return fminf(hi, fmaxf(lo, x));
 }
 
-/* BF 4.5.1 fc/rc.c: deadband then normalization (no integer expo
+/* BF 4.5.1 and 2026.6.2 fc/rc.c: deadband then normalization (no integer expo
  * quantization). All three axes have independent profiles. BF yaw uses the
  * default yaw_control_reversed=OFF convention, same negative PID yaw sign. */
 static float bf_rate(const MspClient *m,int axis,unsigned pwm)
@@ -29,7 +29,7 @@ static float bf_rate(const MspClient *m,int axis,unsigned pwm)
     case 1:
         y=1000*rate*x*(1+e*(x*x-1))*(1+a*super);break;
     case 2:
-        y=2000*rate*x*(x*x*e+1-e)/clip(1-a*super,.01f,1);
+        y=200*rate*x*(x*x*e+1-e)/clip(1-a*super,.01f,1);
         y=clip(y,-1998,1998);break;
     default: {
         float center=m->bf_rc_rates[axis]*10.0f;
@@ -99,7 +99,7 @@ const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
             if(!m->bf_rc_rates[i] || m->bf_expo[i]>100 || !m->rates[i] || !m->bf_rate_limit[i])
                 return "rc_profile_invalid";
         if(m->bf_throttle_limit_type || m->bf_throttle_limit_percent!=100 ||
-           m->bf_thr_mid!=50 || m->bf_thr_expo)return "unsupported_bf_throttle_profile";
+           m->bf_thr_mid!=50 || m->bf_thr_expo || m->bf_thr_hover!=50)return "unsupported_bf_throttle_profile";
     } else {
     if (strcmp(m->fc_variant, "INAV") || m->fc_major != 10) return "unsupported_fc_mapping";
     if (!m->tuning_valid || now-m->last_tuning_ms > 3000 ||

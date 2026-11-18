@@ -1,0 +1,14 @@
+diff --git a/configs/BEFH/BETAFPVG473/config.h b/configs/BEFH/BETAFPVG473/config.h
+index 08d7dd6..a0662f2 100644
+--- a/configs/BEFH/BETAFPVG473/config.h
++++ b/configs/BEFH/BETAFPVG473/config.h
+@@ -88,7 +88,8 @@
+ #define SPI2_RX_DMA_OPT 11
+ #define SPI3_RX_DMA_OPT 8
+ 
+-#define VTX_SMARTAUDIO_UART SERIAL_PORT_USART2
++#define MSP_UART SERIAL_PORT_USART2
++#define MSP_DISPLAYPORT_UART SERIAL_PORT_UART4
+ #define SERIALRX_UART SERIAL_PORT_USART3
+ 
+ #define BARO_I2C_INSTANCE I2CDEV_1

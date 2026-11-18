@@ -165,7 +165,8 @@ int main(int argc,char **argv)
     for(int i=0;i<2;++i)assert(fcntl(pair[i],F_SETFL,O_NONBLOCK)==0);
     MspClient initial={.fd=pair[0],.box_count=5,.box_ids={0,1,2,27,50}};
     if(bf || custom) {initial.bf_custom_snapshot=custom;strcpy(initial.fc_variant,"BTFL");initial.fc_major=4;initial.fc_minor=5;
-        initial.api_major=1;initial.api_minor=46;}
+        initial.api_major=1;initial.api_minor=46;
+        if(custom){initial.fc_major=26;initial.fc_minor=6;initial.fc_patch=2;initial.api_minor=48;}}
     FcLink link;FcLinkStats stats;MspClient m;
     Emulator e={.fd=pair[1],.bf=bf};assert(!pthread_mutex_init(&e.mutex,NULL));pthread_t fc;
     assert(!pthread_create(&fc,NULL,emulate,&e));assert(!fc_link_start(&link,&initial));
