@@ -2,7 +2,18 @@
 #define DRONE_MSP_H
 
 #include <stdint.h>
+#include <string.h>
 
+#define MSP_BF_MULTIPLE 230
+#define MSP_BF_FEEDBACK_HZ 50
+#define MSP_BF_RC_HZ 40
+#define MSP_BF_ATTITUDE 108
+#define MSP_BF_STATUS 150
+#define MSP_BF_BATTERY 130
+#define MSP_BF_RX_CONFIG 44
+#define MSP_BF_SENSOR_CONFIG 96
+/* Standard BF packets have no FC timestamps or sequence IDs. Each command
+ * has one outstanding request; timestamps below are conservative host times. */
 #define MSP2_DRONE_STATE_SNAPSHOT 0x2F30
 #define MSP_SNAPSHOT_PENDING 8
 #define MSP_GYRO_HISTORY 32
@@ -16,6 +27,20 @@ typedef struct { uint64_t time_ms; float rates[3]; } MspGyroSample;
 
 typedef struct {
     int fd;
+    uint64_t bf_att_pending_ms, bf_att_retry_ms;
+    uint64_t bf_multi_pending_ms, bf_multi_retry_ms;
+    uint8_t bf_multi_ids[3], bf_multi_count;
+    unsigned bf_multi_turn, bf_multi_timeouts;
+
+    uint64_t bf_pair_att_ms, bf_pair_imu_ms;
+    unsigned bf_att_timeouts, bf_imu_timeouts, bf_rejected;
+    uint32_t arming_disabled_flags;
+    uint8_t bf_rc_rates[3], bf_expo[3], bf_rates_type;
+    uint16_t bf_rate_limit[3], bf_midrc;
+    uint8_t bf_throttle_limit_type, bf_throttle_limit_percent, bf_thr_mid, bf_thr_expo;
+    int bf_rx_valid, bf_custom_snapshot;
+    uint64_t last_bf_rx_ms;
+
     uint8_t state;
     uint8_t direction;
     uint8_t version;
@@ -81,12 +106,18 @@ typedef struct {
     uint64_t last_tuning_ms, last_deadband_ms, last_dynamics_ms;
 } MspClient;
 
+static inline int msp_is_betaflight(const MspClient *m)
+{
+    return !strcmp(m->fc_variant,"BTFL") && m->fc_major==4 && m->fc_minor==5 &&
+           m->api_major==1 && m->api_minor==46;
+}
 int msp_open(MspClient *msp, const char *device);
 void msp_close(MspClient *msp);
 int msp_send_request(MspClient *msp, uint16_t command);
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8]);
 int msp_poll(MspClient *msp);
 void msp_request_identity(MspClient *msp);
+int msp_probe_bf_snapshot(MspClient *msp);
 void msp_request_telemetry(MspClient *msp);
 void msp_request_rc(MspClient *msp);
 void msp_request_rx_map(MspClient *msp);

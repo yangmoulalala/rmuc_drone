@@ -15,6 +15,8 @@ static void *fc_worker(void *arg)
     FcLink *s=arg;
     uint64_t next=clock_us(),slow=next+5000,accel=next+5000;
     unsigned turn=0;
+    int bf=msp_is_betaflight(&s->client);
+    unsigned period=bf && !s->client.bf_custom_snapshot?1000000/MSP_BF_FEEDBACK_HZ:FC_FEEDBACK_PERIOD_US;
     for(;;) {
         uint64_t now=clock_us();
         pthread_mutex_lock(&s->mutex);
@@ -27,20 +29,24 @@ static void *fc_worker(void *arg)
         if(now>=next) {
             unsigned late=(unsigned)(now-next);
             if(late>s->stats.max_lateness_us)s->stats.max_lateness_us=late;
-            s->stats.missed_deadlines+=late/FC_FEEDBACK_PERIOD_US;
-            if(msp_send_request(&s->client,MSP2_DRONE_STATE_SNAPSHOT))++s->stats.tx_errors;
+            s->stats.missed_deadlines+=late/period;
+            if((bf && !s->client.bf_custom_snapshot?msp_send_request(&s->client,MSP_BF_MULTIPLE):msp_send_request(&s->client,MSP2_DRONE_STATE_SNAPSHOT)))++s->stats.tx_errors;
             /* Keep phase for normal jitter; skip missed slots, never catch up
              * by sending bursts into the FC's finite command budget. */
-            next+=(1+late/FC_FEEDBACK_PERIOD_US)*FC_FEEDBACK_PERIOD_US;
+            next+=(1+late/period)*period;
         }
         if(now>=slow) {
             static const uint16_t requests[12]={113,0x2002,111,113,0x2002,125,113,0x2002,0x2060,113,0x2002,105};
-            uint16_t cmd=s->client.box_count?requests[turn++%12]:119;
-            if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
+            static const uint16_t bf_requests[12]={150,130,111,150,130,125,150,130,44,150,130,105};
+            if(!bf || s->client.bf_custom_snapshot || !s->client.box_count) {
+                const uint16_t *table=bf?bf_requests:requests;
+                uint16_t cmd=s->client.box_count?table[turn++%12]:119;
+                if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
+            }
             slow+=(1+(now-slow)/100000)*100000;
         }
         if(now>=accel) {
-            if(msp_send_request(&s->client,MSP_ACCEL_COMMAND))++s->stats.tx_errors;
+            if(!msp_is_betaflight(&s->client) && msp_send_request(&s->client,MSP_ACCEL_COMMAND))++s->stats.tx_errors;
             accel+=(1+(now-accel)/20000)*20000;
         }
         int fd=s->client.fd;

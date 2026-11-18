@@ -1,0 +1,75 @@
+/* Captured BF 4.5.1/API1.46 replies plus adversarial wire cases. */
+#include "msp.c"
+#include "flight_control.h"
+#include "control_guard.h"
+#include <assert.h>
+static void hex(MspClient *m,int cmd,const char *s)
+{
+ uint8_t wire[256];unsigned n=0,x;
+ while(*s){assert(sscanf(s,"%2x",&x)==1);wire[n++]=x;s+=2;}
+ uint8_t c=n^cmd;parse_byte(m,'$');parse_byte(m,'M');parse_byte(m,'>');
+ parse_byte(m,n);parse_byte(m,cmd);
+ for(unsigned i=0;i<n;++i){parse_byte(m,wire[i]);c^=wire[i];}parse_byte(m,c);
+}
+static void multiple(MspClient *m,int malformed)
+{
+ uint64_t now=monotonic_ms();m->bf_multi_pending_ms=now-8;
+ m->bf_multi_count=2;m->bf_multi_ids[0]=108;m->bf_multi_ids[1]=102;
+ /* attitude=(-9.6,10.9,339), gyro=(-4,2,-1) deg/s; raw acc is not 512/g */
+ hex(m,230,malformed?"06a0ff6d0053011161fe98fe4d08fcff0200ffff000000000000":
+                        "06a0ff6d0053011261fe98fe4d08fcff0200ffff000000000000");
+}
+int main(void)
+{
+ MspClient m={.fd=-1};
+ hex(&m,1,"00012e");hex(&m,2,"4254464c");hex(&m,3,"040501");assert(msp_is_betaflight(&m));
+ hex(&m,119,"000102061b070d0f131a1e1f20212223242d2f31333435");
+ hex(&m,150,"3b0106002100000000000016000400001a04000000002300");
+ assert(m.last_modes_ms && !msp_mode_active(&m,0) && m.arming_disabled_flags==4);
+ hex(&m,111,"07004343430032000000000707000064ce07ce07ce0703");
+ assert(m.tuning_valid && m.bf_rates_type==3 && m.bf_rc_rates[0]==7 && m.bf_rate_limit[2]==1998);
+ hex(&m,125,"0000283200");hex(&m,44,"096c07dc051a0400750343080000e20400000000000000000000000000001e01000000000000");
+ hex(&m,130,"0100002300000000005e01");assert(m.battery_cells==1 && fabsf(m.battery_volts-3.5f)<1e-5);
+ hex(&m,64,"0001030204050607");assert(m.rc_map[2]==3 && m.rc_map[3]==2);
+ uint64_t now=monotonic_ms();assert(!flight_mapping_block_reason(&m,now));
+ assert(fabsf(flight_rc_rate(&m,0,1750)-185*.01745329252f)<1e-5);
+ assert(fabsf(flight_rc_rate(&m,2,1750)+185*.01745329252f)<1e-5);
+ multiple(&m,0);assert(m.snapshot_count==1 && m.attitude_count==1 && m.imu_count==1);
+ assert(fabsf(m.yaw_deg-339)<1e-5 && fabsf(m.rates_rad_s[0]+4*.01745329252f)<1e-6);
+ assert(!m.accel_valid && !m.accel_count && m.snapshot_supported && m.gyro_history_count==1);
+ uint64_t stamp=m.last_snapshot_ms;multiple(&m,1);
+ assert(m.snapshot_count==1 && m.last_snapshot_ms==stamp && m.bf_rejected==1);
+ m.bf_multi_pending_ms=monotonic_ms()-41;m.bf_multi_count=2;
+ hex(&m,230,"0600000000000012000000000000000000000000000000000000");
+ assert(m.snapshot_count==1 && m.bf_rejected==2);
+ /* Unsolicited legacy sensor packets and truncated profiles cannot freshen it. */
+ hex(&m,108,"000000000000");hex(&m,102,"000000000000000000000000000000000000");
+ assert(m.snapshot_count==1 && m.last_snapshot_ms==stamp);
+ hex(&m,111,"0700434343003200000000");assert(!m.tuning_valid);
+ assert(!strcmp(flight_mapping_block_reason(&m,monotonic_ms()),"rc_profile_stale"));
+ /* Extended dynamic mode bitsets and failsafe flags; avoid assuming mode IDs are bit indices. */
+ m.box_count=40;for(int i=0;i<40;++i)m.box_ids[i]=100+i;m.box_ids[35]=50;
+ hex(&m,150,"00000000210000000000000000000001081a08000000000000");
+ assert(msp_mode_active(&m,50) && m.active_modes_length==5 && m.arming_disabled_flags==8);
+ unsigned errors=m.errors;const uint8_t bad[]={'$','M','>',0,108,0};
+ for(unsigned i=0;i<sizeof(bad);++i)parse_byte(&m,bad[i]);
+ assert(m.errors==errors+1);
+ /* Discrete inversion across all supported independent-axis curves, expos,
+  * deadbands and rate limits. Brute force establishes the global nearest PWM. */
+ m.bf_midrc=1500;m.deadband=5;m.yaw_deadband=7;
+ for(int type=0;type<4;++type)for(int expo=0;expo<=100;expo+=50) {
+   m.bf_rates_type=type;
+   for(int axis=0;axis<3;++axis) {
+     m.bf_expo[axis]=expo;m.bf_rc_rates[axis]=type==3?7+axis:100+axis*10;
+     m.rates[axis]=type==3?67+axis:70;m.bf_rate_limit[axis]=axis==1?200:1998;
+     for(int k=-40;k<=40;++k) {
+       float target=k*.25f;unsigned chosen=flight_rate_rc(&m,axis,target);
+       float err=fabsf(flight_rc_rate(&m,axis,chosen)-target),best=1e9f;
+       for(int pwm=1000;pwm<=2000;++pwm)best=fminf(best,fabsf(flight_rc_rate(&m,axis,pwm)-target));
+       assert(err<=best+2e-6f);
+     }
+   }
+ }
+ puts("Betaflight PASS: real 4.5.1 payloads, bat/Actual/RC map/status extensions, multiple framing, request ages, gyro units/yaw, unavailable acc scale, malformed/checksum rejection, 4 rate curve inverses");
+ return 0;
+}

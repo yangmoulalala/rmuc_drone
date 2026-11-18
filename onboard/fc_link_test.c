@@ -13,9 +13,9 @@
 #include <unistd.h>
 
 typedef struct { uint16_t cmd,len; uint8_t data[32]; } Request;
-typedef struct { uint64_t ready; unsigned n; uint8_t data[80]; } Response;
+typedef struct { uint64_t ready; unsigned n; uint8_t data[256]; } Response;
 typedef struct {
-    int fd,stop,drop;
+    int fd,stop,drop,bf;
     pthread_mutex_t mutex;
     unsigned snapshots,rc,slow,accels,max_queue;
 } Emulator;
@@ -80,11 +80,28 @@ static void *emulate(void *arg)
          * even when this test thread is descheduled by the camera process.
          * The production UART worker deliberately skips missed host slots. */
         while(now>=next) {
-            uint64_t service=next;next+=4000; /* one command per virtual service */
+            uint64_t service=next;next+=e->bf?10000:4000; /* one command per virtual service */
             if(head<tail) {
                 Request *q=&queue[head++%128];
-                uint8_t payload[40]={0};unsigned n=0;
-                if(q->cmd==MSP2_DRONE_STATE_SNAPSHOT) {
+                uint8_t payload[128]={0};unsigned n=0;
+                if(e->bf && q->cmd==MSP_BF_MULTIPLE) {
+                    assert(q->len==2 || q->len==3);++e->snapshots;
+                    if(drop)continue;
+                    payload[0]=6;payload[7]=18;payload[14]=1;n=26;
+                    if(q->len==3) {
+                        unsigned z=0;++e->slow;
+                        switch(q->data[2]) {
+                        case 150:z=23;break;
+                        case 130:z=11;break;
+                        case 111:z=23;break;
+                        case 125:z=5;break;
+                        case 44:z=37;break;
+                        case 105:z=16;break;
+                        default:assert(0);
+                        }
+                        payload[n++]=z;n+=z;
+                    }
+                } else if(q->cmd==MSP2_DRONE_STATE_SNAPSHOT) {
                     assert(q->len==4);++e->snapshots;
                     if(drop) {
                         /* Even complete legacy replies cannot freshen state. */
@@ -104,7 +121,10 @@ static void *emulate(void *arg)
                     output[ot++%128]=ack;goto transmit;
                 } else {
                     assert(q->cmd!=102 && q->cmd!=108);++e->slow;
-                    if(q->cmd==113) {n=1;payload[0]=16;}
+                    if(q->cmd==150){n=23;payload[6]=16;}
+                    else if(q->cmd==130){n=11;payload[0]=1;payload[9]=0x40;payload[10]=1;}
+                    else if(q->cmd==44)n=37;
+                    else if(q->cmd==113) {n=1;payload[0]=16;}
                     else if(q->cmd==0x2002) {n=24;payload[0]=16;payload[1]=0x40;payload[2]=1;}
                     else if(q->cmd==111) {n=11;payload[1]=80;payload[2]=payload[3]=70;payload[4]=60;payload[10]=80;}
                     else if(q->cmd==125)n=5;
@@ -136,18 +156,23 @@ transmit:
     }
     return NULL;
 }
-int main(void)
+int main(int argc,char **argv)
 {
+    int bf=argc==2 && !strcmp(argv[1],"--betaflight");
+    int custom=argc==2 && !strcmp(argv[1],"--betaflight-custom");
+    unsigned hz=bf?MSP_BF_RC_HZ:70,feedback_hz=bf?MSP_BF_FEEDBACK_HZ:100;
     int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
     for(int i=0;i<2;++i)assert(fcntl(pair[i],F_SETFL,O_NONBLOCK)==0);
     MspClient initial={.fd=pair[0],.box_count=5,.box_ids={0,1,2,27,50}};
+    if(bf || custom) {initial.bf_custom_snapshot=custom;strcpy(initial.fc_variant,"BTFL");initial.fc_major=4;initial.fc_minor=5;
+        initial.api_major=1;initial.api_minor=46;}
     FcLink link;FcLinkStats stats;MspClient m;
-    Emulator e={.fd=pair[1]};assert(!pthread_mutex_init(&e.mutex,NULL));pthread_t fc;
+    Emulator e={.fd=pair[1],.bf=bf};assert(!pthread_mutex_init(&e.mutex,NULL));pthread_t fc;
     assert(!pthread_create(&fc,NULL,emulate,&e));assert(!fc_link_start(&link,&initial));
     uint16_t channels[8]={1500,1500,1000,1500,1000,1000,1000,1000};
     uint64_t start=us();unsigned controls=0;
-    for(unsigned i=0;i<140;++i) {
-        until(start+i*1000000ULL/70);
+    for(unsigned i=0;i<2*hz;++i) {
+        until(start+i*1000000ULL/hz);
         /* Equivalent camera work blocks only the control caller. UART has its
          * own lifecycle and clock. No physical device is opened by this test. */
         until(us()+8000);
@@ -160,26 +185,27 @@ int main(void)
         seconds,feedback,control,stats.missed_deadlines,stats.max_lateness_us);
     printf("requests=%u accepted=%u rejected=%u timeouts=%u io_errors=%u\n",
         m.snapshot_requests,m.snapshot_count,m.snapshot_rejected,m.snapshot_timeouts,stats.io_errors);fflush(stdout);fflush(stdout);
-    assert(feedback>96 && feedback<103 && control>68 && control<71);
+    assert(feedback>feedback_hz*.94f && feedback<feedback_hz*1.03f && control>hz*.97f && control<hz*1.03f);
     assert(m.imu_count==m.attitude_count && m.snapshot_count==m.imu_count && m.gyro_history_count==32);
-    assert(m.accel_valid && m.accel_count>85 && m.accel_count<105 && fabsf(m.accel_up_m_s2)<.01f);
+    if(bf || custom)assert(!m.accel_valid && !m.accel_count);
+    else assert(m.accel_valid && m.accel_count>85 && m.accel_count<105 && fabsf(m.accel_up_m_s2)<.01f);
     unsigned before=m.snapshot_count;
     until(us()+300000);fc_link_read(&link,&m,&stats);
-    unsigned independent=m.snapshot_count-before;assert(independent>=26 && independent<=34);
+    unsigned independent=m.snapshot_count-before;assert(independent>=feedback_hz*.26f && independent<=feedback_hz*.34f);
     pthread_mutex_lock(&e.mutex);e.drop=1;pthread_mutex_unlock(&e.mutex);
     until(us()+50000);fc_link_read(&link,&m,&stats);
     uint64_t last=m.last_imu_ms;before=m.snapshot_count;
     until(us()+140000);fc_link_read(&link,&m,&stats);
-    assert(m.snapshot_count==before && m.last_imu_ms==last && m.snapshot_timeouts>=5);
+    assert(m.snapshot_count==before && m.last_imu_ms==last && (bf?m.bf_multi_timeouts>=1:m.snapshot_timeouts>=5));
     struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
     assert(control_block_reason(&m,5,now,1)!=NULL);
     pthread_mutex_lock(&e.mutex);e.drop=0;pthread_mutex_unlock(&e.mutex);
-    until(us()+200000);fc_link_read(&link,&m,&stats);assert(m.snapshot_count>before+15 && m.imu_valid);
+    until(us()+400000);fc_link_read(&link,&m,&stats);assert(m.snapshot_count>before+feedback_hz*.15f && m.imu_valid);
     assert(m.last_imu_ms>last && !stats.tx_errors && !stats.io_errors);
     fc_link_stop(&link,&m);
     pthread_mutex_lock(&e.mutex);e.stop=1;pthread_mutex_unlock(&e.mutex);pthread_join(fc,NULL);
-    assert(e.rc==140 && e.slow>=20 && e.max_queue<8);
-    printf("FC link PASS: %.2f Hz feedback, %.2f Hz control, %u feedback replies during 300 ms camera pause, %u timed-out requests; 250 Hz FC/115200 reply wire model, slow queries, full gyro history, legacy refusal, stop/join (missed=%u, max_late_us=%u, max_queue=%u)\n",
+    assert(e.rc==2*hz && e.slow>=20 && e.max_queue<8);
+    printf("FC link PASS: %.2f Hz feedback, %.2f Hz control, %u feedback replies during 300 ms camera pause, %u timed-out requests; FC/115200 reply wire model, slow queries, full gyro history, legacy refusal, stop/join (missed=%u, max_late_us=%u, max_queue=%u)\n",
         feedback,control,independent,m.snapshot_timeouts,stats.missed_deadlines,stats.max_lateness_us,e.max_queue);
     /* A new lifecycle cannot reuse the prior worker or parser state. */
     assert(!fc_link_start(&link,&m));fc_link_stop(&link,&m);

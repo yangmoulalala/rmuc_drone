@@ -69,7 +69,8 @@ const char *control_block_reason(const MspClient *m,int streak,uint64_t now,int 
     if(!m->last_snapshot_ms || now<m->last_snapshot_ms || now-m->last_snapshot_ms>MSP_SNAPSHOT_TIMEOUT_MS)
         return "fc_snapshot_stale";
     if(!m->box_count || !m->last_modes_ms || now-m->last_modes_ms>750)return "modes_stale";
-    if(msp_mode_active(m,27))return "fc_failsafe";
+    if(msp_mode_active(m,27) || (msp_is_betaflight(m) &&
+       (m->arming_disabled_flags & ((1U<<2)|(1U<<3)|(1U<<4)))))return "fc_failsafe";
     if(!msp_mode_active(m,50))return "manual_control";
     if(msp_mode_active(m,1) || msp_mode_active(m,2))return "angle_mode_conflict";
     if(!camera_calibrated)return "camera_uncalibrated";

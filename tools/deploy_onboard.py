@@ -140,13 +140,18 @@ set -eu
         (args.out/'fc-readback.txt').write_text(probe)
         if 'armed=0 ' not in probe or 'override=0 ' not in probe:
             raise RuntimeError('FC probe did not confirm disarmed and Override off')
-        for key in ('rc_tuning', 'rc_deadband', 'rate_dynamics', 'analog'):
+        bf = 'fc_variant=4254464c' in probe
+        required = ('rc_tuning', 'rc_deadband', 'rx_config', 'battery_state') if bf else (
+            'rc_tuning', 'rc_deadband', 'rate_dynamics', 'analog')
+        for key in required:
             if f'{key}=unavailable' in probe or f'{key}=' not in probe:
                 raise RuntimeError(f'FC profile is unavailable: {key}')
         interface = run(f'{release}/stage/fc_setup --read-control-interface')
         (args.out/'fc-control-interface.txt').write_text(interface)
         if 'snapshot_protocol=2 snapshot_ok=1 ' not in interface:
             raise RuntimeError('Flash the matching snapshot-v2 FC firmware before installing this runtime')
+        if bf and 'telemetry_interface=betaflight_snapshot_v2 telemetry_ok=1 atomic_snapshot=1 ' not in interface:
+            raise RuntimeError('Betaflight must provide the verified companion snapshot-v2 interface')
         installed = True  # Partial replacement must also trigger rollback.
         for name in local:
             mode = '644' if name == approval_name else '755'

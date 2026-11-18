@@ -11,10 +11,40 @@ static float clip(float x, float lo, float hi)
     return fminf(hi, fmaxf(lo, x));
 }
 
+/* BF 4.5.1 fc/rc.c: deadband then normalization (no integer expo
+ * quantization). All three axes have independent profiles. BF yaw uses the
+ * default yaw_control_reversed=OFF convention, same negative PID yaw sign. */
+static float bf_rate(const MspClient *m,int axis,unsigned pwm)
+{
+    if(axis<0 || axis>2 || m->bf_rates_type>3)return NAN;
+    int d=axis==2?m->yaw_deadband:m->deadband;
+    float v=clip((float)pwm-m->bf_midrc,-500,500);
+    float x=copysignf(fmaxf(0,fabsf(v)-d)/(500-d),v);
+    float a=fabsf(x),e=m->bf_expo[axis]*.01f,rate=m->bf_rc_rates[axis]*.01f;
+    float super=m->rates[axis]*.01f,y;
+    switch(m->bf_rates_type) {
+    case 0:
+        if(rate>2)rate+=14.54f*(rate-2);
+        y=200*rate*x*(a*a*a*e+1-e)/clip(1-a*super,.01f,1);break;
+    case 1:
+        y=1000*rate*x*(1+e*(x*x-1))*(1+a*super);break;
+    case 2:
+        y=2000*rate*x*(x*x*e+1-e)/clip(1-a*super,.01f,1);
+        y=clip(y,-1998,1998);break;
+    default: {
+        float center=m->bf_rc_rates[axis]*10.0f;
+        float movement=fmaxf(0,m->rates[axis]*10.0f-center);
+        y=x*center+movement*a*(x*x*x*x*x*e+x*(1-e));break;
+    }}
+    y=clip(y,-m->bf_rate_limit[axis],m->bf_rate_limit[axis]);
+    return y*(axis==2?-1:1)*.0174532925199433f;
+}
+
 /* Equivalent to iNAV getAxisRcCommand -> pidRcCommandToRate. The integer
  * division is intentional: applyDeadbandRescaled uses scaleRange(int32_t). */
 float flight_rc_rate(const MspClient *m, int axis, unsigned rc_us)
 {
+    if(msp_is_betaflight(m))return bf_rate(m,axis,rc_us);
     int x = (int)rc_us - 1500;
     int deadband = axis == 2 ? m->yaw_deadband : m->deadband;
     int expo = axis == 2 ? m->yaw_expo : m->rc_expo;
@@ -57,6 +87,20 @@ unsigned flight_rate_rc(const MspClient *m, int axis, float rate)
 
 const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
 {
+    int bf=msp_is_betaflight(m);
+    if(bf) {
+        if(!m->tuning_valid || now<m->last_tuning_ms || now-m->last_tuning_ms>3000 ||
+           !m->deadband_valid || now<m->last_deadband_ms || now-m->last_deadband_ms>3000 ||
+           !m->bf_rx_valid || now<m->last_bf_rx_ms || now-m->last_bf_rx_ms>3000)
+            return "rc_profile_stale";
+        if(m->bf_midrc!=1500 || m->bf_rates_type>3 || m->deadband>=100 || m->yaw_deadband>=100)
+            return "unsupported_bf_rc_profile";
+        for(int i=0;i<3;++i)
+            if(!m->bf_rc_rates[i] || m->bf_expo[i]>100 || !m->rates[i] || !m->bf_rate_limit[i])
+                return "rc_profile_invalid";
+        if(m->bf_throttle_limit_type || m->bf_throttle_limit_percent!=100 ||
+           m->bf_thr_mid!=50 || m->bf_thr_expo)return "unsupported_bf_throttle_profile";
+    } else {
     if (strcmp(m->fc_variant, "INAV") || m->fc_major != 10) return "unsupported_fc_mapping";
     if (!m->tuning_valid || now-m->last_tuning_ms > 3000 ||
         !m->deadband_valid || now-m->last_deadband_ms > 3000 ||
@@ -67,6 +111,7 @@ const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
     /* Dynamic command shaping cannot be inverted with a static expo curve. */
     if (m->rate_dynamics[0] != 100 || m->rate_dynamics[1] != 100 ||
         m->rate_dynamics[4] || m->rate_dynamics[5]) return "rate_dynamics_active";
+    }
     if (!m->battery_valid || now-m->last_battery_ms > 1500) return "battery_stale";
     /* This hardware configuration is 1S. USB-only readings are not flight voltage.
      * 2.5..4.5 V are plausibility bounds, not a claim of calibrated model support. */

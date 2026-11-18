@@ -8,7 +8,7 @@
 #define FLIGHT_MAX_THRUST_N 2.8f
 #define FLIGHT_MAX_RATE_RAD_S 10.0f
 
-/* iNAV 10 static command curve, including integer deadband/expo rounding.
+/* BF 4.5.1 Betaflight/Raceflight/KISS/Actual and legacy iNAV 10 curves.
  * axis 0/1/2 is roll/pitch/yaw; yaw RC is inverted by iNAV before its PID. */
 float flight_rc_rate(const MspClient *msp, int axis, unsigned rc_us);
 unsigned flight_rate_rc(const MspClient *msp, int axis, float rate_rad_s);

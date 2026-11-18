@@ -100,6 +100,7 @@ static void handle_snapshot(MspClient *m, uint64_t now)
     m->last_attitude_ms=now-att_ms;m->last_imu_ms=now-gyro_ms;
     m->attitude_valid=m->imu_valid=1;++m->attitude_count;++m->imu_count;
     m->last_snapshot_ms=now;m->snapshot_fc_us=fc;++m->snapshot_count;
+    if(msp_is_betaflight(m))m->bf_custom_snapshot=1;
     m->snapshot_attitude_age_us=att_age;m->snapshot_gyro_age_us=gyro_age;
     m->snapshot_rtt_ms=(unsigned)(now-requested);
     /* RTT variation can move conservative sample times backwards. Never
@@ -157,6 +158,54 @@ static void handle_accel(MspClient *m,uint64_t now)
     m->accel_history[m->accel_history_count++]=(MspAccelSample){sent,up};
 }
 
+static void bf_pair(MspClient *m,uint64_t now)
+{
+    if(!m->attitude_valid || !m->imu_valid ||
+       m->last_attitude_ms==m->bf_pair_att_ms || m->last_imu_ms==m->bf_pair_imu_ms)return;
+    uint64_t a=m->last_attitude_ms,g=m->last_imu_ms;
+    if((a>g?a-g:g-a)>20 || now<a || now<g || now-a>40 || now-g>40)return;
+    m->bf_pair_att_ms=a;m->bf_pair_imu_ms=g;
+    m->snapshot_supported=1;m->last_snapshot_ms=a<g?a:g;++m->snapshot_count;
+    /* No atomic FC snapshot, clock or sample age is claimed for BF. */
+}
+static void handle_bf_attitude(MspClient *m,uint64_t now)
+{
+    uint64_t sent=m->bf_att_pending_ms;m->bf_att_pending_ms=0;
+    if(m->length!=6 || !sent || now<sent || now-sent>40) {++m->bf_rejected;return;}
+    float r=le_i16(m->payload)*.1f,p=le_i16(m->payload+2)*.1f,y=le_i16(m->payload+4);
+    if(fabsf(r)>180 || fabsf(p)>90 || fabsf(y)>360) {++m->bf_rejected;return;}
+    m->roll_deg=r;m->pitch_deg=p;m->yaw_deg=y;
+    m->last_attitude_ms=sent;m->attitude_valid=1;++m->attitude_count;
+    m->snapshot_rtt_ms=now-sent;bf_pair(m,now);
+}
+static void handle_bf_imu(MspClient *m,uint64_t now)
+{
+    uint64_t sent=m->accel_pending_ms;
+    if(m->length!=18 || !sent || now<sent || now-sent>40) {
+        m->accel_pending_ms=0;++m->bf_rejected;return;
+    }
+    float rates[3];
+    for(int i=0;i<3;++i) {
+        rates[i]=le_i16(m->payload+6+2*i)*.0174532925199433f;
+        if(fabsf(rates[i])>35) {m->accel_pending_ms=0;++m->bf_rejected;return;}
+    }
+    memcpy(m->rates_rad_s,rates,sizeof(rates));m->last_imu_ms=sent;
+    m->imu_valid=1;++m->imu_count;
+    if(m->gyro_history_count && sent<=m->gyro_history[m->gyro_history_count-1].time_ms)
+        m->gyro_history_count=0;
+    if(m->gyro_history_count==MSP_GYRO_HISTORY) {
+        memmove(m->gyro_history,m->gyro_history+1,sizeof(m->gyro_history)-sizeof(m->gyro_history[0]));
+        --m->gyro_history_count;
+    }
+    MspGyroSample *sample=&m->gyro_history[m->gyro_history_count++];
+    sample->time_ms=sent;memcpy(sample->rates,rates,sizeof(rates));
+    /* BF RAW_IMU exposes device-dependent acc counts, without acc_1G.
+     * Do not interpret them as iNAV's normalized 512 counts/g. Vertical
+     * control already uses ToF exclusively; acceleration is unavailable. */
+    m->accel_pending_ms=0;m->accel_valid=0;
+    bf_pair(m,now);
+}
+
 static void handle_message(MspClient *msp)
 {
     uint64_t now = monotonic_ms();
@@ -166,7 +215,66 @@ static void handle_message(MspClient *msp)
     msp->last_message_length = msp->length;
     if(msp->command==MSP_SET_RAW_RC){++msp->rc_ack_count;msp->last_rc_ack_ms=now;}
 
-    if(msp->command==MSP2_DRONE_STATE_SNAPSHOT) {
+    if(msp_is_betaflight(msp) && msp->command==MSP_BF_MULTIPLE) {
+        uint64_t sent=msp->bf_multi_pending_ms;msp->bf_multi_pending_ms=0;
+        unsigned n=msp->bf_multi_count,off=0;msp->bf_multi_count=0;
+        uint8_t data[256];memcpy(data,p,msp->length);
+        uint16_t length=msp->length;
+        if(!sent || now<sent || now-sent>40 || n<2 || n>3) {++msp->bf_rejected;return;}
+        /* Validate the entire envelope and required schemas before refreshing
+         * either sensor. The reply has lengths only, no command IDs. */
+        for(unsigned i=0;i<n;++i) {
+            if(off>=length || off+1+data[off]>length ||
+               (i==0 && data[off]!=6) || (i==1 && data[off]!=18)) {++msp->bf_rejected;return;}
+            off+=1+data[off];
+        }
+        if(off!=length) {++msp->bf_rejected;return;}
+        off=0;msp->bf_att_pending_ms=sent;msp->accel_pending_ms=sent;
+        for(unsigned i=0;i<n;++i) {
+            msp->command=msp->bf_multi_ids[i];msp->length=data[off++];
+            memcpy(msp->payload,data+off,msp->length);off+=msp->length;
+            handle_message(msp);
+        }
+        msp->command=MSP_BF_MULTIPLE;msp->length=length;
+        msp->last_message_length=length;memcpy(msp->payload,data,length);
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_ATTITUDE) {
+        handle_bf_attitude(msp,now);
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_ACCEL_COMMAND) {
+        handle_bf_imu(msp,now);
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_STATUS) {
+        if(msp->length>=21) {
+            unsigned extra=p[15]&15;
+            if(extra<=12 && msp->length>=21+extra) {
+                memcpy(msp->active_modes,p+6,4);
+                memcpy(msp->active_modes+4,p+16,extra);
+                msp->active_modes_length=4+extra;
+                msp->arming_disabled_flags=le_u32(p+17+extra);
+                msp->last_modes_ms=now;
+            } else ++msp->bf_rejected;
+        } else ++msp->bf_rejected;
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_BATTERY) {
+        if(msp->length>=11) {
+            msp->battery_cells=p[0];msp->battery_volts=(uint16_t)le_i16(p+9)*.01f;
+            msp->battery_valid=1;msp->last_battery_ms=now;
+        }
+    } else if(msp_is_betaflight(msp) && msp->command==111) {
+        msp->tuning_valid=0;
+        if(msp->length>=23) {
+            msp->rc_expo=p[1];msp->yaw_expo=p[10];memcpy(msp->rates,p+2,3);
+            msp->bf_rc_rates[0]=p[0];msp->bf_rc_rates[1]=p[12];msp->bf_rc_rates[2]=p[11];
+            msp->bf_expo[0]=p[1];msp->bf_expo[1]=p[13];msp->bf_expo[2]=p[10];
+            msp->bf_thr_mid=p[6];msp->bf_thr_expo=p[7];
+            msp->bf_throttle_limit_type=p[14];msp->bf_throttle_limit_percent=p[15];
+            for(int i=0;i<3;++i)msp->bf_rate_limit[i]=(uint16_t)le_i16(p+16+2*i);
+            msp->bf_rates_type=p[22];msp->tuning_valid=1;msp->last_tuning_ms=now;
+        }
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_RX_CONFIG) {
+        msp->bf_rx_valid=0;
+        if(msp->length>=7) {
+            msp->bf_midrc=(uint16_t)le_i16(p+3);
+            msp->bf_rx_valid=1;msp->last_bf_rx_ms=now;
+        }
+    } else if(msp->command==MSP2_DRONE_STATE_SNAPSHOT) {
         handle_snapshot(msp,now);
     } else if(msp->command==MSP_ACCEL_COMMAND) {
         handle_accel(msp,now);
@@ -219,6 +327,8 @@ static void handle_message(MspClient *msp)
     } else if (msp->command == MSP_RX_MAP && msp->length >= 4) {
         unsigned n = msp->length < sizeof(msp->rc_map) ?
                      msp->length : sizeof(msp->rc_map);
+        /* BF MSP_RC is semantic, but MSP_SET_RAW_RC feeds the raw
+         * receiver/override path before rcmap. Preserve the actual map. */
         memcpy(msp->rc_map, p, n);
         msp->rc_map_count = (int)n;
     }
@@ -345,14 +455,42 @@ static int msp_send_v1(MspClient *msp, uint16_t command,
 
 int msp_send_request(MspClient *msp, uint16_t command)
 {
+    if(msp_is_betaflight(msp) && command==MSP_BF_MULTIPLE) {
+        uint64_t now=monotonic_ms();
+        if(msp->bf_multi_pending_ms) {
+            if(now-msp->bf_multi_pending_ms<=40)return 0;
+            msp->bf_multi_pending_ms=0;msp->bf_multi_count=0;
+            ++msp->bf_multi_timeouts;msp->bf_multi_retry_ms=now+100;
+        }
+        if(now<msp->bf_multi_retry_ms)return 0;
+        static const uint8_t slow[]={150,130,111,150,130,125,150,130,44,150,130,105};
+        unsigned turn=msp->bf_multi_turn++;
+        uint8_t ids[3]={108,102,slow[(turn/5)%12]};
+        unsigned n=turn%5==0?3:2;
+        if(msp_send_v1(msp,command,ids,n))return -1;
+        memcpy(msp->bf_multi_ids,ids,n);msp->bf_multi_count=n;
+        msp->bf_multi_pending_ms=now;++msp->snapshot_requests;return 0;
+    }
+    if(msp_is_betaflight(msp) && command==MSP_BF_ATTITUDE) {
+        uint64_t now=monotonic_ms();
+        if(msp->bf_att_pending_ms) {
+            if(now-msp->bf_att_pending_ms<=40)return 0;
+            msp->bf_att_pending_ms=0;++msp->bf_att_timeouts;
+            msp->bf_att_retry_ms=now+60;
+        }
+        if(now<msp->bf_att_retry_ms)return 0;
+        if(msp_send_v1(msp,command,NULL,0))return -1;
+        msp->bf_att_pending_ms=now;++msp->snapshot_requests;return 0;
+    }
     if(command==MSP_ACCEL_COMMAND) {
         uint64_t now=monotonic_ms();
         if(msp->accel_pending_ms) {
             if(now-msp->accel_pending_ms<=40)return 0;
             msp->accel_pending_ms=0;++msp->accel_timeouts;
+            if(msp_is_betaflight(msp))++msp->bf_imu_timeouts;
             if(!msp->last_accel_ms || now<msp->last_accel_ms || now-msp->last_accel_ms>100)
                 msp->accel_valid=0;
-            msp->accel_retry_after_ms=now+20; /* drain late reply while keeping <100 ms cadence */
+            msp->accel_retry_after_ms=now+(msp_is_betaflight(msp)?60:20); /* drain late reply while keeping <100 ms cadence */
         }
         if(now<msp->accel_retry_after_ms)return 0;
         if(msp_send_v1(msp,command,NULL,0))return -1;
@@ -430,13 +568,15 @@ void msp_request_identity(MspClient *msp)
 
 void msp_request_telemetry(MspClient *msp)
 {
-    msp_send_request(msp, MSP2_DRONE_STATE_SNAPSHOT);
+    if(msp_is_betaflight(msp)) {
+        msp_send_request(msp,MSP_BF_MULTIPLE);
+    } else msp_send_request(msp, MSP2_DRONE_STATE_SNAPSHOT);
 }
 
 void msp_request_modes(MspClient *msp)
 {
     if(!msp->box_count)msp_send_request(msp,MSP_BOXIDS);
-    msp_send_request(msp,MSP_ACTIVEBOXES);
+    msp_send_request(msp,msp_is_betaflight(msp)?MSP_BF_STATUS:MSP_ACTIVEBOXES);
 }
 
 int msp_mode_active(const MspClient *msp,int permanent_id)
@@ -456,4 +596,13 @@ void msp_request_rc(MspClient *msp)
 void msp_request_rx_map(MspClient *msp)
 {
     msp_send_request(msp, MSP_RX_MAP);
+}
+
+int msp_probe_bf_snapshot(MspClient *m)
+{
+    if(!msp_is_betaflight(m))return 0;
+    if(msp_send_request(m,MSP2_DRONE_STATE_SNAPSHOT))return 0;
+    uint64_t end=monotonic_ms()+60;
+    do {usleep(1000);msp_poll(m);}while(monotonic_ms()<end && !m->bf_custom_snapshot);
+    return m->bf_custom_snapshot;
 }

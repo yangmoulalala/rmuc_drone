@@ -1,0 +1,217 @@
+diff --git a/src/main/fc/tasks.c b/src/main/fc/tasks.c
+index 096a332..e338fd8 100644
+--- a/src/main/fc/tasks.c
++++ b/src/main/fc/tasks.c
+@@ -476,7 +476,7 @@ void tasksInit(void)
+     setTaskEnabled(TASK_MAIN, true);
+ 
+     setTaskEnabled(TASK_SERIAL, true);
+-    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(serialConfig()->serial_update_rate_hz));
++    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(MAX(250, serialConfig()->serial_update_rate_hz)));
+ 
+     const bool useBatteryVoltage = batteryConfig()->voltageMeterSource != VOLTAGE_METER_NONE;
+     setTaskEnabled(TASK_BATTERY_VOLTAGE, useBatteryVoltage);
+diff --git a/src/main/flight/imu.c b/src/main/flight/imu.c
+index 8f4e41d..57dd970 100644
+--- a/src/main/flight/imu.c
++++ b/src/main/flight/imu.c
+@@ -716,6 +716,9 @@ static int calculateThrottleAngleCorrection(void)
+     return lrintf(throttleAngleValue * sin_approx(angle / (900.0f * M_PIf / 2.0f)));
+ }
+ 
++static timeUs_t droneAttitudeUpdateUs;
++timeUs_t imuDroneLastUpdateUs(void) { return droneAttitudeUpdateUs; }
++
+ void imuUpdateAttitude(timeUs_t currentTimeUs)
+ {
+     if (sensors(SENSOR_ACC) && acc.isAccelUpdatedAtLeastOnce) {
+@@ -728,6 +731,7 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
+         imuUpdated = false;
+ #endif
+         imuCalculateEstimatedAttitude(currentTimeUs);
++        droneAttitudeUpdateUs = currentTimeUs;
+         IMU_UNLOCK;
+ 
+         // Update the throttle correction for angle and supply it to the mixer
+diff --git a/src/main/flight/imu.h b/src/main/flight/imu.h
+index 9e7c662..9918567 100644
+--- a/src/main/flight/imu.h
++++ b/src/main/flight/imu.h
+@@ -72,6 +72,7 @@ void imuConfigure(uint16_t throttle_correction_angle, uint8_t throttle_correctio
+ float getCosTiltAngle(void);
+ void getQuaternion(quaternion * q);
+ void imuUpdateAttitude(timeUs_t currentTimeUs);
++timeUs_t imuDroneLastUpdateUs(void);
+ 
+ void imuInit(void);
+ 
+diff --git a/src/main/msp/drone_state_snapshot.h b/src/main/msp/drone_state_snapshot.h
+new file mode 100644
+index 0000000..816cd9c
+--- /dev/null
++++ b/src/main/msp/drone_state_snapshot.h
+@@ -0,0 +1,34 @@
++/* Private RV1103 companion protocol. See docs/development/drone-state-snapshot.md. */
++#pragma once
++
++#include "common/streambuf.h"
++
++#define DRONE_STATE_SNAPSHOT_VERSION 2
++#define DRONE_STATE_SNAPSHOT_SIZE 36
++
++typedef struct {
++    uint32_t requestId;
++    uint8_t flags;
++    uint32_t timeUs;
++    uint32_t attitudeAgeUs;
++    uint32_t gyroAgeUs;
++    int16_t attitudeDecideg[3];
++    int32_t gyroMillidegS[3];
++} droneStateSnapshot_t;
++
++/* Explicit serialization avoids native struct padding and ABI differences. */
++static inline void droneStateSnapshotWrite(sbuf_t *dst, const droneStateSnapshot_t *snapshot)
++{
++    sbufWriteU8(dst, DRONE_STATE_SNAPSHOT_VERSION);
++    sbufWriteU8(dst, snapshot->flags);
++    sbufWriteU32(dst, snapshot->timeUs);
++    sbufWriteU32(dst, snapshot->attitudeAgeUs);
++    sbufWriteU32(dst, snapshot->gyroAgeUs);
++    for (int axis = 0; axis < 3; axis++) {
++        sbufWriteU16(dst, snapshot->attitudeDecideg[axis]);
++    }
++    for (int axis = 0; axis < 3; axis++) {
++        sbufWriteU32(dst, snapshot->gyroMillidegS[axis]);
++    }
++    sbufWriteU32(dst, snapshot->requestId);
++}
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+index 804d1dd..e74efdb 100644
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -109,6 +109,7 @@
+ #include "msp/msp_box.h"
+ #include "msp/msp_build_info.h"
+ #include "msp/msp_protocol.h"
++#include "msp/drone_state_snapshot.h"
+ #include "msp/msp_protocol_v2_betaflight.h"
+ #include "msp/msp_protocol_v2_common.h"
+ #include "msp/msp_serial.h"
+@@ -4363,7 +4364,24 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
+     // initialize reply by default
+     reply->cmd = cmd->cmd;
+ 
+-    if (mspCommonProcessOutCommand(cmdMSP, dst, mspPostProcessFn)) {
++    if (cmdMSP == 0x2F30) {
++        if (sbufBytesRemaining(src) != 4) return MSP_RESULT_ERROR;
++        const uint32_t id = sbufReadU32(src), now = micros();
++        const uint32_t attUs = imuDroneLastUpdateUs(), gyroUs = gyroDroneLastUpdateUs();
++        droneStateSnapshot_t s = {
++            .requestId = id, .timeUs = now,
++            .attitudeAgeUs = attUs ? (uint32_t)(now - attUs) : UINT32_MAX,
++            .gyroAgeUs = gyroUs ? (uint32_t)(now - gyroUs) : UINT32_MAX,
++            .flags = (attUs && sensors(SENSOR_ACC) && acc.isAccelUpdatedAtLeastOnce ? 1 : 0) |
++                     (gyroUs && gyroIsCalibrationComplete() ? 2 : 0),
++        };
++        for (int i = 0; i < 3; ++i) {
++            s.attitudeDecideg[i] = attitude.raw[i];
++            s.gyroMillidegS[i] = lrintf(gyro.gyroADCf[i] * 1000.0f);
++        }
++        droneStateSnapshotWrite(dst, &s);
++        ret = MSP_RESULT_ACK;
++    } else if (mspCommonProcessOutCommand(cmdMSP, dst, mspPostProcessFn)) {
+         ret = MSP_RESULT_ACK;
+     } else if (mspProcessOutCommand(srcDesc, cmdMSP, dst)) {
+         ret = MSP_RESULT_ACK;
+diff --git a/src/main/rx/msp.c b/src/main/rx/msp.c
+index 19dd233..e6b3dab 100644
+--- a/src/main/rx/msp.c
++++ b/src/main/rx/msp.c
+@@ -31,11 +31,20 @@
+ #include "pg/rx.h"
+ #include "rx/rx.h"
+ #include "rx/msp.h"
++#include "drivers/time.h"
+ 
+ 
+ static uint16_t mspFrame[MAX_SUPPORTED_RC_CHANNEL_COUNT];
+ static bool rxMspFrameDone = false;
+ static bool rxMspOverrideFrameDone = false;
++static timeMs_t droneLastMspFrameMs;
++static uint8_t droneMspFrameCount;
++static bool droneMspEverReceived;
++bool rxMspDroneChannelFresh(uint8_t channel)
++{
++    return droneMspEverReceived && channel < droneMspFrameCount &&
++           (timeMs_t)(millis() - droneLastMspFrameMs) <= 100;
++}
+ 
+ float rxMspReadRawRC(const rxRuntimeState_t *rxRuntimeState, uint8_t chan)
+ {
+@@ -57,6 +66,9 @@ void rxMspFrameReceive(uint16_t *frame, int channelCount)
+         mspFrame[i] = 0;
+     }
+ 
++    droneLastMspFrameMs = millis();
++    droneMspFrameCount = channelCount;
++    droneMspEverReceived = true;
+     rxMspFrameDone = true;
+     rxMspOverrideFrameDone = true;
+ }
+diff --git a/src/main/rx/msp.h b/src/main/rx/msp.h
+index ab765a7..6814201 100644
+--- a/src/main/rx/msp.h
++++ b/src/main/rx/msp.h
+@@ -26,3 +26,5 @@ float rxMspReadRawRC(const rxRuntimeState_t *rxRuntimeState, uint8_t chan);
+ void rxMspInit(const struct rxConfig_s *rxConfig, struct rxRuntimeState_s *rxRuntimeState);
+ void rxMspFrameReceive(uint16_t *frame, int channelCount);
+ uint8_t rxMspOverrideFrameStatus();
++
++bool rxMspDroneChannelFresh(uint8_t channel);
+diff --git a/src/main/rx/msp_override.c b/src/main/rx/msp_override.c
+index 33eee15..45ddee6 100644
+--- a/src/main/rx/msp_override.c
++++ b/src/main/rx/msp_override.c
+@@ -36,7 +36,7 @@ uint16_t rxMspOverrideReadRawRc(const rxRuntimeState_t *rxRuntimeState, const rx
+ 
+     bool override = (1 << chan) & rxConfig->msp_override_channels_mask;
+ 
+-    if (IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) && override) {
++    if (IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) && override && rxMspDroneChannelFresh(chan)) {
+         return overrideSample;
+     } else {
+         return rxSample;
+diff --git a/src/main/sensors/gyro.c b/src/main/sensors/gyro.c
+index b19edc4..7809b17 100644
+--- a/src/main/sensors/gyro.c
++++ b/src/main/sensors/gyro.c
+@@ -471,6 +471,9 @@ FAST_CODE void gyroUpdate(void)
+ #undef GYRO_FILTER_DEBUG_SET
+ #undef GYRO_FILTER_AXIS_DEBUG_SET
+ 
++static timeUs_t droneGyroUpdateUs;
++timeUs_t gyroDroneLastUpdateUs(void) { return droneGyroUpdateUs; }
++
+ FAST_CODE void gyroFiltering(timeUs_t currentTimeUs)
+ {
+     if (gyro.gyroDebugMode == DEBUG_NONE) {
+@@ -532,6 +535,7 @@ FAST_CODE void gyroFiltering(timeUs_t currentTimeUs)
+ #endif
+ 
+     if (!overflowDetected) {
++        droneGyroUpdateUs = currentTimeUs;
+         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+             gyroFilteredDownsampled[axis] = pt1FilterApply(&gyro.imuGyroFilter[axis], gyro.gyroADCf[axis]);
+         }
+diff --git a/src/main/sensors/gyro.h b/src/main/sensors/gyro.h
+index 8af82be..47b52ad 100644
+--- a/src/main/sensors/gyro.h
++++ b/src/main/sensors/gyro.h
+@@ -204,6 +204,7 @@ PG_DECLARE(gyroConfig_t, gyroConfig);
+ 
+ void gyroUpdate(void);
+ void gyroFiltering(timeUs_t currentTimeUs);
++timeUs_t gyroDroneLastUpdateUs(void);
+ float gyroGetFilteredDownsampled(int axis);
+ void gyroStartCalibration(bool isFirstArmingCalibration);
+ bool isFirstArmingGyroCalibrationRunning(void);

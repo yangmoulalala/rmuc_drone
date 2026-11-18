@@ -638,9 +638,11 @@ int main(int argc, char **argv)
                     }
                 }
             }
+            msp_probe_bf_snapshot(&msp);
+            if(msp_is_betaflight(&msp) && !msp.bf_custom_snapshot && opt.rc_hz>MSP_BF_RC_HZ)opt.rc_hz=MSP_BF_RC_HZ;
             if(fc_link_start(&link,&msp)==0) {
                 have_link=1;
-                for(int attempt=0;attempt<50 && (!msp.snapshot_count || !msp.accel_count);++attempt) {
+                for(int attempt=0;attempt<50 && (!msp.snapshot_count || (!msp_is_betaflight(&msp) && !msp.accel_count));++attempt) {
                     usleep(10000);fc_link_read(&link,&msp,&link_stats);
                 }
             }
@@ -1189,14 +1191,21 @@ int main(int argc, char **argv)
                 fprintf(health,"attitude_rx_count=%u\ngyro_rx_count=%u\nattitude_rx_hz=%.2f\ngyro_rx_hz=%.2f\n",
                         msp.attitude_count,msp.imu_count,now>started?1000.0f*msp.attitude_count/(now-started):0,
                         now>started?1000.0f*msp.imu_count/(now-started):0);
+                fprintf(health,"fc_telemetry_interface=%s\nfc_atomic_snapshot=%d\n"
+                        "bf_attitude_timeouts=%u\nbf_imu_timeouts=%u\nbf_rejected=%u\n"
+                        "bf_multiple_timeouts=%u\n"
+                        "arming_disabled_flags=%u\nbf_rates_type=%u\n",
+                        msp_is_betaflight(&msp)?(msp.bf_custom_snapshot?"betaflight_snapshot_v2":"betaflight_standard_msp"):"inav_snapshot_v2",
+                        (!msp_is_betaflight(&msp) || msp.bf_custom_snapshot),msp.bf_att_timeouts,msp.bf_imu_timeouts,
+                        msp.bf_rejected,msp.bf_multi_timeouts,msp.arming_disabled_flags,msp.bf_rates_type);
                 fprintf(health,"snapshot_active=%d\nsnapshot_count=%u\nsnapshot_rejected=%u\nsnapshot_resets=%u\nsnapshot_rtt_ms=%u\n"
                         "snapshot_fc_us=%u\nsnapshot_attitude_age_us=%u\nsnapshot_gyro_age_us=%u\n",
                         msp.last_snapshot_ms && now-msp.last_snapshot_ms<200,msp.snapshot_count,msp.snapshot_rejected,
                         msp.snapshot_resets,msp.snapshot_rtt_ms,msp.snapshot_fc_us,msp.snapshot_attitude_age_us,msp.snapshot_gyro_age_us);
-                fprintf(health,"feedback_requested_hz=%d\nsnapshot_protocol_version=2\nsnapshot_required=1\n"
+                fprintf(health,"feedback_requested_hz=%d\nsnapshot_protocol_version=%d\nsnapshot_required=1\n"
                         "snapshot_requests=%u\nsnapshot_timeouts=%u\nfeedback_missed_deadlines=%u\n"
                         "feedback_max_lateness_us=%u\nfeedback_tx_errors=%u\nfeedback_io_errors=%u\n",
-                        FC_FEEDBACK_HZ,msp.snapshot_requests,msp.snapshot_timeouts,link_stats.missed_deadlines,
+                        msp_is_betaflight(&msp) && !msp.bf_custom_snapshot?MSP_BF_FEEDBACK_HZ:FC_FEEDBACK_HZ,msp_is_betaflight(&msp) && !msp.bf_custom_snapshot?0:2,msp.snapshot_requests,msp.snapshot_timeouts,link_stats.missed_deadlines,
                         link_stats.max_lateness_us,link_stats.tx_errors,link_stats.io_errors);
                 fprintf(health,"safety_version=1\nsafety_limited=%d\nalignment_valid=%d\ntarget_loss_recovery_ms=%d\ntarget_loss_latched=%d\n"
                         "aligned_u=%.6f\naligned_v=%.6f\nsafe_action=%.6f,%.6f,%.6f,%.6f\n",

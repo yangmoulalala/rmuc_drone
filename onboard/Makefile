@@ -8,7 +8,7 @@ NATIVE = build/native
 ARM = build/arm
 COMMON = fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c mtf02.c mtf_link.c position_hold.c vertical_estimator.c
 HEADERS = fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h mtf02.h mtf_link.h position_hold.h vertical_estimator.h
-PROGRAMS = fc_link_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test mtf02_test mtf_link_test position_hold_test vertical_estimator_test msp_accel_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker
+PROGRAMS = betaflight_test fc_link_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test mtf02_test mtf_link_test position_hold_test vertical_estimator_test msp_accel_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker
 
 .PHONY: all test arm clean
 all: $(addprefix $(NATIVE)/,$(PROGRAMS))
@@ -76,8 +76,14 @@ $(NATIVE)/flight_control_test: flight_control_test.c flight_control.c flight_pol
 $(NATIVE)/flight_safety_test: flight_safety_test.c flight_safety.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(HEADERS) | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ flight_safety_test.c flight_safety.c flight_control.c flight_policy.c temporal_obs.c obs.c policy_runtime.c msp.c $(LDLIBS)
 
+$(NATIVE)/betaflight_test: betaflight_test.c msp.c msp.h flight_control.c flight_control.h control_guard.c | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ betaflight_test.c flight_control.c control_guard.c $(LDLIBS)
+
 test: all
 	$(NATIVE)/fc_link_test
+	$(NATIVE)/fc_link_test --betaflight
+	$(NATIVE)/fc_link_test --betaflight-custom
+	$(NATIVE)/betaflight_test
 	$(NATIVE)/obs_timing_test
 	$(NATIVE)/raw10_test fixtures/sc3336-320x240.raw10
 	$(NATIVE)/vision_test
@@ -113,8 +119,8 @@ $(ARM)/drone_shadow: drone_shadow.c $(COMMON) $(HEADERS) | $(ARM)
 $(ARM)/camera_reset: camera_reset.c | $(ARM)
 	$(ARM_CC) $(CFLAGS) -o $@ camera_reset.c
 
-$(ARM)/fc_setup: fc_setup.c msp.c msp.h | $(ARM)
-	$(ARM_CC) $(CFLAGS) -o $@ fc_setup.c $(LDLIBS)
+$(ARM)/fc_setup: fc_setup.c msp.c msp.h fc_link.c fc_link.h flight_control.c flight_control.h | $(ARM)
+	$(ARM_CC) $(CFLAGS) -pthread -o $@ fc_setup.c fc_link.c flight_control.c $(LDLIBS)
 
 $(ARM)/camera_geometry_probe: camera_geometry_probe.c camera_model.c camera_model.h hardware_config.h vision.c vision.h | $(ARM)
 	$(ARM_CC) $(CFLAGS) -o $@ camera_geometry_probe.c camera_model.c vision.c $(LDLIBS)

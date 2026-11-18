@@ -1,6 +1,8 @@
 /* Read settings/modes; apply only the user-selected AUX4 takeover ranges. */
 #include "msp.c"
 #include <stdlib.h>
+#include "fc_link.h"
+#include "flight_control.h"
 static int exchange(MspClient *m,unsigned cmd,const uint8_t *p,unsigned n)
 {
     unsigned before=m->replies;int k;
@@ -24,11 +26,82 @@ static int query(MspClient *m,unsigned cmd,const char *label)
  printf("%s=",label);for(j=0;j<m->last_message_length;++j)printf("%02x",m->payload[j]);puts("");
  return 0;
 }
+static int bf_setup(MspClient *m,int argc,char **argv)
+{
+ if(query(m,64,"rx_map") || query(m,119,"box_ids") || query(m,150,"status_ex"))return 1;
+ if(!m->last_modes_ms || msp_mode_active(m,0)) {
+   fprintf(stderr,"BF probe requires disarmed FC\n");return 1;
+ }
+ if(argc==2 && (!strcmp(argv[1],"--apply-aux4") || !strcmp(argv[1],"--reboot") ||
+                !strcmp(argv[1],"--read-opflow"))) {
+   fprintf(stderr,"BF settings are read-only; iNAV write/import commands are unavailable\n");return 1;
+ }
+ if(query(m,111,"rc_tuning") || query(m,125,"rc_deadband") ||
+    query(m,44,"rx_config") || query(m,130,"battery_state") ||
+    query(m,105,"rc") || query(m,34,"mode_ranges_before"))return 1;
+ msp_probe_bf_snapshot(m);
+ if(argc==2 && !strcmp(argv[1],"--bench")) {
+   if(msp_mode_active(m,50)) {fprintf(stderr,"Disable Override before bench\n");return 1;}
+   FcLink link;FcLinkStats stats={0};
+   if(fc_link_start(&link,m))return 1;
+   unsigned rc_hz=m->bf_custom_snapshot?70:MSP_BF_RC_HZ;
+   unsigned feedback_hz=m->bf_custom_snapshot?100:MSP_BF_FEEDBACK_HZ;
+   uint64_t start=monotonic_ms(),next=start;unsigned sent=0;int failed=0;
+   while(monotonic_ms()-start<15000) {
+     usleep(500);fc_link_read(&link,m,&stats);
+     uint64_t now=monotonic_ms();
+     if(!m->last_modes_ms || now-m->last_modes_ms>750 || msp_mode_active(m,0) || msp_mode_active(m,50)) {
+       fprintf(stderr,"Bench state changed; stop RC test\n");failed=1;break;
+     }
+     if(now>=next) {
+       uint16_t rc[8]={1500,1500,1500,1500,1000,1000,1000,1000};
+       if(m->rc_map_count<4 || m->rc_map[3]>=4) {failed=1;break;}
+       rc[m->rc_map[3]]=1000;
+       if(fc_link_send_rc(&link,rc)) {failed=1;break;}
+       ++sent;next=start+(uint64_t)sent*1000/rc_hz;
+       if(next<now)next=now+1000/rc_hz;
+     }
+   }
+   fc_link_stop(&link,m);double seconds=(monotonic_ms()-start)*.001;
+   printf("bench_seconds=%.3f attitude_hz=%.3f gyro_hz=%.3f paired_hz=%.3f rc_tx_hz=%.3f rc_ack_hz=%.3f "
+          "attitude_timeouts=%u imu_timeouts=%u multiple_timeouts=%u rejected=%u checksum_errors=%u tx_errors=%u io_errors=%u missed=%u max_late_us=%u\n",
+          seconds,m->attitude_count/seconds,m->imu_count/seconds,m->snapshot_count/seconds,sent/seconds,
+          m->rc_ack_count/seconds,m->bf_att_timeouts,m->bf_imu_timeouts,m->bf_multi_timeouts,m->bf_rejected,m->errors,
+          stats.tx_errors,stats.io_errors,stats.missed_deadlines,stats.max_lateness_us);
+   if(failed || m->snapshot_count/seconds<feedback_hz*.90 || sent/seconds<rc_hz*.95 ||
+      m->rc_ack_count/seconds<rc_hz*.95 || m->bf_multi_timeouts || m->bf_rejected ||
+      m->errors || stats.io_errors || stats.tx_errors)return 1;
+ } else {
+   FcLink link;if(fc_link_start(&link,m))return 1;
+   uint64_t end=monotonic_ms()+500;
+   do {usleep(5000);fc_link_read(&link,m,NULL);}while(monotonic_ms()<end && !m->snapshot_count);
+   fc_link_stop(&link,m);
+ }
+ printf("telemetry_interface=%s telemetry_ok=%d atomic_snapshot=%d "
+        "roll_deg=%.1f pitch_deg=%.1f yaw_deg=%.1f gyro_rad_s=%.5f,%.5f,%.5f\n",
+        m->bf_custom_snapshot?"betaflight_snapshot_v2":"betaflight_standard_msp",m->snapshot_count>0,
+        m->bf_custom_snapshot,m->roll_deg,m->pitch_deg,m->yaw_deg,
+        m->rates_rad_s[0],m->rates_rad_s[1],m->rates_rad_s[2]);
+ printf("snapshot_protocol=%d snapshot_ok=%d snapshot_rtt_ms=%u snapshot_fc_us=%u\n",
+        m->bf_custom_snapshot?2:0,m->snapshot_count>0,m->snapshot_rtt_ms,m->snapshot_fc_us);
+ const char *reason=flight_mapping_block_reason(m,monotonic_ms());
+ printf("armed=%d override=%d angle=%d failsafe=%d msp_errors=%u battery_cells=%d battery_volts=%.2f "
+        "rates_type=%u arming_disabled_flags=%u mapping_state=%s\n",
+        msp_mode_active(m,0),msp_mode_active(m,50),msp_mode_active(m,1),
+        msp_mode_active(m,27) || !!(m->arming_disabled_flags&28),m->errors,
+        m->battery_cells,m->battery_volts,m->bf_rates_type,m->arming_disabled_flags,reason?reason:"ready");
+ return m->snapshot_count?0:1;
+}
 int main(int argc,char **argv)
 {
  MspClient m;uint8_t modes[256];unsigned n,i;int apply=argc==2 && !strcmp(argv[1],"--apply-aux4");
  const char setting[]="msp_override_channels";
  if(msp_open(&m,"/dev/ttyS4")){perror("uart");return 1;}
+ if(query(&m,1,"api") || query(&m,2,"fc_variant") || query(&m,3,"fc_version"))return 1;
+ if(!strcmp(m.fc_variant,"BTFL")) {
+   if(!msp_is_betaflight(&m)) {fprintf(stderr,"Unsupported BF version/API; expected 4.5.x/API1.46\n");return 1;}
+   int result=bf_setup(&m,argc,argv);msp_close(&m);return result;
+ }
  if(argc==2 && !strcmp(argv[1],"--read-opflow")){
    /* One-shot import only; the flight runtime never queries these settings. */
    const char scale[]="opflow_scale",align[]="align_opflow";

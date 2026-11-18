@@ -2,9 +2,10 @@
 from pathlib import Path
 import subprocess
 import tempfile
+import os
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRMWARE = ROOT/'inav-g4alt'
+FIRMWARE = Path(os.environ.get('DRONE_FC_SOURCE', ROOT/'inav-g4alt'))
 
 PROBE = r'''
 #include "msp.c"
@@ -83,9 +84,11 @@ def main():
         source=Path(temporary)/'probe.c'
         source.write_text(PROBE)
         executable=Path(temporary)/'probe'
+        stream=Path(temporary)/'streambuf.c'
+        stream.write_text((FIRMWARE/'src/main/common/streambuf.c').read_text().replace('#include "platform.h"','').replace('#include "streambuf.h"','#include "common/streambuf.h"'))
         subprocess.run(['cc','-O2','-std=gnu99','-Wall','-Wextra','-Werror',
                         '-I',str(ROOT/'onboard'),'-I',str(FIRMWARE/'src/main'),str(source),
-                        str(FIRMWARE/'src/main/common/streambuf.c'),'-lm','-o',str(executable)],check=True)
+                        str(stream),'-lm','-o',str(executable)],check=True)
         subprocess.run([str(executable)],check=True)
 
 
