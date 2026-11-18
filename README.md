@@ -8,7 +8,7 @@
 | 视觉惯性 | [strategies/visual_inertial/](strategies/visual_inertial/README.md) | 固定27假设EKF控制器，s56/round7网络回退；六测试种子11174/12288，90.93% |
 | 主分支时序DAgger | [strategies/temporal_dagger/](strategies/temporal_dagger/README.md) | 当前部署s55/round5；测试2530/6144，41.18% |
 
-两者采用`cfg/hardware-current.json`：110 g、14°相机、RAW640/70 Hz、140×140 mm净开口、完整840步/12秒、fresh start。PPO未实质超过s56的47.25%，不能按测试改选seed62。视觉惯性成绩依赖合成导航速度及比力，MTF02尚未独立标定和机载接入；以上均为仿真结果。
+两者采用`cfg/hardware-current.json`：110 g、14°相机、RAW640/70 Hz、140×140 mm净开口、完整840步/12秒、fresh start。PPO未实质超过s56的47.25%，不能按测试改选seed62。视觉惯性成绩依赖合成导航速度及比力，以上均为仿真结果。`onboard/`的RV1103侧MTF02P MSPv2接收和水平保持候选已部署；UART3光流与测距各约49 Hz收数通过，传感器比例/轴向/控制响应未独立标定或飞行验证，不代表视觉惯性仿真的传感器假设已验证。
 
 当前部署仍是主分支s55，推理检查点和训练记录统一保存在`strategies/temporal_dagger/best/`，C权重在`onboard/policy.h`，身份见`cfg/current-policy.json`。2026-11-17的100 Hz反馈/70 Hz控制及新固件接口仍为本地未部署候选。
 

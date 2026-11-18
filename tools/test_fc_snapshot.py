@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRMWARE = ROOT/'inav g4/inav-g4alt'
+FIRMWARE = ROOT/'inav-g4alt'
 
 PROBE = r'''
 #include "msp.c"

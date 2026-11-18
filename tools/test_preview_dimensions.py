@@ -2,8 +2,10 @@
 """Check preview framing across supported 320 and 640 NV12 payloads."""
 import io
 import threading
+from unittest.mock import Mock, patch
 from PIL import Image
-from live_preview import parse_header, run_reader, make_jpeg
+from live_preview import (parse_header, run_reader, make_jpeg, first_frame_failure,
+                          shadow_pause_allowed)
 
 class Channel:
     def __init__(self, data): self.data=io.BytesIO(data)
@@ -28,6 +30,46 @@ def header(number, size):
     return f"FRAME {number} 0 0 0 0 0 0 0 0 0 0 0 {size}\n".encode()
 
 def main():
+    disabled = '{"event":"start","pid":123,"mode":"policy","output_enabled":0}\n'
+    assert shadow_pause_allowed('runtime_owners=123\n' + disabled)
+    assert shadow_pause_allowed('runtime_owners=\n')
+    assert not shadow_pause_allowed('')
+    assert not shadow_pause_allowed('runtime_owners=456\n' + disabled)
+    assert not shadow_pause_allowed('runtime_owners=123 456\n' + disabled)
+    assert not shadow_pause_allowed('runtime_owners=123\n')
+    assert not shadow_pause_allowed('runtime_owners=123\n' + disabled.replace(':0}', ':1}'))
+    ready = 'runtime_owners=123\npid=123\nmode=policy\narmed=0\noverride_active=0\n'
+    assert shadow_pause_allowed(ready)
+    assert not shadow_pause_allowed(ready.replace('armed=0', 'armed=1') + disabled)
+    assert not shadow_pause_allowed(ready.replace('override_active=0', 'override_active=1') + disabled)
+    print('Shadow camera handoff accepts confirmed disabled output; rejects armed, takeover, unknown and stale owners PASS')
+    # EOF may precede SSH exit status. Preserve remote stderr and expose the
+    # publisher's startup failure, even when the relay cannot explain its EOF.
+    channel = Mock()
+    channel.recv_stderr_ready.side_effect = [False, True, False]
+    channel.exit_status_ready.side_effect = [False, True]
+    channel.recv_stderr.return_value = b'Policy viewer frames are stale\n'
+    diagnostic = Mock()
+    diagnostic.read.return_value = (
+        b'{"event":"output_refused","reason":"required_snapshot_or_rc_readback_missing"}\n')
+    client = Mock()
+    client.exec_command.return_value = (None, diagnostic, None)
+    with patch('live_preview.time.sleep'):
+        message = first_frame_failure(client, channel, 'viewer', 'Board camera stream closed')
+    assert 'Policy viewer frames are stale' in message
+    assert 'required_snapshot_or_rc_readback_missing' in message
+    assert 'not active on the board' in message
+    diagnostic.channel.close.assert_called_once()
+    channel = Mock()
+    channel.recv_stderr_ready.return_value = False
+    channel.exit_status_ready.return_value = True
+    client.exec_command.side_effect = OSError('SSH disconnected')
+    assert 'Board camera stream closed' in first_frame_failure(
+        client, channel, 'viewer', 'Board camera stream closed')
+    client.reset_mock()
+    first_frame_failure(client, channel, 'shadow', 'Board camera stream closed')
+    client.exec_command.assert_not_called()
+    print('Preview startup errors preserve delayed stderr, explain FC refusal and tolerate disconnected diagnostics PASS')
     stream=bytearray()
     for number,(width,height) in enumerate([(320,240),(640,480)],1):
         size=width*height*3//2

@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#define FLIGHT_RECORD_BYTES 1024
-#define FLIGHT_LOG_BYTES (192 * 1024)
+#define FLIGHT_RECORD_BYTES 1536
+#define FLIGHT_LOG_BYTES (384 * 1024)
 
 typedef struct {
     int fd;

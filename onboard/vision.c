@@ -14,6 +14,10 @@
 static uint8_t mask_buf[PIXELS];
 static uint8_t seen_buf[PIXELS];
 static uint32_t queue_buf[PIXELS];
+/* Set while the full lamp pass reads chroma. This avoids a second connected
+ * component pass on empty scenes that contain no purple candidate at all. */
+static int point_color_hint;
+static uint8_t point_mask[PIXELS/4];
 
 static int clamp_i(int value, int lo, int hi)
 {
@@ -153,6 +157,22 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             uint8x8x2_t chroma=vld2_u8(p+uv);
             uint8x8_t colour=vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(122)),
                                        vcge_u8(chroma.val[1],vdup_n_u8(108)));
+            uint8x8x2_t top=vld2_u8(p+at),bottom=vld2_u8(p+at+VISION_WIDTH);
+            uint16x8_t sum=vaddq_u16(vaddl_u8(top.val[0],top.val[1]),
+                                     vaddl_u8(bottom.val[0],bottom.val[1]));
+            uint8x8_t yy=vshrn_n_u16(sum,2);
+            uint8x8_t purple=vand_u8(vcge_u8(yy,vdup_n_u8(65)),
+                vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(145)),
+                vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(105)),
+                        vcge_u8(vqsub_u8(chroma.val[0],chroma.val[1]),vdup_n_u8(15)))));
+            uint8x8_t red=vand_u8(vcge_u8(yy,vdup_n_u8(65)),
+                vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(120)),
+                        vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(50))));
+            uint8x8_t core=vand_u8(vcge_u8(yy,vdup_n_u8(190)),
+                vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(118)),
+                        vcge_u8(chroma.val[1],vdup_n_u8(108))));
+            vst1_u8(point_mask+(y/2)*(VISION_WIDTH/2)+x/2,vorr_u8(vorr_u8(purple,red),core));
+            point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(vorr_u8(purple,red)),0)!=0;
             uint8x8x2_t repeated=vzip_u8(colour,colour);
             uint8x16_t mask=vcombine_u8(repeated.val[0],repeated.val[1]);
             vst1q_u8(mask_buf+at,vshrq_n_u8(vandq_u8(mask,
@@ -164,6 +184,12 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         for(;x<VISION_WIDTH;x+=2) {
             int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
             int colour=p[uv]>=122 && p[uv+1]>=108;
+            int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
+            int purple=yy>=65 && p[uv]>=145 && p[uv+1]>=105 && p[uv]-p[uv+1]>=15;
+            int red=yy>=65 && p[uv]<=120 && p[uv+1]-p[uv]>=50;
+            int core=yy>=190 && p[uv]>=118 && p[uv+1]>=108;
+            point_mask[(y/2)*(VISION_WIDTH/2)+x/2]=purple || red || core;
+            point_color_hint |= purple || red;
             mask_buf[at] = colour && p[at]>=190;
             mask_buf[at+1] = colour && p[at+1]>=190;
             mask_buf[at+VISION_WIDTH] = colour && p[at+VISION_WIDTH]>=190;
@@ -207,8 +233,9 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         }
         if(n<8 || n>2500 || x0<2 || y0<2 || x1>VISION_WIDTH-3 || y1>VISION_HEIGHT-3)
             continue;
-        /* Reflections have purple colour but lack a sufficiently bright core. */
-        if(sum/n<225.0f || (float)hot/n<0.35f) continue;
+        /* Keep a near-white core requirement, but do not make saturation a
+         * fraction of component area: distant lamps occupy only a few cells. */
+        if(sum/n<205.0f || hot<2) continue;
         cx=sx/n; cy=sy/n;
         a=fmaxf(0.0f,sxx/n-cx*cx); c=fmaxf(0.0f,syy/n-cy*cy); b=sxy/n-cx*cy;
         major=(a+c+sqrtf((a-c)*(a-c)+4*b*b))*0.5f;
@@ -318,6 +345,102 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
     return out->valid;
 }
 
+/* Small purple components can locate a distant board without resolving lamp
+ * axes/endpoints. Work on NV12 cells, so a duplicated RAW 2x2 pixel is counted
+ * once. Join white cores to their purple fringe; distant chroma is often only
+ * in dim edge cells. Require two blobs and a dark patch with an exterior edge;
+ * a lone dot or two lights against an entirely dark background is ambiguous. */
+static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDetection *out)
+{
+    enum { CW=VISION_WIDTH/2, CH=VISION_HEIGHT/2, CELLS=CW*CH };
+    typedef struct { float x,y,mean; int n; } Blob;
+    Blob blobs[32];
+    int count=0;
+    float best=0,second=0;
+    if(cfg->board_width_m<=0 || cfg->board_height_m<=0)return 0;
+    for(int start=0;start<CELLS;++start) {
+        /* Empty backgrounds dominate. Skip eight zero cells per load. */
+        if(start+8<=CELLS) {
+            uint64_t eight;
+            memcpy(&eight,point_mask+start,sizeof(eight));
+            if(!eight){start+=7;continue;}
+        }
+        if(!point_mask[start])continue;
+        unsigned head=0,tail=0;
+        int x0=CW,y0=CH,x1=0,y1=0,peak=0,purple=0,hot=0;
+        float sx=0,sy=0,sum=0;
+        point_mask[start]=0;queue_buf[tail++]=(uint32_t)start;
+        while(head<tail) {
+            int q=(int)queue_buf[head++],x=q%CW,y=q/CW;
+            int at=2*y*VISION_WIDTH+2*x;
+            int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
+            int uv=PIXELS+y*VISION_WIDTH+2*x;
+            purple+=yy>=65 && ((p[uv]>=145 && p[uv+1]>=105 && p[uv]-p[uv+1]>=15) ||
+                               (p[uv]<=120 && p[uv+1]-p[uv]>=50));
+            hot+=yy>=235;
+            sx+=2*x+.5f;sy+=2*y+.5f;sum+=yy;
+            if(yy>peak)peak=yy;
+            if(x<x0)x0=x;
+            if(x>x1)x1=x;
+            if(y<y0)y0=y;
+            if(y>y1)y1=y;
+            for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx) {
+                int nx=x+dx,ny=y+dy;
+                if(nx<0 || nx>=CW || ny<0 || ny>=CH)continue;
+                int nq=ny*CW+nx;
+                if(point_mask[nq]) {point_mask[nq]=0;queue_buf[tail++]=(uint32_t)nq;}
+            }
+        }
+        if(tail<2 || tail>32 || purple<1 || (purple<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
+           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<100)continue;
+        /* Overflow is ambiguous, rather than silently losing a competing pair. */
+        if(count==32)return 0;
+        blobs[count++]=(Blob){sx/tail,sy/tail,sum/tail,(int)tail};
+    }
+    for(int i=0;i<count;++i)for(int j=i+1;j<count;++j) {
+        Blob *a=&blobs[i],*b=&blobs[j];
+        float dx=b->x-a->x,dy=b->y-a->y,dist=hypotf(dx,dy);
+        float ratio=(float)a->n/b->n,mean=(a->mean+b->mean)*.5f;
+        float inside=0,outside[2]={0,0};
+        int dark=0,light[2]={0,0},ok=1;
+        if(dist<8 || dist>36 || ratio<.4f || ratio>2.5f ||
+           fabsf(a->mean-b->mean)>60)continue;
+        /* Baseline supplies roll; sample across the board, not a fitted quad. */
+        float nx=-dy/dist,ny=dx/dist;
+        float h=dist*cfg->board_height_m/cfg->board_width_m;
+        for(int k=0;k<5;++k)for(int m=0;m<5;++m) {
+            float t=.35f+.075f*k,s=(m-2)*.12f*h;
+            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+t*dy+s*ny);
+            if(x<0 || x>=VISION_WIDTH || y<0 || y>=VISION_HEIGHT){ok=0;continue;}
+            int yy=p[y*VISION_WIDTH+x];inside+=yy;dark+=yy<90;
+        }
+        if(!ok || dark<21 || inside/25>75 || mean-inside/25<45)continue;
+        for(int k=0;k<5;++k)for(int side=-1;side<=1;side+=2) {
+            float t=.25f+.125f*k,s=side*.72f*h;
+            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+t*dy+s*ny);
+            if(x<0 || x>=VISION_WIDTH || y<0 || y>=VISION_HEIGHT){ok=0;continue;}
+            int yy=p[y*VISION_WIDTH+x],side_index=side>0;
+            outside[side_index]+=yy;light[side_index]+=yy>inside/25+12;
+        }
+        /* A board in front of furniture may have only one visible exterior
+         * edge. Require a coherent bright side, not a bright whole backdrop. */
+        if(!ok || !((light[0]>=4 && outside[0]/5-inside/25>=12) ||
+                    (light[1]>=4 && outside[1]/5-inside/25>=12)))continue;
+        float score=(mean-inside/25)*sqrtf((float)a->n*b->n);
+        if(score<=best){if(score>second)second=score;continue;}
+        second=best;best=score;
+        memset(out,0,sizeof(*out));out->valid=1;out->lamp_pair=VISION_POINT_PAIR;
+        out->cx=(a->x+b->x)*.5f;out->cy=(a->y+b->y)*.5f;
+        out->x0=out->x1=(int)lroundf(out->cx);
+        out->y0=out->y1=(int)lroundf(out->cy);
+        out->lamp_centers[0]=a->x;out->lamp_centers[1]=a->y;
+        out->lamp_centers[2]=b->x;out->lamp_centers[3]=b->y;
+        out->fill=dark/25.0f;out->contrast=mean-inside/25;out->score=score;
+    }
+    if(second>best*.8f)memset(out,0,sizeof(*out));
+    return out->valid;
+}
+
 static void measure_ring(const uint8_t *nv12, int width, int height,
                          const VisionConfig *cfg, int x0, int y0, int x1, int y1,
                          float component_mean, float *yellow_ratio, float *contrast)
@@ -367,10 +490,12 @@ int vision_detect_nv12(const uint8_t *nv12, int width, int height,
 
     memset(out, 0, sizeof(*out));
     memset(&best, 0, sizeof(best));
+    point_color_hint=0;
     if (!nv12 || width != VISION_WIDTH || height != VISION_HEIGHT)
         return -1;
 
     if(detect_lamp_pair(nv12,cfg,out)) return 0;
+    if(point_color_hint && detect_point_pair(nv12,cfg,out)) return 0;
     if(cfg->require_lamps) return 0;
 
     n = (size_t)width * (size_t)height;

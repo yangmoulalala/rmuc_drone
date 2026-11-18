@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enable drone UARTs before services start.
+/oem/drone/load_uart4.sh || true
+/oem/drone/load_uart3.sh || true
+exit 0

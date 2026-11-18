@@ -6,6 +6,12 @@
 #define SAFETY_STARTUP_MS 600
 #define ALIGNMENT_HISTORY MSP_GYRO_HISTORY
 
+typedef enum {
+    FLIGHT_SAFETY_VISION = 0,
+    FLIGHT_SAFETY_LEVEL_RECOVERY = 1,
+    FLIGHT_SAFETY_POSITION_HOLD = 2
+} FlightSafetyMode;
+
 typedef struct {
     uint64_t times[ALIGNMENT_HISTORY];
     float rates[ALIGNMENT_HISTORY][3];
@@ -28,6 +34,6 @@ void flight_safety_reset(FlightSafety *state);
  * Recovery is bounded by TargetGuard; this function cannot arm or change modes. */
 int flight_safety_apply(FlightSafety *state, uint64_t now_ms,
                         const float gravity[3], const float rates[3],
-                        const float uv[2], float lamp_px, int recovering,
+                        const float uv[2], float lamp_px, FlightSafetyMode mode,
                         const float proposed[4], float output[4]);
 #endif

@@ -29,6 +29,24 @@ int main(int argc,char **argv)
  MspClient m;uint8_t modes[256];unsigned n,i;int apply=argc==2 && !strcmp(argv[1],"--apply-aux4");
  const char setting[]="msp_override_channels";
  if(msp_open(&m,"/dev/ttyS4")){perror("uart");return 1;}
+ if(argc==2 && !strcmp(argv[1],"--read-opflow")){
+   /* One-shot import only; the flight runtime never queries these settings. */
+   const char scale[]="opflow_scale",align[]="align_opflow";
+   if(query(&m,119,"box_ids") || query(&m,113,"active_boxes") ||
+      msp_mode_active(&m,0) || msp_mode_active(&m,50)) {
+     fprintf(stderr,"Opflow import requires disarmed FC and Override off\n");return 1;
+   }
+   if(exchange(&m,0x1003,(const uint8_t *)scale,sizeof(scale)) || m.last_message_length!=4)
+     return 1;
+   uint32_t bits=le_u32(m.payload);float value;memcpy(&value,&bits,sizeof(value));
+   if(!isfinite(value) || value<=0.01f || value>10000.0f)return 1;
+   printf("opflow_scale=%.9g\n",(double)value);
+   if(exchange(&m,0x1003,(const uint8_t *)align,sizeof(align)) || m.last_message_length!=1 ||
+      m.payload[0]>8)return 1;
+   printf("align_opflow=%u\n",m.payload[0]);
+   if(query(&m,126,"sensor_alignment") || query(&m,14,"calibration_data"))return 1;
+   puts("read_only_opflow_import=1");msp_close(&m);return 0;
+ }
  if(argc==2 && !strcmp(argv[1],"--read-control-interface")){
    if(msp_send_request(&m,MSP2_DRONE_STATE_SNAPSHOT)){msp_close(&m);return 1;}
    for(int wait=0;wait<60 && !m.snapshot_count;++wait){usleep(1000);msp_poll(&m);}

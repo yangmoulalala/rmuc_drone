@@ -10,6 +10,10 @@
 #define VISION_HEIGHT 480
 #endif
 
+/* lamp_pair describes the evidence, not a boolean. POINT_PAIR has centres
+ * only: its zero quads/length must never be used as measured endpoints. */
+enum { VISION_NO_LAMPS=0, VISION_LAMP_PAIR=1, VISION_POINT_PAIR=2 };
+
 typedef struct {
     int valid;
     int quad_ok;

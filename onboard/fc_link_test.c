@@ -17,7 +17,7 @@ typedef struct { uint64_t ready; unsigned n; uint8_t data[80]; } Response;
 typedef struct {
     int fd,stop,drop;
     pthread_mutex_t mutex;
-    unsigned snapshots,rc,slow,legacy,max_queue;
+    unsigned snapshots,rc,slow,accels,max_queue;
 } Emulator;
 static uint64_t us(void)
 {
@@ -95,6 +95,8 @@ static void *emulate(void *arg)
                     n=36;payload[0]=2;payload[1]=3;
                     put32(payload+2,(uint32_t)service);put32(payload+6,1500);put32(payload+10,500);
                     put32(payload+20,1000);memcpy(payload+32,q->data,4);
+                } else if(q->cmd==MSP_ACCEL_COMMAND) {
+                    ++e->accels;n=18;payload[5]=2;
                 } else if(q->cmd==200) {
                     assert(q->len==16);++e->rc;
                     /* Use a normal v1 ACK's 6 bytes on wire. */
@@ -160,6 +162,7 @@ int main(void)
         m.snapshot_requests,m.snapshot_count,m.snapshot_rejected,m.snapshot_timeouts,stats.io_errors);fflush(stdout);fflush(stdout);
     assert(feedback>96 && feedback<103 && control>68 && control<71);
     assert(m.imu_count==m.attitude_count && m.snapshot_count==m.imu_count && m.gyro_history_count==32);
+    assert(m.accel_valid && m.accel_count>85 && m.accel_count<105 && fabsf(m.accel_up_m_s2)<.01f);
     unsigned before=m.snapshot_count;
     until(us()+300000);fc_link_read(&link,&m,&stats);
     unsigned independent=m.snapshot_count-before;assert(independent>=26 && independent<=34);

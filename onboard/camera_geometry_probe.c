@@ -22,10 +22,10 @@ int main(int argc,char **argv)
     if(!valid)return 2;
     vision_default_config(&config);
     vision_detect_nv12(frame,VISION_WIDTH,VISION_HEIGHT,&config,&detection);
-    valid=camera_measure_lamps(&model,&detection,config.lamp_length_m,&result)==0;
+    valid=camera_measure_target(&model,&detection,config.lamp_length_m,config.board_width_m,&result)==0;
     printf("{\"target_valid\":%d,\"geometry_valid\":%d,\"camera_calibrated\":false,"
-           "\"stage\":\"bench\",\"raw_center\":[%.6f,%.6f]",
-           detection.valid,valid,detection.cx,detection.cy);
+           "\"stage\":\"bench\",\"point_only\":%d,\"raw_center\":[%.6f,%.6f]",
+           detection.valid,valid,detection.lamp_pair==VISION_POINT_PAIR,detection.cx,detection.cy);
     if(valid)printf(",\"ray_xy\":[%.9g,%.9g],\"uv\":[%.9g,%.9g],\"range_m\":%.9g",
                     result.xy[0],result.xy[1],result.uv[0],result.uv[1],result.range_m);
     printf("}\n");

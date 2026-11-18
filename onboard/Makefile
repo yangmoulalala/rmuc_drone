@@ -6,9 +6,9 @@ FIXTURE_CFLAGS = -DVISION_WIDTH=320 -DVISION_HEIGHT=240
 ARM_CC ?= ../.toolchains/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc
 NATIVE = build/native
 ARM = build/arm
-COMMON = fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c
-HEADERS = fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h
-PROGRAMS = fc_link_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker
+COMMON = fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c mtf02.c mtf_link.c position_hold.c vertical_estimator.c
+HEADERS = fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h mtf02.h mtf_link.h position_hold.h vertical_estimator.h
+PROGRAMS = fc_link_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test mtf02_test mtf_link_test position_hold_test vertical_estimator_test msp_accel_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker
 
 .PHONY: all test arm clean
 all: $(addprefix $(NATIVE)/,$(PROGRAMS))
@@ -30,6 +30,21 @@ $(NATIVE)/camera_reset: camera_reset.c | $(NATIVE)
 
 $(NATIVE)/flight_recorder_test: flight_recorder_test.c flight_recorder.c flight_recorder.h | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ flight_recorder_test.c flight_recorder.c
+
+$(NATIVE)/mtf02_test: mtf02_test.c mtf02.c mtf02.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ mtf02_test.c mtf02.c
+
+$(NATIVE)/mtf_link_test: mtf_link_test.c mtf_link.c mtf_link.h mtf02.c mtf02.h | $(NATIVE)
+	$(CC) $(CFLAGS) -pthread -o $@ mtf_link_test.c mtf_link.c mtf02.c
+
+$(NATIVE)/position_hold_test: position_hold_test.c position_hold.c vertical_estimator.c position_hold.h flight_safety.c flight_control.c $(HEADERS) | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ position_hold_test.c position_hold.c vertical_estimator.c flight_safety.c flight_control.c $(LDLIBS)
+
+$(NATIVE)/vertical_estimator_test: vertical_estimator_test.c vertical_estimator.c vertical_estimator.h msp.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ vertical_estimator_test.c vertical_estimator.c $(LDLIBS)
+
+$(NATIVE)/msp_accel_test: msp_accel_test.c msp.c msp.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ msp_accel_test.c $(LDLIBS)
 
 $(NATIVE)/viewer_stream: viewer_stream.c viewer_ipc.h vision.h | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ viewer_stream.c
@@ -70,12 +85,18 @@ test: all
 	$(NATIVE)/msp_guard_test
 	$(NATIVE)/flight_control_test
 	$(NATIVE)/flight_safety_test
+	$(NATIVE)/mtf02_test
+	$(NATIVE)/mtf_link_test
+	$(NATIVE)/position_hold_test
+	$(NATIVE)/vertical_estimator_test
+	$(NATIVE)/msp_accel_test
 	$(NATIVE)/flight_recorder_test
 	python3 ../tools/test_camera_model.py
 	python3 ../tools/test_camera_distortion.py
 	python3 ../tools/test_preview_dimensions.py
 	cd .. && python3 -m tools.test_camera_orientation
 	cd .. && python3 -m tools.test_viewer_ipc
+	cd .. && python3 -m tools.test_point_target
 	cd .. && python3 -m tools.test_fc_snapshot
 
 arm: $(ARM)/drone_shadow $(ARM)/camera_reset $(ARM)/fc_setup $(ARM)/camera_geometry_probe $(ARM)/viewer_stream $(ARM)/flight_recorder_worker

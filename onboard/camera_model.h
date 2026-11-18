@@ -13,7 +13,7 @@ typedef struct {
 typedef struct {
     float xy[2];                /* Undistorted camera ray (x,y,1). */
     float uv[2];                /* Virtual FoV in SENSOR orientation, not body. */
-    float range_m;              /* Lamp-length proxy, not a planar pose solve. */
+    float range_m;              /* Lamp-length or coarse board-width proxy. */
 } CameraMeasurement;
 
 /* Loading V1 calibration alone never grants policy output. */
@@ -29,5 +29,10 @@ int camera_unproject(const CameraModel *model, float px, float py, float xy[2]);
 void camera_sensor_to_policy_uv(const float sensor_uv[2], float policy_uv[2]);
 int camera_measure_lamps(const CameraModel *model, const VisionDetection *detection,
                          float lamp_length_m, CameraMeasurement *measurement);
+/* POINT_PAIR: centre bearing and frontal board-width range proxy. No pose or
+ * lamp endpoints are claimed; foreshortening biases the coarse range high. */
+int camera_measure_target(const CameraModel *model, const VisionDetection *detection,
+                          float lamp_length_m, float board_width_m,
+                          CameraMeasurement *measurement);
 
 #endif

@@ -78,6 +78,7 @@ static void handle_snapshot(MspClient *m, uint64_t now)
             ++m->snapshot_resets;m->snapshot_fc_us=fc;
             m->attitude_valid=m->imu_valid=0;m->last_snapshot_ms=0;
             m->gyro_history_count=0;
+            m->accel_valid=0;m->accel_history_count=0;m->accel_pending_ms=0;
         }
         ++m->snapshot_rejected;return;
     }
@@ -113,6 +114,49 @@ static void handle_snapshot(MspClient *m, uint64_t now)
     sample->time_ms=m->last_imu_ms;memcpy(sample->rates,rates,sizeof(rates));
 }
 
+static void handle_accel(MspClient *m,uint64_t now)
+{
+    uint64_t sent=m->accel_pending_ms;m->accel_pending_ms=0;
+    /* RAW_IMU has no sample clock/sequence. Accept one outstanding request,
+     * bound RTT, and use request time conservatively. It never refreshes the
+     * snapshot attitude/gyro safety clock. Do not discard recent valid accel
+     * history on a single delayed packet unless the 100 ms window expired. */
+    int fresh_prev=m->accel_valid && m->last_accel_ms && now>=m->last_accel_ms && now-m->last_accel_ms<=100;
+    if(m->length!=18 || !sent || sent>now || now-sent>40 ||
+       !m->attitude_valid || !m->last_attitude_ms || now<m->last_attitude_ms ||
+       now-m->last_attitude_ms>60) {
+        if(!fresh_prev) m->accel_valid=0;
+        ++m->accel_rejected;
+        return;
+    }
+    float a[3],norm=0;
+    for(int i=0;i<3;++i) {a[i]=le_i16(m->payload+2*i)/512.0f;norm+=a[i]*a[i];}
+    if(norm>64 || !isfinite(m->roll_deg) || !isfinite(m->pitch_deg)) {
+        if(!fresh_prev) m->accel_valid=0;
+        ++m->accel_rejected;
+        return;
+    }
+    float r=m->roll_deg*.01745329252f,p=m->pitch_deg*.01745329252f;
+    float up=(-sinf(p)*a[0]+sinf(r)*cosf(p)*a[1]+cosf(r)*cosf(p)*a[2]-1)*9.81f;
+    if(!isfinite(up) || fabsf(up)>40) {
+        if(!fresh_prev) m->accel_valid=0;
+        ++m->accel_rejected;
+        return;
+    }
+    if(m->accel_history_count && sent<=m->accel_history[m->accel_history_count-1].time_ms) {
+        if(!fresh_prev) m->accel_valid=0;
+        ++m->accel_rejected;
+        return;
+    }
+    memcpy(m->accel_body_g,a,sizeof(a));m->accel_up_m_s2=up;m->last_accel_ms=sent;
+    m->accel_rtt_ms=now-sent;m->accel_valid=1;++m->accel_count;
+    if(m->accel_history_count==MSP_ACCEL_HISTORY) {
+        memmove(m->accel_history,m->accel_history+1,sizeof(m->accel_history)-sizeof(m->accel_history[0]));
+        --m->accel_history_count;
+    }
+    m->accel_history[m->accel_history_count++]=(MspAccelSample){sent,up};
+}
+
 static void handle_message(MspClient *msp)
 {
     uint64_t now = monotonic_ms();
@@ -124,6 +168,8 @@ static void handle_message(MspClient *msp)
 
     if(msp->command==MSP2_DRONE_STATE_SNAPSHOT) {
         handle_snapshot(msp,now);
+    } else if(msp->command==MSP_ACCEL_COMMAND) {
+        handle_accel(msp,now);
     } else if (msp->command == MSP_API_VERSION && msp->length >= 3) {
         msp->api_major = p[1];
         msp->api_minor = p[2];
@@ -299,6 +345,19 @@ static int msp_send_v1(MspClient *msp, uint16_t command,
 
 int msp_send_request(MspClient *msp, uint16_t command)
 {
+    if(command==MSP_ACCEL_COMMAND) {
+        uint64_t now=monotonic_ms();
+        if(msp->accel_pending_ms) {
+            if(now-msp->accel_pending_ms<=40)return 0;
+            msp->accel_pending_ms=0;++msp->accel_timeouts;
+            if(!msp->last_accel_ms || now<msp->last_accel_ms || now-msp->last_accel_ms>100)
+                msp->accel_valid=0;
+            msp->accel_retry_after_ms=now+20; /* drain late reply while keeping <100 ms cadence */
+        }
+        if(now<msp->accel_retry_after_ms)return 0;
+        if(msp_send_v1(msp,command,NULL,0))return -1;
+        msp->accel_pending_ms=now;return 0;
+    }
     if(command==MSP2_DRONE_STATE_SNAPSHOT) {
         uint64_t now=monotonic_ms();
         int slot=-1;

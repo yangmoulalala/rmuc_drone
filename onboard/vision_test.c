@@ -83,6 +83,16 @@ static void lamp(int x,int y,int length,int brightness,int purple)
     colour_rect(x-2,y-length/2,x+2,y+length/2,brightness,128,128);
 }
 
+static void distant_lamp(int x,int y,int add_hot_core)
+{
+    colour_rect(x-3,y-5,x+4,y+5,70,170,128);
+    colour_rect(x,y-3,x+1,y+3,210,128,128);
+    if(add_hot_core) {
+        frame[(y-1)*VISION_WIDTH+x]=245;
+        frame[(y-1)*VISION_WIDTH+x+1]=245;
+    }
+}
+
 static int expect_lamps(const char *name,int valid,float cy)
 {
     VisionConfig cfg; VisionDetection d;
@@ -134,6 +144,12 @@ int main(int argc, char **argv)
     fill_nv12(30,128,128);
     lamp(135,180,35,210,1); lamp(185,180,35,210,1);
     rc |= expect_lamps("reflections alone",0,0);
+    fill_nv12(30,128,128);
+    distant_lamp(153,110,0); distant_lamp(167,110,0);
+    rc |= expect_lamps("distant dim pair",0,0);
+    fill_nv12(30,128,128);
+    distant_lamp(153,110,1); distant_lamp(167,110,1);
+    rc |= expect_lamps("distant sparse white cores",1,110);
     fill_nv12(30,128,128);
     lamp(135,110,30,250,1);
     rc |= expect_lamps("single light",0,0);

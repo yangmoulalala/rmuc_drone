@@ -16,3 +16,11 @@
 | 完整回放/核对/网页 | `replay.py`、`check_replay.py`、`build_replay.py` → `work/replay.*` |
 
 `test_*.py`是维护中功能的回归。几何渲染默认临时目录，加`--output-dir`可保留图。旧报告模板、debug/参数扫描及旧训练shell已移出项目。
+
+只看相机检测画面、无需飞控连接时运行：
+
+```sh
+python3 tools/live_preview.py --mode shadow --port 8765 --every 4
+```
+
+该模式暂停常驻策略，由独立 `--output shadow` 进程采集并检测，不发送 RC 控制，退出后恢复原服务。允许接替已确认 `output_enabled=0` 的无飞控启动进程；正常运行的策略仍需未ARM且接管关闭，不能用其他 PID 的旧日志代替当前进程检查。默认 `--mode viewer` 继续只读共享画面，适用于观察正在运行的策略。

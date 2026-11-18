@@ -13,7 +13,7 @@ static uint64_t clock_us(void)
 static void *fc_worker(void *arg)
 {
     FcLink *s=arg;
-    uint64_t next=clock_us(),slow=next+5000;
+    uint64_t next=clock_us(),slow=next+5000,accel=next+5000;
     unsigned turn=0;
     for(;;) {
         uint64_t now=clock_us();
@@ -34,15 +34,20 @@ static void *fc_worker(void *arg)
             next+=(1+late/FC_FEEDBACK_PERIOD_US)*FC_FEEDBACK_PERIOD_US;
         }
         if(now>=slow) {
-            static const uint16_t requests[10]={113,0x2002,111,113,125,0x2002,113,0x2060,105,113};
-            uint16_t cmd=s->client.box_count?requests[turn++%10]:119;
+            static const uint16_t requests[12]={113,0x2002,111,113,0x2002,125,113,0x2002,0x2060,113,0x2002,105};
+            uint16_t cmd=s->client.box_count?requests[turn++%12]:119;
             if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
             slow+=(1+(now-slow)/100000)*100000;
+        }
+        if(now>=accel) {
+            if(msp_send_request(&s->client,MSP_ACCEL_COMMAND))++s->stats.tx_errors;
+            accel+=(1+(now-accel)/20000)*20000;
         }
         int fd=s->client.fd;
         pthread_mutex_unlock(&s->mutex);
         now=clock_us();
         uint64_t due=next<slow?next:slow;
+        if(accel<due)due=accel;
         struct timeval timeout={.tv_sec=0,.tv_usec=due>now?(suseconds_t)(due-now):0};
         fd_set readfds;FD_ZERO(&readfds);FD_SET(fd,&readfds);
         if(select(fd+1,&readfds,NULL,NULL,&timeout)<0 && errno!=EINTR) {

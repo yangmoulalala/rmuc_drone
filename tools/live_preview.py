@@ -85,6 +85,7 @@ def parse_header(line):
         "yellow": float(fields[11]), "contrast": float(fields[12]),
     }
     meta["lamp_pair"] = len(fields) >= 28 and int(fields[14]) == 1
+    meta["point_only"] = len(fields) >= 28 and int(fields[14]) == 2
     meta["lamp_length"] = float(fields[15]) if len(fields) >= 28 else 0
     meta["lamp_boxes"] = list(map(int, fields[20:28])) if len(fields) >= 28 else []
     meta["lamp_quads"] = []
@@ -144,7 +145,7 @@ def make_jpeg(frame, meta):
             draw.line(points+[points[0]],fill=colour,width=stroke_width)
         if meta.get('board_quad') and meta.get('lamp_pair'):
             polygon(meta['board_quad'],(255,40,40),2)
-        else:
+        elif not meta.get('point_only'):
             draw.rectangle((x0, y0, x1, y1), outline=(255, 40, 40), width=2)
         cx, cy = point(meta['cx'], meta['cy'])
         draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=(40, 255, 80))
@@ -160,7 +161,8 @@ def make_jpeg(frame, meta):
     label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
              f"area {meta['area']}  fill {meta['fill']:.2f}\n"
              + (f"LED pair  {meta['lamp_length']:.1f}px  56mm reference"
-              if meta.get('lamp_pair') else
+              if meta.get('lamp_pair') else 'Target centre only | coarse range'
+              if meta.get('point_only') else
               f"yellow {meta['yellow']:.2f}  contrast {meta['contrast']:.1f}"))
     if meta.get('board_quad') and meta.get('lamp_pair'):
         q=meta['board_quad']
@@ -176,8 +178,10 @@ def make_jpeg(frame, meta):
         except OSError:
             font = ImageFont.load_default()
         control = debug['control_state']
-        colour = ((70, 235, 140) if control == 'policy_active' else
-                  (255, 200, 60) if control in ('policy_coasting', 'target_recovery') else (255, 110, 100))
+        colour = ((70, 235, 140) if control in ('policy_active', 'position_hold') else
+                  (255, 200, 60) if control in ('policy_coasting', 'target_recovery',
+                                                'position_hold_flow_grace', 'position_hold_altitude_only',
+                                                'position_hold_inertial_height') else (255, 110, 100))
         uv, raw_uv = debug['uv'], debug['sensor_uv']
         raw_xy = debug.get('sensor_xy', [meta['cx'], meta['cy']])
         view_x, view_y = point(meta['cx'], meta['cy'])
@@ -185,6 +189,8 @@ def make_jpeg(frame, meta):
                     if meta['valid'] else "RAW / VIEW xy unavailable")
         ray = f"Policy uv {uv[0]:+.3f},{uv[1]:+.3f} | RAW uv {raw_uv[0]:+.3f},{raw_uv[1]:+.3f}" if meta['valid'] else 'Policy / RAW uv unavailable'
         distance = f"{debug['range_m']:.3f}m" if debug['geometry_valid'] else '--'
+        if meta.get('point_only') and debug['geometry_valid']:
+            distance += ' (coarse width estimate)'
         lines = [
             f"{debug['mode'].upper()} | {control} | ARM {debug['armed']} TAKEOVER {debug['override']} FS {debug['failsafe']} ANGLE {debug['angle']}",
             f"Target {meta['valid']} geom {debug['geometry_valid']} | loss {debug['loss_ms']}ms / {debug['grace_ms']}ms | recover {debug['coasting']}",
@@ -197,6 +203,11 @@ def make_jpeg(frame, meta):
         ]
         if 'safety_limited' in debug:
             lines.append(f"Limit {debug['safety_limited']} latch {debug['loss_latched']} | FC snapshot {debug['snapshot_active']} #{debug['snapshot_count']}")
+        if debug.get('mtf_open') is not None and 'position_hold' in debug:
+            ph = debug['position_hold']
+            hz = debug.get('hold_z', [0.0, 0.0, 0.0])
+            lines.append(f"MTF {debug.get('mtf_distance_m', 0.0):.2f}m q{debug.get('mtf_quality', 0)} | "
+                         f"Hold z {hz[1]:.2f}/{hz[0]:.2f}m vz {hz[2]:+.2f} xy {ph[2]:+.2f},{ph[3]:+.2f} ({debug.get('hold_reason', 'none')})")
         spacing = 9 if width <= 320 else 16
         panel_height = len(lines)*spacing+8
         top = max(70, height-panel_height)
@@ -343,6 +354,78 @@ def remote_running(client):
     return stdout.channel.recv_exit_status() == 0
 
 
+def shadow_pause_allowed(text):
+    """Allow camera handoff from an idle or proven non-output runtime only."""
+    status, starts = {}, {}
+    for line in text.splitlines():
+        if line.startswith('{'):
+            try:
+                event = json.loads(line)
+                if event.get('event') == 'start':
+                    starts[str(event.get('pid'))] = event
+            except (ValueError, AttributeError):
+                continue
+        elif '=' in line:
+            key, value = line.split('=', 1)
+            status[key] = value
+    if 'runtime_owners' not in status:
+        return False
+    owners = status['runtime_owners'].split()
+    if not owners:
+        return True
+    if len(owners) != 1:
+        return False
+    pid = owners[0]
+    if status.get('pid') == pid:
+        return (status.get('mode') == 'policy' and status.get('armed') == '0'
+                and status.get('override_active') == '0')
+    # Old runtimes exit before writing status when FC readback is missing.
+    # Only the current process's own start record proves RC output was disabled;
+    # another process's old log must never authorize stopping an active runtime.
+    start = starts.get(pid, {})
+    return start.get('mode') == 'policy' and start.get('output_enabled') == 0
+
+
+def first_frame_failure(client, channel, mode, reader_error):
+    details = ["No first camera frame.", reader_error]
+    # EOF can arrive before SSH exit-status. Drain available stderr without
+    # waiting for that race or blocking on an unbounded stderr.read().
+    remote_error = bytearray()
+    deadline = time.monotonic() + 0.5
+    try:
+        while len(remote_error) < 8192:
+            if channel.recv_stderr_ready():
+                remote_error.extend(channel.recv_stderr(8192-len(remote_error)))
+            elif channel.exit_status_ready() or time.monotonic() >= deadline:
+                break
+            else:
+                time.sleep(0.02)
+    except (OSError, paramiko.SSHException):
+        pass
+    if remote_error:
+        details.append(remote_error.decode(errors="replace").strip())
+    if mode == 'viewer':
+        diagnostic = None
+        try:
+            # Read-only: a failed Viewer must never restart the camera/control.
+            _, diagnostic, _ = client.exec_command(
+                'tail -n 4 /tmp/drone-policy.log 2>/dev/null', timeout=3)
+            log = diagnostic.read(8192).decode(errors="replace").strip()
+            if log:
+                details.append("Board policy log:\n" + log)
+                if 'required_snapshot_or_rc_readback_missing' in log:
+                    details.append("The installed policy exits without FC startup readback; "
+                                   "the camera-preview startup fix is not active on the board.")
+                    details.append("For detection-only camera preview, use --mode shadow "
+                                   "(pauses policy; never sends RC control).")
+        except (OSError, paramiko.SSHException):
+            pass
+        finally:
+            if diagnostic is not None:
+                diagnostic.channel.close()
+    return "\n".join(detail for detail in details if detail)
+
+
 def preview_addresses(port):
     addresses = [("local", f"http://127.0.0.1:{port}/")]
     if "microsoft" in platform.release().lower():
@@ -390,6 +473,7 @@ def main():
     policy_was_running = False
     remote_pid = "/run/drone-preview-" + uuid.uuid4().hex + ".pid"
     stdout = None
+    ssh_connected = False
     def stop_signal(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop_signal)
@@ -397,17 +481,22 @@ def main():
         client.connect(args.host, username=args.user, password=args.password,
                        timeout=8, banner_timeout=8, auth_timeout=8,
                        allow_agent=False, look_for_keys=False)
+        ssh_connected = True
         if args.mode == 'viewer':
             # This helper only reads RAM. Closing it cannot stop the policy.
             command = f"echo $$ > {remote_pid}; exec /oem/drone/viewer_stream /tmp/drone-viewer.shm {args.every}" + (' full' if args.full_resolution else '')
         else:
             policy_was_running = remote_running(client)
             if policy_was_running:
-                _, current, _ = client.exec_command('cat /tmp/drone-policy.status')
-                status = dict(line.split('=', 1) for line in current.read().decode().splitlines() if '=' in line)
-                if status.get('armed') != '0' or status.get('override_active') != '0':
+                _, current, _ = client.exec_command(
+                    'printf "runtime_owners="; pidof drone_shadow || printf "\\n"; '
+                    'cat /tmp/drone-policy.status 2>/dev/null; '
+                    'tail -n 8 /tmp/drone-policy.log 2>/dev/null', timeout=5)
+                if not shadow_pause_allowed(current.read(16384).decode(errors='replace')):
                     policy_was_running = False
-                    raise RuntimeError('Shadow preview requires disarmed and takeover off; use the default viewer to observe flight')
+                    raise RuntimeError('Shadow preview requires disarmed and takeover off, '
+                                       'or a runtime with confirmed disabled output; '
+                                       'use the default viewer to observe flight')
                 if client.exec_command("/oem/drone/stop_policy.sh")[1].channel.recv_exit_status():
                     raise RuntimeError('Policy did not stop')
             command = f"/oem/drone/run_preview.sh {args.every} {remote_pid}"
@@ -418,8 +507,7 @@ def main():
         with state.condition:
             state.condition.wait_for(lambda: state.jpeg is not None or not state.running, timeout=15)
         if state.jpeg is None:
-            details = stderr.read().decode(errors="replace") if stdout.channel.exit_status_ready() else ""
-            raise RuntimeError("No first camera frame. " + state.error + " " + details)
+            raise RuntimeError(first_frame_failure(client, stdout.channel, args.mode, state.error))
         for label, url in addresses:
             print(f"Preview ({label}): {url}", flush=True)
         print("First frame received. " + ("Viewer only: policy continues when this window closes."
@@ -438,17 +526,23 @@ def main():
         state.close()
         server.server_close()
         try:
-            command = f"if [ -f {remote_pid} ]; then kill -TERM $(cat {remote_pid}) 2>/dev/null || true; fi; "
-            if args.mode == 'viewer':
-                command += f"rm -f {remote_pid}"
+            transport = client.get_transport() if ssh_connected else None
+            if transport is None or not transport.is_active():
+                if policy_was_running:
+                    print("Remote cleanup skipped: SSH is disconnected; verify policy state on the board.",
+                          file=sys.stderr)
             else:
-                command += (f"i=0; while [ -f {remote_pid} ] && [ $i -lt 50 ]; do "
-                            "i=$((i + 1)); sleep 0.1; done")
-            client.exec_command(command)[1].channel.recv_exit_status()
-            if stdout:
-                stdout.channel.close()
-            if policy_was_running:
-                client.exec_command("/oem/drone/start_policy.sh")[1].channel.recv_exit_status()
+                command = f"if [ -f {remote_pid} ]; then kill -TERM $(cat {remote_pid}) 2>/dev/null || true; fi; "
+                if args.mode == 'viewer':
+                    command += f"rm -f {remote_pid}"
+                else:
+                    command += (f"i=0; while [ -f {remote_pid} ] && [ $i -lt 50 ]; do "
+                                "i=$((i + 1)); sleep 0.1; done")
+                client.exec_command(command)[1].channel.recv_exit_status()
+                if stdout:
+                    stdout.channel.close()
+                if policy_was_running:
+                    client.exec_command("/oem/drone/start_policy.sh")[1].channel.recv_exit_status()
         except Exception as exc:
             print(f"Remote cleanup failed: {exc}", file=sys.stderr)
         client.close()

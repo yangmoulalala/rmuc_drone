@@ -86,6 +86,24 @@ static void test_safety(void)
     flight_gravity(65,0,g);assert(flight_safety_apply(&s,3028,g,rates,uv,0,1,stopped,out));
     g[0]=NAN;assert(flight_safety_apply(&s,3028,g,rates,uv,0,1,stopped,out));
     flight_safety_reset(&s);assert(!s.active);
+    {
+        FlightSafety hold={.active=1,.engaged_ms=4000,.last_ms=5000,
+                           .previous_rates={1.0f,-1.0f,1.0f}};
+        float hold_action[4]={0.0f,0.1f,-0.1f,0.1f};
+        float hold_out[4],far_uv[2]={1000.0f,-1000.0f};
+        float level_g[3]={0,0,-1};
+        assert(!flight_safety_apply(&hold,5014,level_g,rates,far_uv,0,
+                    FLIGHT_SAFETY_POSITION_HOLD,hold_action,hold_out));
+        close_to(hold_out[1],hold_action[1],1e-6f);
+        close_to(hold_out[2],hold_action[2],1e-6f);
+        close_to(hold_out[3],hold_action[3],1e-6f);
+        /* A rising vehicle needs below-hover thrust even during startup. */
+        flight_safety_reset(&hold);
+        hold_action[0]=2*(FLIGHT_MASS_KG*8.0f)/FLIGHT_MAX_THRUST_N-1;
+        assert(!flight_safety_apply(&hold,6000,level_g,rates,far_uv,0,
+                    FLIGHT_SAFETY_POSITION_HOLD,hold_action,hold_out));
+        close_to(hold_out[0],hold_action[0],1e-6f);
+    }
     printf("safety: measured takeover startup/slew/rate bound, %u finite rotation edge/corner cases, damped level recovery and invalid rejection PASS\n",cases);
 }
 static void test_transport_history(void)

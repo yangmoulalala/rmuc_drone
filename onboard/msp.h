@@ -7,6 +7,9 @@
 #define MSP_SNAPSHOT_PENDING 8
 #define MSP_GYRO_HISTORY 32
 #define MSP_SNAPSHOT_TIMEOUT_MS 60
+#define MSP_ACCEL_COMMAND 102
+#define MSP_ACCEL_HISTORY 32
+typedef struct { uint64_t time_ms; float up_m_s2; } MspAccelSample;
 
 typedef struct { uint32_t id; uint64_t sent_ms; } MspSnapshotRequest;
 typedef struct { uint64_t time_ms; float rates[3]; } MspGyroSample;
@@ -30,6 +33,12 @@ typedef struct {
     unsigned snapshot_requests, snapshot_timeouts;
     MspGyroSample gyro_history[MSP_GYRO_HISTORY];
     unsigned gyro_history_count;
+    float accel_body_g[3], accel_up_m_s2;
+    int accel_valid;
+    uint64_t last_accel_ms, accel_pending_ms, accel_retry_after_ms;
+    unsigned accel_count, accel_rejected, accel_timeouts, accel_rtt_ms;
+    MspAccelSample accel_history[MSP_ACCEL_HISTORY];
+    unsigned accel_history_count;
     uint32_t snapshot_fc_us;
     unsigned snapshot_count, snapshot_rejected, snapshot_resets;
     uint32_t snapshot_attitude_age_us, snapshot_gyro_age_us;

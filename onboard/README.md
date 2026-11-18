@@ -1,6 +1,144 @@
 # RV1103 机载部署
 
-## 2026-11-17 丢标修复候选（本地，尚未安装）
+## 2026-11-18：无飞控启动回读时保留相机预览（本地修改，未部署）
+
+删除 `required_snapshot_or_rc_readback_missing` 导致程序直接退出的启动检查。飞控未响应时仍采集相机并发布 Viewer 画面，监督进程不再因此反复重启。控制输出初始化失败时 `output_enabled=0`，不会发送 RC；飞控恢复后需重启服务重新初始化控制输出。原有快照、遥控回读、映射和时效保护继续约束控制输出。
+
+## 2026-11-18：定点控制器 v5（修复安全层同帧覆写水平指令导致的单向平漂 + 水平配平积分）
+
+已取证断电重启后完整保留的 v4 试飞日志（`work/hold-v4-flight-diagnosis-20261118/`，`boot 8624ef42`），并在未ARM、Override关闭状态下部署 v5（`position_hold_version=5`）：
+- `drone_shadow` SHA256：`1d7627c4a4089efd9bf23b0e87bed9328fd764475e0d284034aab4a7f9e5c0c0`
+- 诊断与部署报告：`work/hold-v5-deployment-20261118/report.md`
+- 回滚命令（须先确保未ARM且接管关闭）：
+  ```sh
+  python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261118-174217/rollback.sh
+  ```
+
+### v4 实飞验证与平漂根因
+1. **纯 ToF 定高实飞验证通过**：连续 5.90 秒接管中，即使电池压降至 `3.14 V`、`MSP_RAW_IMU` 出现 `-6.99 m/s²` 振动整流，高度全程稳定在 `0.854..1.037 m`（目标 `0.965 m`），航向稳定在 `56.4°..58.2°`。
+2. **单向平漂根因**：光流与 `position_hold` 已正确测出漂移并请求 `target_roll=-8.5°`（期望 `RC=1391`），但 `drone_shadow.c` 中等待期自稳分支 `visual_wait_leveling` 在 `position_hold` 之前先执行了一次 `FLIGHT_SAFETY_LEVEL_RECOVERY`，导致同帧第二次调用 `FLIGHT_SAFETY_POSITION_HOLD` 时 `dt=0 ms`，斜率限幅器将水平控制角速度 100% 钳位为 `0°` 水平自稳（实际发出 `sent_rc≈1496`），使飞机保持 `0°` 姿态带着入场初速度匀速平飘。
+
+### v5 修复内容
+- **安全层互斥单次调用（`drone_shadow.c`）**：将 `visual_wait_leveling` 移入 `!position_hold_command && !position_hold_failed` 互斥分支，`position_hold` 期间每帧仅调用一次 `FLIGHT_SAFETY_POSITION_HOLD`，水平制动与航向指令完整透传。
+- **有界水平配平积分器（`position_hold.c/h`）**：水平环升级为抗饱和 PID（`Kp=1.3, Kv=2.4, Ki=0.25`，积分限幅 `±0.60 m/s²`≈`±3.5°`），自动抵消电池重心偏差与飞控水平零偏。
+
+## 2026-11-18：定点控制器 v4（纯 ToF 抗振运动学定高，已被 v5 替代）
+
+已分析 v3 两次实飞完整日志（`work/hold-v3-flight-diagnosis-20261118/`），并通过 `tools/deploy_onboard.py` 在未ARM、Override关闭状态下部署 v4（`position_hold_version=4`）：
+- `drone_shadow` SHA256：`7cae88dcf4e895d59a877884e899c428f07f08881cff8e7dc8cde75032a0460d`
+- 诊断、回放对比与部署证据：`work/hold-v4-deployment-20261118/report.md`、`work/hold-v3-flight-diagnosis-20261118/v4_replay_comparison.txt`
+- 回滚命令（须先确保未ARM且接管关闭）：
+  ```sh
+  python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261118-164855/rollback.sh
+  ```
+
+### v3 实飞验证结果与冲顶根因
+1. **水平光流定点实飞验证通过**：在 v3 第二次试飞（`t=37892..42004 ms`）中，`CW270_DEG_FLIP (enum 8)` + `scale=4.0` + 接管回正使无人机在空中连续稳定悬停 **4.01 秒**，横滚 `-1.9°..+1.1°`、俯仰 `-5.9°..+0.3°`，水平位置保持在 **8 cm 以内**（`ph=(0.00..0.08, -0.05..+0.01) m`）。
+2. **向上冲顶根因（飞控 MEMS 加速度计高频振动整流）**：
+   - 稳态悬停（`distance_mm=993 mm` 恒定）时，电机振动使 `acc_up` 偏正 `+0.15..+0.50 m/s²`，导致 v3 误估 `vz=+0.10 m/s` 并把高度积分拉低至 `-1.274 m/s²`，引发慢速掉高；
+   - 掉高恢复油门一旦超过 `RC≈1760`，高转速桨振使飞控 MEMS Z 轴发生强烈负向削顶整流（`acc_up` 跌至 **`-3.0..-9.24 m/s²`**），在真实 ToF 高度从 `781 mm` 蹿升至 `2887 mm`（真实爬升 `+1.3 m/s`）时，估计器却输出 **`vz=-1.62 m/s`（误判高速下坠）**，将油门死锁在 `RC=1893..1904` 直冲天花板。
+
+### v4 修复要点与验证
+- **移除控制环路中的 MEMS 加速度耦合**：`vertical_estimator.c` 改为纯 ToF 抗振运动学估计器（高度低通 `25 ms`、速度差分低通 `60 ms`、帧间恒速外推，`accel_up` 仅保留作日志诊断）；保留 `<200 mm` 近距遮挡剔除（`range_outlier`）与 `≥200 mm` 连续 200 ms/11 帧地形平移 `ground_m`。
+- **串级阻尼与压降跟随优化**：调整垂直串级参数 `Kz=2.0`（限速 `[-0.6, +0.8] m/s`）、`Kp=5.0`、`Ki=3.0`；`HoldPrefilter` 仅在平衡悬停态更新 `[-1.5, +2.5] m/s²` 双极性偏置；`0x2002` 电池电压轮询间隔缩短至 `300 ms`。
+- **验证**：全套原生/ARM/几何单测通过（含 `-9.2 m/s²` 振动整流闭环下坠恢复回归测试）；v3 真实传感器流离线回放证实 `991 mm` 悬停速度估计 `-0.006 m/s`、`932→1117 mm` 上冲段推力立即由 `1.77 N` 降至 `0.84→0.64 N` 制动；板端 8.08 秒连续保护态检查相机 70.04 Hz、快照 99.99 Hz、光流/测距 48.88 Hz，零错误。仍需新一轮实飞验证闭环定高效果。
+
+## 2026-11-18：定点控制器 v3（光流轴向修正、IMU-ToF垂直融合与接管自稳过渡，已被 v4 替代）
+
+已通过 `tools/deploy_onboard.py` 在未ARM、Override关闭状态下部署到 RV1103 `/oem/drone`：
+- `drone_shadow` SHA256：`5312180834f447b5b3810dae7a2e4b4cd4dd5dc0b53a2b47eb0158fcc18d9b92`
+- 部署与连续采样证据：`work/hold-v3-deployment-20261118/`（含部署前板端日志备份 `before-drone-flight.jsonl*`）
+- 回滚命令（须先确保未ARM且接管关闭）：
+  ```sh
+  python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261118-160740/rollback.sh
+  ```
+
+### 基于实飞日志定位并修复的五项核心问题
+
+1. **光流物理轴向反号（水平正反馈发散根因）**：
+   对此前全部 5 次实飞启动（435 条空中有效帧、1649 个姿态重力积分窗口）进行分轴回归分析发现：朝下安装的 MTF-02P 若沿用顶视 `CW90_DEG (enum 2: X'=Y, Y'=-X)`，俯仰/前后轴正确，但横滚/左右轴符号相反（`raw_Y / gyro_X` 实测斜率 `−3.87`，机体右倾右移时估计出左向速度并继续指令右倾）。朝下光流必须使用 INAV `FLIP` 枚举；实飞数据在两轴角速度抵消与倾角速度积分上唯一确认 **`MTF02_CONFIGURED_ALIGNMENT = 8`（`CW270_DEG_FLIP`：`X'=−Y, Y'=−X`）**，比例保持 **`4.0`**。同时 `mtf_link` 改为 `select()` 事件唤醒与微秒级 `flow_delta_us` 计算角速度，消除 1 ms 整毫秒截断带来的约 5% 速度量化噪声。
+2. **测距离群点剔除与三阶过阻尼垂直融合（消除 `range_jump` 空中停桨）**：
+   移除 v2 单次测距跳变即永久锁存 1800 ms 推力归零的逻辑。`fc_link` 新增 50 Hz `MSP_RAW_IMU (cmd 102)` 读取去重力垂直比力，`vertical_estimator.c` 采用三阶过阻尼互补观测器（`kz=8, kv=12, kb=1.5`，加速度零偏学习范围 `±2.5 m/s²`）：
+   - 单帧或短时离群点（如第5次 `932→1096→981 mm`、第7次 `824→116→114→885 mm`）直接剔除（`range_outlier` / `terrain_candidate`），冻结高度积分、依靠惯性预测平滑过渡，恢复后立即无缝回到 `HOLD_TRACKING`。
+   - 近距 `<200 mm` 突变永不当作新地面基准；`≥200 mm` 的真实台阶（如飞离桌面）须连续一致满 200 ms 且至少 11 帧才平移 `ground_m`，机体高度目标与垂直速度不跳变。
+   - 连续超过 1000 ms 无有效测距时进入 `position_hold_height_uncertain`（保持已学习的悬停偏置推力并回正水平姿态；后续若连续3帧一致有效测距恢复可重同步）。
+3. **接管等待期主动自稳与取消定点启动限速**：
+   此前切入 AUX4 后等待 300 ms（`target_not_stable`）期间发送开环 `1500/1500/1500`（ACRO零角速度），导致实飞前 300 ms 俯仰失控漂移至 −14°～−19°，且进入定点后又被视觉专用的 `flight_safety` 600 ms / 0.25 rad/s 启动限速卡住而继续漂到 −23.5°。v3 在等待期即启用 `FLIGHT_SAFETY_LEVEL_RECOVERY` 主动自稳回正与偏置悬停推力，且 `FLIGHT_SAFETY_POSITION_HOLD` 直接开放 1.2 rad/s 回正权限（保留 20° 倾角锥安全边界）。
+4. **预滤波交接、同次解锁悬停偏置记忆与入场状态澄清**：
+   `HoldPrefilter` 在解锁手动飞行期即后台跟踪传感器连续就绪时间、低通垂直/水平速度；空中接管时无需额外盲等 300 ms，采用软高度捕获（`z + clip(0.12*vz)`）与更快推力爬升斜率（`+3.5 / -2.5 N/s`），并在同一次解锁会话内保留已学到的电池压降悬停偏置（上锁即清零）。入场光流未满 300 ms 时明确标记 `flow_not_ready_at_entry`（修复 `flow_stale_or_interval` 误报），待光流连续健康满 300 ms 自动升级进入 `position_hold`。
+5. **持久诊断扩容与预览增强**：
+   `/userdata/drone-flight.jsonl` 单文件轮转上限由 192 KiB 扩至 384 KiB（双文件共 768 KiB，UBIFS压缩后约占 210 KiB），抑制手动模式视觉闪烁高频刷盘，并记录 `accel_up`、`hold_ground`、`hold_rej`；`live_preview.py` 叠加显示 MTF 测距/质量与定点高度/位移/原因。
+
+### 本次验证与边界
+
+- 原生全套 `make -C onboard all test`、旋转几何测试、ARM 交叉构建通过（含第5/7次真实异常测距序列回放、24组四航向×动力衰减闭环、`+1.2 m/s²` 强振动零偏回归）。
+- 板端未ARM保护态连续 8.09 秒采样（`work/hold-v3-deployment-20261118/continuous-verification.json`）：相机 70.05 Hz、策略 69.19 Hz、RC 69.93 Hz、快照 99.95 Hz、比力 50.04 Hz（台架静置 `+0.075 m/s²`）、光流/测距各 48.80 Hz；超时、校验错误与丢帧增量全部为 0，`position_hold_version=3`、`position_hold_alignment=8`。
+- **尚未进行 v3 实机飞行验收**：复飞前建议先拆桨连接 `live_preview.py`，离地约 0.5 m 手持前后/左右平移及倾斜机体，复核 `CW270_DEG_FLIP (8)` 下水平速度符号与角速度抵消无误后再装桨试飞。
+
+## 2026-11-17：定点试飞问题修复（控制器 v2，历史记录）
+
+**后续实飞未通过：**最终版七次接管中六次进入测距失效处理；后三次高频日志均明确为`range_jump`。单次测距离群点就永久锁存并减推力的设计过于激进，实际测距恢复后也无法继续定高。另有一次仅定高被当作定点，入场原因被误标为`flow_stale_or_interval`。本段测试通过不代表实际效果已修复。完整证据及日志覆盖范围见`work/hold-v2-flight-diagnosis-20261117/report.md`；本次诊断未再次部署。
+
+针对实际日志中的持续掉高、光流质量轻微下降就退出、测距进入80 mm盲区就立即最低油门，更新了RV1103控制器。比例4、CW90轴向仍使用一次导入的固定值，不再读取飞控的这两个参数。源码入口为`position_hold.c/h`；实际部署及回滚证据见`work/hold-fix-deployment-20261117-final/`，测试与有边界说明的高度输入回放见`work/hold-fix-validation-20261117/`。
+
+最终安装时间23:15:17（北京时间），程序SHA256 `3887d98dc0fe61ce02aaa63a9f37d51f5cbcb88e6c4984241efee48021785685`。最终版安装哈希、未ARM/未接管、运行超过150帧及新状态字段检查通过。此前版本（仅差最终补上的独立300ms光流准入计时）连续11.1秒检查：相机70.04Hz、反馈99.93Hz、光流/测距48.97Hz，新增日志字段有效。最终版后续连续采样时设备连接超时，不能把前一版连续检查冒充最终版检查。未进行新版本飞行。最终备份目录`/root/drone-camera-releases/current-policy-20261117-231504/`恢复的是本轮前一个修复版本；回到本轮修复前原程序应使用`/root/drone-camera-releases/current-policy-20261117-231158/rollback.sh`，先确保未ARM/接管关闭。
+
+- 定高采用高度→垂直速度→加速度闭环。速度目标限−0.5～+1.0 m/s，速度P=6、I=4，积分为限±4 m/s²的悬停偏差补偿；总加速度修正限−4～+6 m/s²，推力变化限1.5 N/s，并按模型电压推力上限限制和抑制积分饱和。积分只在新测距到达时更新。仍依赖现有推力换算，不能称已完成实物动力标定。
+- 水平估计按光流接收积分窗口对gyro历史作时间平均（尾部外推最多25 ms），使用倾角修正高度；速度按60 ms时间常数滤波，只有新光流更新位置。位置/速度增益1.2/2.2，水平加速度1 m/s²和倾角8°限制保留。模块没有时间戳，物理传输时延和轴向仍需独立验证。
+- 光流不合格时进入`position_hold_flow_grace`，不积分无效光流、回正姿态并保留测距定高。200 ms以内恢复可继续原参考点；持续200 ms则锁定`position_hold_altitude_only`，仅定高和航向、水平会漂移，不自动重锁位置。初次进入时测距连续健康300 ms但光流未连续健康300 ms，也进入仅定高。切回手动再接管可重置，稳定目标可按原规则恢复视觉。
+- 已进入后的测距失效、跳变或小于80 mm进入`position_hold_range_grace`：保留最后推力并回正200 ms，然后在1800 ms内渐降到零，最终`position_hold_stopped`。测距恢复或目标出现不会中途重新升推力，需切回手动重置。这是有时限的失效处理，**不是可靠的自动降落**；没有可靠高度时不能保证落地过程。首次进入仍需要80～6000 mm有效测距，不会自动起飞。
+- ARM/Override/FAILSAFE、电池、姿态、相机和映射等硬门禁仍优先；无有效姿态或硬门禁故障不使用上述传感器退化容错。
+
+持久记录新增`hold_reason`、`hold_vertical=[目标高度,当前高度,垂直速度,悬停偏差加速度,命令推力]`、`hold_limited`、光流间隔和测距年龄。状态增加`position_hold_version=2`、模式、原因、悬停偏差和退化锁存。已覆盖真实输出映射下质量89、光流断流、测距79 mm、恢复后不重启，以及四航向×六种动力有效率的24组30秒简化动力学测试（含60 ms响应及固定水平扰动）；最大24%突发动力下降测试从0.8 m最低降至约0.60 m后恢复。这些结果不保证低高度或更严重动力故障下的实机效果。
+
+## 2026-11-17 22:21：远距离与空画面检测负载优化
+
+中心检测的颜色分类并入完整灯条首次扫描，ARM NEON批量分类，无紫色候选跳过中心搜索；每帧仍独立识别，不把旧坐标作为新检测。状态新增转换/检测独立耗时。程序SHA256为`cbefaab67a2c847d13965658b6272bda7b61ac810c72adcab33df78d9a15196f`，部署门禁和哈希校验通过。备份回滚目录`/root/drone-camera-releases/current-policy-20261117-222042/`；记录`work/point-target-live-20261117/deployment-fused/`。
+
+同图板端CPU对照显示远处检测6.58→4.75 ms、无目标天花板7.60→4.57 ms，检测结果/坐标一致；全套原生测试、旋转几何和ARM构建通过。带每8帧Viewer、未ARM/接管关闭的14.14秒空画面检查：相机70.08 Hz、策略69.37 Hz、反馈99.99 Hz，整帧处理平均10.58 ms，零新增采集丢帧/通信错误。用户反馈的远距离稳定性仍未重新验证；此前固定40帧回放不能代表连续实物效果。测试中曾因一次上传多张图到内存盘造成OOM、策略被系统终止，已清理测试文件并确认监督恢复；之后性能对照每次仅保留一张图，最终运行校验通过。完整证据见`work/point-target-live-20261117/fused-report.md`。
+
+## 2026-11-17 21:24：远距离黑板中心模式已部署
+
+完整灯条检测失败时，使用两处紫色亮斑及中间黑板暗区定位中心；输出`target_point_only=1`，Viewer只画中心点。s55仍需要距离，中心模式按135 mm板宽粗估，标记`camera_range_source=board_width_coarse`；板面倾斜可造成距离高估。具体条件见[视觉说明](../docs/vision.md)。
+
+通过`tools/deploy_onboard.py`完成未ARM/接管关闭门禁、备份、安装及哈希校验，保留原相机授权。程序SHA256为`2821be8d19983cb09f81ebc4cbdcde39295333340151d10cf59027af0aff71e1`。原生全套测试、360组合成中心检测、308组旋转几何及7张历史实拍回归、ARM构建通过。带Viewer约13秒运行检查：相机69.28 Hz、策略65.46 Hz、RC65.31 Hz、反馈100.02 Hz、MTF光流/测距各48.91 Hz；通信错误和采集丢帧计数无新增，单一策略进程持续运行，`armed=0`、`override_active=0`、`control_state=fc_failsafe`。采样期间没有有效目标，未验证4米以上实际识别率或闭环飞行。
+
+证据与回滚命令见`work/point-target-deployment-20261117-final/deployment.json`，持续运行检查见同目录`verification.json`。板端备份位于`/root/drone-camera-releases/current-policy-20261117-212440/`。本次部署前板端已为相同程序哈希，因此本次`rollback.sh`恢复同版本；前一版本备份记录见下方21:21部署条目。
+
+## 2026-11-17 21:41：现场暗背景与分离灯芯修正
+
+用户现场画面中两灯中心约相距25像素，紫色边缘只有少数色度单元，且黑板下方背景同样很暗。原中心模式在40帧中仅命中7帧。修正版把白色核心和相邻紫色单元并为亮斑，并允许单侧连续外缘确认黑板；40帧回放命中40帧，中心抖动约1像素。板端更新程序SHA256为`bd7324e99f04038d36b70cfa914c9316eb8da9f3444da5bfd3e72e394ed9d0d8`；现场同帧已观测到`target_point_only=1`、`camera_range_source=board_width_coarse`、距离约4.43 m。部署记录见`work/point-target-live-20261117/deployment/`，回滚目录为`/root/drone-camera-releases/current-policy-20261117-214117/`。当前未ARM，未进行闭环飞行验证。
+
+## MTF02P MSP 读取与水平保持（UART3 已启用）
+
+2026-11-17 21:21，MSPv2 接收器已部署到 RV1103 `/oem/drone`。UART3 `/dev/ttyS3` 已通过 overlay 启用，MMIO `0xFF4D0000`；开机脚本 `/etc/init.d/S99droneuart` 调用 `/oem/drone/load_uart3.sh`。UART4 `/dev/ttyS4` 用于飞控通信。部署备份及回滚脚本位于 `/root/drone-camera-releases/current-policy-20261117-212049/`，执行 `python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261117-212049/rollback.sh` 可恢复此次部署前版本。
+
+板端抓包证实模块当前已输出原生 MSPv2 `$X<`，无需修改模块设置或握手。驱动使用 115200/8N1，只接收 `0x1F01` 测距（quality + int32 mm）与 `0x1F02` 光流（quality + int32 motionX/Y），验证 CRC8-DVB-S2 和载荷长度。未支持 MSPv2-over-v1 封装或 Micolink。官方协议模式说明见 [MTF-02/02P 手册](https://micoair.com/en/docs/sensors/sensors/mtf-02-02p-sensors)，载荷定义参考本仓 `inav-g4alt/src/main/msp/msp_protocol_v2_sensor_msg.h`。
+
+连续 12 秒检查中，光流和测距各约 48.9 Hz，12 次状态采样均 `mtf_valid=1`，累计 5034 帧，CRC、格式及 I/O 错误均为 0。距离 20 mm，光流 X/Y 为 0，质量约 67/255，测距质量 255；当前距离和光流质量不足以进入定点。相机约 70 FPS，`armed=0`、`override_active=0`、`control_state=fc_failsafe`。证据和二进制 SHA 见 `work/mtf-msp-deployment-20261117/`，原始 UART 抓包为 `work/mtf-uart3.bin`。本次验证通信与保护态运行，未进行解锁、接管、电机测试或飞行。
+
+MSP 光流原始值为积分计数，与原 Micolink 的单位不同。2026-11-17 通过一次只读 MSP 参数读取取得飞控已有配置：`opflow_scale=4`（counts/degree）、`align_opflow=2`（INAV `CW90_DEG`，X′=Y、Y′=−X），记录在 `work/opflow-import-20261117/fc-readback.txt`，并固化到 `onboard/mtf02.h`。服务启动不再访问飞控读取这两个参数；`--mtf-flow-scale` 和 `--mtf-alignment` 仅用于显式诊断覆盖。按 INAV 公式 `motion / (scale * dt_s) * pi/180` 转为 rad/s。MSP 消息无时间戳、序号，dt 使用独立串口线程的接收间隔估计，仍受主机调度和串口传输时延影响；首帧、同一次读取中的批量光流帧、超过 100 ms 的间隔拒绝用于控制。光流和测距分别检查新鲜度，单一路更新不会掩盖另一路断流。`mtf_valid` 表示数据完整且新鲜，控制器还会检查距离、测距质量、光流质量和估计速度。
+
+控制器用距离将光流角速度转成水平速度，并进行 gyro 补偿、航向变换和位置积分。`--mtf-rotation-deg` 设置安装方向，`--mtf-device` 设置端口。状态记录原始光流、两类帧计数、独立数据年龄、采样间隔、换算比例及 rad/s。当前比例、轴向、旋转补偿符号仍需实物标定，不能用通信通过替代定点效果验证。
+
+### 无目标自动定点（位置、高度、航向）
+
+接管后，即使本次从未看见目标，也可进入 RV1103 自主定点。要求已解锁、MSP override 开启、ANGLE/HORIZON 关闭，且飞控快照、电池、RC映射、相机和其它现有门禁正常。连续无有效目标100 ms且测距连续健康300 ms后，锁定离地高度和航向；光流也连续健康300 ms时同时锁定水平位置原点，否则明确进入仅定高。程序不会主动解锁或自动起飞。当前v2退化模式和参数以上方修复说明为准，以下为最初部署的设计记录。
+
+- 水平：使用一次导入并固化的 INAV `CW90_DEG`（enum 2）轴向，将原始光流变换到机体系，再减 gyro，结合距离估计速度；随后按 INAV 航向约定转为局部北/东坐标并积分位置。额外安装角由 `--mtf-rotation-deg` 指定。位置/速度反馈产生倾角，再由飞控姿态和角速度反馈产生限幅速率命令。航向保持按 INAV heading 与 gyro Z 的相反符号处理。
+- 高度：斜距乘 `cos(roll)*cos(pitch)` 获得离地高度；独立的测距时间戳驱动垂直速度低通与有界积分。高度误差、垂直速度与积分产生 ±2 m/s² 的垂直修正，结合重量和倾角补偿得到推力，经现有实时电压映射转成油门。不会固定沿用丢标前的油门；安全层允许定高控制输出低于悬停推力。
+- 恢复：目标连续至少 5 帧且 RAW 下持续至少 160 ms 有效，健康定点自动退出并清除视觉丢标锁存，恢复视觉控制；短暂目标闪现不改变锁定点。
+- 故障：测距或光流超过 100 ms、质量/距离不合格、姿态无效、倾角超过 30°、测距突跳或控制输出异常，退出定点。已经启动的定点发生传感器故障会锁存，避免断流恢复后悄悄换一个锁定点；手动/接管会话切换重置状态。初始一直不满足条件时，最多保留原 500 ms 视觉恢复窗口，之后报告 `position_hold_not_ready`。保护仍为中立方向与最低油门，不是自动降落。
+
+准入要求：距离 80–6000 mm、测距质量非零、光流质量至少 90/255、估计速度不超过 7 m/s；水平加速度上限 1 m/s²、期望倾角 ±8°，继续经过原速率/倾角安全层。状态文件增加 `position_hold_ready`、目标/当前高度、垂直速度、推力和目标航向；激活时 `control_state=position_hold`。
+
+UART3 的 `mtf_link` 独立线程每约 1 ms 读取，消除原 70 FPS 相机轮询带来的 14/28 ms 光流间隔跳变。没有传感器时间戳，仍采用主机接收间隔，不能认为时延精确同步；批量帧、首帧和超时检查保留。
+
+定点是短时相对位置保持：水平积分会漂移，测距高度相对当前地面/障碍物，要求下方表面连续且有足够纹理和光照。比例和轴向已按飞控存量参数导入；gyro 补偿、推力模型与闭环增益仍需实物标定。已通过单测和简化动力学闭环测试，不等同于真实悬停验收。
+
+最新部署：2026-11-17T22:04:42+08:00，备份 `/root/drone-camera-releases/current-policy-20261117-220423`，回滚 `python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261117-220423/rollback.sh`。本次固化比例4和CW90轴向，最终 `drone_shadow` SHA-256 `b795b002aa6711cbef175efd64313a2b79896b82b6056963a6fdee697e78274f`。连续8秒验证见 `work/opflow-config-deployment-20261117-final/verification.json`：光流/测距各约48.82 Hz，PID稳定，CRC/格式/I/O错误均为0，`armed=0`、`override_active=0`。执行 `make -C onboard all test`、`make -C onboard arm` 均通过；本次仅在未解锁、未接管下部署和读状态，未飞行。
+
+## 2026-11-17 丢标修复候选（部署前设计记录）
 
 2026-11-17按用户要求改为新固件专用：姿态与gyro合并反馈目标100 Hz，策略与RC目标70 Hz。独立UART线程按10 ms请求，不受70 FPS相机阻塞；MSPv2 0x2F30协议v2必须回显请求编号，并提供FC时钟及两类样本年龄，允许有界流水请求。移除旧遥测轮询/回退，缺少新接口启动时拒绝输出，运行中超过60 ms没有有效新快照即保护。BETAFPVG473串口任务250 Hz、低优先级，每次每端口一条命令；保留PID/ARM/配置结构。权重、检测器、K/D及原授权不变；gyro对齐、600 ms渐入、1.2 rad/s限速、RAW/20°预测约束及500 ms回正/超时锁定继续保留。尚未刷入或实飞，板端当前仍旧版且Override=1。报告见[100/70修复报告](../artifacts/feedback-100hz-control-70hz-20261117/report.md)。
 
@@ -92,13 +230,13 @@ python3 tools/board_ssh.py /root/drone-camera-releases/current-policy-20261116-1
 
 ## 输出保护与状态
 
-以下为当前源码候选；尚未安装到板端。策略初次获取仍需连续5帧（RAW另需连续160 ms）及相机批准，取得目标并成功发出动作后，允许500 ms有界回正/阻尼恢复；超时锁定，模式会话切换才能重新获取。原电压/映射/模式保护继续生效。
+以下为部署前的源码说明；实际安装状态以上方2026-11-17部署记录为准。策略初次获取仍需连续5帧（RAW另需连续160 ms）及相机批准，取得目标并成功发出动作后，允许500 ms有界回正/阻尼恢复；超时锁定，模式会话切换才能重新获取。原电压/映射/模式保护继续生效。
 
 新固件MSPv2 0x2F30 v2同时提供姿态和gyro，每秒100次独立查询；旧MSP_ATTITUDE/MSP_RAW_IMU回复不用于控制。有效快照年龄不得超过60 ms，姿态≤200 ms、gyro≤150 ms，模式≤750 ms；Override开启、无FAILSAFE/ANGLE冲突及当前相机批准仍是输出条件。程序不会ARM；AUX通道保持接收机读数。保护输出为中立角速度和最低油门，500 ms恢复使用模型mg/cos推力，没有高度闭环。
 
 默认`--policy-hz 70 --rc-hz 70`，每张新图最多计算/发送一次，不补发过时动作，实际控制上限受相机和CPU影响。UART线程单独接收/请求，所有写操作通过同一互斥锁，不和主线程争读。32个gyro样本完整传给旋转对齐，100 Hz与70 Hz之间的样本不会被遗漏。状态记录`attitude_rx_hz/gyro_rx_hz/rc_tx_hz/rc_ack_hz`和请求超时、错过调度、实际最大迟到等指标，目标频率不等于实际飞控或电机带宽。
 
-115200/8N1全双工下，100×13+70×22+慢查询约2906 B/s上行，100×45+70×6+慢回复约5120 B/s下行；100+70+10=180命令/s，低于250 Hz串口任务名义预算。该预算需要在真飞控负载下核验；100 Hz是机载反馈目标，70 Hz是外部控制目标。部署工具先要求未ARM/Override关闭，然后只读确认新版状态接口；旧固件时不会替换运行程序。
+115200/8N1全双工下，100×13+70×22+慢查询约2906 B/s上行，100×45+70×6+慢回复约5120 B/s下行；100+70+10=180命令/s，低于250 Hz串口任务名义预算。该预算需要在真飞控负载下核验；100 Hz是机载反馈目标，70 Hz是外部控制目标。部署工具要求未ARM/Override关闭，并只读确认新版状态接口；本次已通过这些门禁完成运行时安装。
 
 在 WSL 项目目录执行：
 

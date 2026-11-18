@@ -139,7 +139,7 @@ int camera_measure_lamps(const CameraModel *m,const VisionDetection *d,
     /* Recover the two centreline endpoints of each unchanged detector quad. */
     float e[4][2],length=0,ax,ay,bx,by,det,t,s,cx,cy,depth;
     int lamp,end,i;
-    if(!d->valid || !d->lamp_pair || !isfinite(lamp_length_m) || lamp_length_m<=0)return -1;
+    if(!d->valid || d->lamp_pair!=VISION_LAMP_PAIR || !isfinite(lamp_length_m) || lamp_length_m<=0)return -1;
     for(lamp=0;lamp<2;++lamp)for(end=0;end<2;++end) {
         const float *q=d->lamp_quads+8*lamp;
         int a=end?2:0,b=end?4:6;
@@ -169,4 +169,21 @@ int camera_measure_lamps(const CameraModel *m,const VisionDetection *d,
     measurement->uv[0]=cx/.8540813798f;measurement->uv[1]=-cy/.4804207761f;
     measurement->range_m=depth*sqrtf(1+cx*cx+cy*cy);
     return isfinite(measurement->range_m) && measurement->range_m>0?0:-1;
+}
+
+int camera_measure_target(const CameraModel *m,const VisionDetection *d,
+                          float lamp_length_m,float board_width_m,CameraMeasurement *out)
+{
+    float a[2],b[2],span,x,y;
+    if(d->lamp_pair!=VISION_POINT_PAIR)return camera_measure_lamps(m,d,lamp_length_m,out);
+    if(!d->valid || !isfinite(board_width_m) || board_width_m<=0 ||
+       camera_unproject(m,d->lamp_centers[0],d->lamp_centers[1],a) ||
+       camera_unproject(m,d->lamp_centers[2],d->lamp_centers[3],b))return -1;
+    span=hypotf(a[0]-b[0],a[1]-b[1]);
+    if(!isfinite(span) || span<1e-6f)return -1;
+    x=(a[0]+b[0])*.5f;y=(a[1]+b[1])*.5f;
+    out->xy[0]=x;out->xy[1]=y;
+    out->uv[0]=x/.8540813798f;out->uv[1]=-y/.4804207761f;
+    out->range_m=board_width_m/span*sqrtf(1+x*x+y*y);
+    return isfinite(out->range_m) && out->range_m>0?0:-1;
 }
