@@ -100,7 +100,7 @@ def main():
         sftp = client.open_sftp()
         try:
             for name in ('drone-policy.log', 'drone-policy.log.1', 'drone-policy.stderr',
-                         'drone-supervisor.log'):
+                         'drone-supervisor.log', 'drone-hold.jsonl', 'drone-hold.jsonl.1'):
                 try:
                     sftp.get('/tmp/'+name, str(args.out/('before-'+name)))
                 except FileNotFoundError:

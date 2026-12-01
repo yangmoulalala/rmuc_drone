@@ -117,4 +117,39 @@ static void test_transport_history(void)
     assert(a.count==3 && a.times[1]==1010 && fabsf(aligned[0])>.05f);
     puts("alignment transport: intermediate 100 Hz gyro samples survive 70 Hz caller snapshots PASS");
 }
-int main(void) {test_alignment();test_transport_history();test_safety();return 0;}
+static void test_rolling_shutter_midpoint(void)
+{
+    /* SC3336 VGA70: 27.777778 us/row, 70 exposure lines -> 1.9444 ms exposure. */
+    uint64_t sof_us = 1000000ULL;
+    double now_ms = 1025.0;
+    double top_ms = flight_camera_exposure_midpoint_ms(
+        sof_us, 0.0f, 480, CAMERA_RAW10_ROW_PERIOD_US, CAMERA_RAW10_EXPOSURE_LINES, now_ms);
+    double mid_ms = flight_camera_exposure_midpoint_ms(
+        sof_us, 240.0f, 480, CAMERA_RAW10_ROW_PERIOD_US, CAMERA_RAW10_EXPOSURE_LINES, now_ms);
+    double bot_ms = flight_camera_exposure_midpoint_ms(
+        sof_us, 479.0f, 480, CAMERA_RAW10_ROW_PERIOD_US, CAMERA_RAW10_EXPOSURE_LINES, now_ms);
+    /* Top row exposes 0.5*T_exp before SOF+0; bottom row is ~13.306 ms later. */
+    assert(fabs((mid_ms - top_ms) - 240.0 * CAMERA_RAW10_ROW_PERIOD_US * 0.001) < 1e-6);
+    assert(fabs((bot_ms - top_ms) - 479.0 * CAMERA_RAW10_ROW_PERIOD_US * 0.001) < 1e-6);
+    /* Out-of-bounds row & future clock clamping stay safe and finite. */
+    double clamped = flight_camera_exposure_midpoint_ms(
+        sof_us, 9999.0f, 480, CAMERA_RAW10_ROW_PERIOD_US, CAMERA_RAW10_EXPOSURE_LINES, 1005.0);
+    assert(clamped == 1005.0);
+    /* Under 2.0 rad/s pitch rotation, fractional-ms rolling-shutter midpoint
+     * yields distinct, exact compensation for top vs bottom rows. */
+    MspClient m = {0};
+    m.imu_valid = m.attitude_valid = 1;
+    m.last_imu_ms = m.last_attitude_ms = 1025;
+    m.rates_rad_s[1] = 2.0f;
+    FlightAlignment a1 = {0}, a2 = {0};
+    float g1[3], g2[3], uv1[2], uv2[2], in[2] = {0.0f, 0.0f};
+    assert(flight_align_ms(&a1, &m, now_ms, top_ms, in, g1, uv1) == 0);
+    assert(flight_align_ms(&a2, &m, now_ms, bot_ms, in, g2, uv2) == 0);
+    double dt_top = (now_ms - top_ms) * 0.001;
+    double dt_bot = (now_ms - bot_ms) * 0.001;
+    close_to(uv1[1], (float)(tan(2.0 * dt_top) / 0.4804207761), 5e-5f);
+    close_to(uv2[1], (float)(tan(2.0 * dt_bot) / 0.4804207761), 5e-5f);
+    assert(uv1[1] > uv2[1] + 0.04f);
+    puts("rolling shutter midpoint: SC3336 row phase, bounds clamp and fractional-ms alignment PASS");
+}
+int main(void) {test_alignment();test_transport_history();test_rolling_shutter_midpoint();test_safety();return 0;}

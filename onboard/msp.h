@@ -5,8 +5,6 @@
 #include <string.h>
 
 #define MSP_BF_MULTIPLE 230
-#define MSP_BF_FEEDBACK_HZ 50
-#define MSP_BF_RC_HZ 40
 #define MSP_BF_ATTITUDE 108
 #define MSP_BF_STATUS 150
 #define MSP_BF_BATTERY 130
@@ -15,15 +13,31 @@
 /* Standard BF packets have no FC timestamps or sequence IDs. Each command
  * has one outstanding request; timestamps below are conservative host times. */
 #define MSP2_DRONE_STATE_SNAPSHOT 0x2F30
+#define MSP2_DRONE_MISSION_STATE 0x2F31
 #define MSP_SNAPSHOT_PENDING 8
 #define MSP_GYRO_HISTORY 32
 #define MSP_SNAPSHOT_TIMEOUT_MS 60
 #define MSP_ACCEL_COMMAND 102
 #define MSP_ACCEL_HISTORY 32
+
+#ifndef DRONE_FC_MODE_DEFINED
+#define DRONE_FC_MODE_DEFINED
+typedef enum {
+    DRONE_FC_MODE_NORMAL = 0,
+    DRONE_FC_MODE_CRASHFLIP = 1,
+    DRONE_FC_MODE_HOLD_DISARM = 2
+} DroneFcMissionMode;
+#endif
+
+#define DRONE_MISSION_FLAG_ACCEL_VALID      0x01
+#define DRONE_MISSION_FLAG_CRASHFLIP_ACTIVE 0x02
+#define DRONE_MISSION_FLAG_HOLD_DISARM      0x04
+#define DRONE_MISSION_FLAG_INTERLOCK_OK     0x08
+#define DRONE_MISSION_FLAG_ARMED            0x10
 typedef struct { uint64_t time_ms; float up_m_s2; } MspAccelSample;
 
 typedef struct { uint32_t id; uint64_t sent_ms; } MspSnapshotRequest;
-typedef struct { uint64_t time_ms; float rates[3]; } MspGyroSample;
+typedef struct { double time_ms; float rates[3]; } MspGyroSample;
 
 typedef struct {
     int fd;
@@ -65,6 +79,12 @@ typedef struct {
     MspAccelSample accel_history[MSP_ACCEL_HISTORY];
     unsigned accel_history_count;
     uint32_t snapshot_fc_us;
+    /* FC-clock sample timing for estimation, distinct from conservative
+     * last_* safety clocks. Anchored within each request/receipt interval;
+     * fractional milliseconds preserve the FC's actual sample spacing. */
+    double snapshot_sample_ms, attitude_sample_ms, gyro_sample_ms;
+    unsigned snapshot_clock_adjustments;
+    double snapshot_clock_shift_ms;
     unsigned snapshot_count, snapshot_rejected, snapshot_resets;
     uint32_t snapshot_attitude_age_us, snapshot_gyro_age_us;
     unsigned snapshot_rtt_ms;
@@ -104,7 +124,27 @@ typedef struct {
     uint8_t rate_dynamics[6];
     int tuning_valid, deadband_valid, dynamics_valid;
     uint64_t last_tuning_ms, last_deadband_ms, last_dynamics_ms;
+    /* Betaflight 0x2F31 mission telemetry & interlocked crashflip status */
+    uint8_t mission_fc_flags;
+    float mission_accel_g[3];
+    float mission_impact_peak_g;
+    float mission_forward_decel_peak_g;
+    float mission_jerk_peak_g_s;
+    uint32_t mission_fc_us;
+    uint64_t last_mission_ms;
+    int mission_supported;
+    unsigned mission_count, mission_rejected;
 } MspClient;
+
+static inline double msp_gyro_sample_ms(const MspClient *m)
+{
+    return m->gyro_sample_ms ? m->gyro_sample_ms : (double)m->last_imu_ms;
+}
+
+static inline double msp_attitude_sample_ms(const MspClient *m)
+{
+    return m->attitude_sample_ms ? m->attitude_sample_ms : (double)m->last_attitude_ms;
+}
 
 static inline int msp_is_betaflight(const MspClient *m)
 {
@@ -115,6 +155,7 @@ static inline int msp_is_betaflight(const MspClient *m)
 int msp_open(MspClient *msp, const char *device);
 void msp_close(MspClient *msp);
 int msp_send_request(MspClient *msp, uint16_t command);
+int msp_send_mission_ctrl(MspClient *msp, uint8_t mode);
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8]);
 int msp_poll(MspClient *msp);
 void msp_request_identity(MspClient *msp);
@@ -124,5 +165,6 @@ void msp_request_rc(MspClient *msp);
 void msp_request_rx_map(MspClient *msp);
 void msp_request_modes(MspClient *msp);
 int msp_mode_active(const MspClient *msp, int permanent_id);
+int msp_failsafe_active(const MspClient *msp);
 
 #endif

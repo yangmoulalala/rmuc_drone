@@ -14,12 +14,12 @@ static void rotate(float v[3],const float w[3],float dt)
     float dot=w[0]*v[0]+w[1]*v[1]+w[2]*v[2];
     for(int i=0;i<3;++i)v[i]=c*v[i]-s*cross[i]+k*w[i]*dot;
 }
-static void integrate(const FlightAlignment *a,float v[3],uint64_t from,uint64_t to)
+static void integrate(const FlightAlignment *a,float v[3],double from,double to)
 {
     unsigned index=0;
     while(index+1<a->count && a->times[index+1]<=from)++index;
     while(from<to) {
-        uint64_t end=to;
+        double end=to;
         if(index+1<a->count && a->times[index+1]<end)end=a->times[index+1];
         if(end>from)rotate(v,a->rates[index],(end-from)*.001f);
         from=end;
@@ -32,13 +32,32 @@ static void body_ray(const float uv[2],float r[3])
     r[0]=CAMERA_TILT_SIN*y+CAMERA_TILT_COS;
     r[1]=-x;r[2]=-CAMERA_TILT_COS*y+CAMERA_TILT_SIN;
 }
-int flight_align(FlightAlignment *a,const MspClient *m,uint64_t now,uint64_t image,
-                 const float uv[2],float g[3],float aligned[2])
+double flight_camera_exposure_midpoint_ms(uint64_t sof_us, float row_px,
+                                          int image_height, double row_period_us,
+                                          double exposure_lines, double now_ms)
+{
+    double height = image_height > 1 ? (double)image_height : 1.0;
+    double row = isfinite(row_px) ? (double)row_px : 0.5 * height;
+    if (row < 0.0) row = 0.0;
+    if (row > height - 1.0) row = height - 1.0;
+    if (!isfinite(row_period_us) || row_period_us < 0.0) row_period_us = 0.0;
+    if (!isfinite(exposure_lines) || exposure_lines < 0.0) exposure_lines = 0.0;
+    double exp_us = (double)sof_us + row * row_period_us - 0.5 * exposure_lines * row_period_us;
+    if (exp_us < 0.0) exp_us = 0.0;
+    double exp_ms = exp_us * 0.001;
+    if (isfinite(now_ms) && exp_ms > now_ms) exp_ms = now_ms;
+    return exp_ms;
+}
+
+int flight_align_ms(FlightAlignment *a,const MspClient *m,double now,double image,
+                    const float uv[2],float g[3],float aligned[2])
 {
     float ray[3],x,y,z;
-    if(!m->imu_valid || !m->attitude_valid || !m->last_imu_ms || !m->last_attitude_ms ||
-       image>now || now-image>120 || m->last_imu_ms>now || m->last_attitude_ms>now ||
-       now-m->last_imu_ms>150 || now-m->last_attitude_ms>200)return -1;
+    if(!isfinite(now) || !isfinite(image) ||
+       !m->imu_valid || !m->attitude_valid || !m->last_imu_ms || !m->last_attitude_ms ||
+       image>now || now-image>120.0 || (double)m->last_imu_ms>now+1.0 ||
+       (double)m->last_attitude_ms>now+1.0 ||
+       now-(double)m->last_imu_ms>150.0 || now-(double)m->last_attitude_ms>200.0)return -1;
     if(m->gyro_history_count) {
         a->count=m->gyro_history_count;
         for(unsigned i=0;i<a->count;++i) {
@@ -46,14 +65,15 @@ int flight_align(FlightAlignment *a,const MspClient *m,uint64_t now,uint64_t ima
             memcpy(a->rates[i],m->gyro_history[i].rates,sizeof(a->rates[i]));
         }
     }
-    if(a->count && (m->last_imu_ms<a->times[a->count-1] ||
-                   now-a->times[a->count-1]>250))a->count=0;
-    if(!a->count || m->last_imu_ms!=a->times[a->count-1]) {
+    double gyro_ms=msp_gyro_sample_ms(m);
+    if(a->count && (gyro_ms<a->times[a->count-1] ||
+                   now-a->times[a->count-1]>250.0))a->count=0;
+    if(!a->count || gyro_ms!=a->times[a->count-1]) {
         if(a->count==ALIGNMENT_HISTORY) {
             memmove(a->times,a->times+1,sizeof(a->times)-sizeof(a->times[0]));
             memmove(a->rates,a->rates+1,sizeof(a->rates)-sizeof(a->rates[0]));--a->count;
         }
-        a->times[a->count]=m->last_imu_ms;
+        a->times[a->count]=gyro_ms;
         for(int i=0;i<3;++i) {
             if(!isfinite(m->rates_rad_s[i]) || fabsf(m->rates_rad_s[i])>30)return -1;
             a->rates[a->count][i]=m->rates_rad_s[i];
@@ -62,13 +82,20 @@ int flight_align(FlightAlignment *a,const MspClient *m,uint64_t now,uint64_t ima
     }
     if(!isfinite(uv[0]) || !isfinite(uv[1]) || !isfinite(m->roll_deg) || !isfinite(m->pitch_deg))return -1;
     flight_gravity(m->roll_deg,m->pitch_deg,g);
-    integrate(a,g,m->last_attitude_ms,now);
+    integrate(a,g,msp_attitude_sample_ms(m),now);
     body_ray(uv,ray);integrate(a,ray,image,now);
     x=-ray[1];y=CAMERA_TILT_SIN*ray[0]-CAMERA_TILT_COS*ray[2];
     z=CAMERA_TILT_COS*ray[0]+CAMERA_TILT_SIN*ray[2];
     if(z<.05f)return -1;
     aligned[0]=x/z/.8540813798f;aligned[1]=-y/z/.4804207761f;
     return 0;
+}
+
+int flight_align(FlightAlignment *a,const MspClient *m,uint64_t now,uint64_t image,
+                 const float uv[2],float g[3],float aligned[2])
+{
+    if(image>now || m->last_imu_ms>now || m->last_attitude_ms>now)return -1;
+    return flight_align_ms(a,m,(double)now,(double)image,uv,g,aligned);
 }
 void flight_safety_reset(FlightSafety *s) {memset(s,0,sizeof(*s));}
 

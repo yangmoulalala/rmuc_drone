@@ -167,5 +167,36 @@ int main(int argc, char **argv)
     rc |= expect_lamps("different length lights",0,0);
     fill_nv12(195,42,151); black_rect(110,75,209,164);
     rc |= expect_lamps("black board without lamps",0,0);
+
+    /* Subpixel weighted centroid test: shift Gaussian luma core by +0.4 px
+     * inside the same binary footprint; centroid must track the subpixel peak. */
+    {
+        VisionConfig cfg;
+        VisionDetection d0, d1;
+        vision_default_config(&cfg);
+        for (int shift = 0; shift < 2; ++shift) {
+            float dx = shift ? 0.40f : 0.0f;
+            fill_nv12(30, 128, 128);
+            for (int side = 0; side < 2; ++side) {
+                float lx = (side ? 185.0f : 135.0f) + dx;
+                float ly = 110.0f;
+                colour_rect((int)lx - 5, (int)ly - 17, (int)lx + 5, (int)ly + 17, 70, 170, 128);
+                for (int py = (int)ly - 15; py <= (int)ly + 15; ++py) {
+                    for (int px = (int)lx - 2; px <= (int)lx + 2; ++px) {
+                        float rx = (float)px - lx;
+                        int yy = (int)lroundf(252.0f - 18.0f * rx * rx);
+                        if (yy < 195) yy = 195;
+                        frame[py * VISION_WIDTH + px] = (unsigned char)yy;
+                    }
+                }
+            }
+            vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, shift ? &d1 : &d0);
+        }
+        float measured_shift = d1.cx - d0.cx;
+        int ok = d0.valid && d1.valid && measured_shift > 0.20f && measured_shift < 0.60f;
+        printf("subpixel luma centroid       shift=%.3fpx (target +0.400) %s\n",
+               measured_shift, ok ? "PASS" : "FAIL");
+        rc |= !ok;
+    }
     return rc;
 }

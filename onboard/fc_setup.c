@@ -39,13 +39,26 @@ static int bf_setup(MspClient *m,int argc,char **argv)
  if(query(m,111,"rc_tuning") || query(m,125,"rc_deadband") ||
     query(m,44,"rx_config") || query(m,130,"battery_state") ||
     query(m,105,"rc") || query(m,34,"mode_ranges_before"))return 1;
+ if(argc==2 && !strcmp(argv[1],"--read-control-diagnostics")) {
+   if(msp_mode_active(m,50)) {
+     fprintf(stderr,"Control diagnostics require Override off\n");return 1;
+   }
+   if(query(m,112,"pid") || query(m,94,"pid_advanced") ||
+      query(m,92,"filter_config") || query(m,90,"advanced_config") ||
+      query(m,150,"status_after_diagnostics"))return 1;
+   if(msp_mode_active(m,0) || msp_mode_active(m,50)) {
+     fprintf(stderr,"FC state changed during read-only diagnostics\n");return 1;
+   }
+   puts("read_only_control_diagnostics=1");
+ }
  msp_probe_bf_snapshot(m);
  if(argc==2 && !strcmp(argv[1],"--bench")) {
    if(msp_mode_active(m,50)) {fprintf(stderr,"Disable Override before bench\n");return 1;}
    FcLink link;FcLinkStats stats={0};
    if(fc_link_start(&link,m))return 1;
-   unsigned rc_hz=m->bf_custom_snapshot?70:MSP_BF_RC_HZ;
-   unsigned feedback_hz=m->bf_custom_snapshot?100:MSP_BF_FEEDBACK_HZ;
+   if(!m->bf_custom_snapshot) {fprintf(stderr,"Snapshot v2 is required before bench RC output\n");fc_link_stop(&link,m);return 1;}
+   unsigned rc_hz=70;
+   unsigned feedback_hz=FC_FEEDBACK_HZ;
    uint64_t start=monotonic_ms(),next=start;unsigned sent=0;int failed=0;
    while(monotonic_ms()-start<15000) {
      usleep(500);fc_link_read(&link,m,&stats);
@@ -79,7 +92,7 @@ static int bf_setup(MspClient *m,int argc,char **argv)
  }
  printf("telemetry_interface=%s telemetry_ok=%d atomic_snapshot=%d "
         "roll_deg=%.1f pitch_deg=%.1f yaw_deg=%.1f gyro_rad_s=%.5f,%.5f,%.5f\n",
-        m->bf_custom_snapshot?"betaflight_snapshot_v2":"betaflight_standard_msp",m->snapshot_count>0,
+        m->bf_custom_snapshot?"betaflight_snapshot_v2":"betaflight_snapshot_v2_unavailable",m->snapshot_count>0,
         m->bf_custom_snapshot,m->roll_deg,m->pitch_deg,m->yaw_deg,
         m->rates_rad_s[0],m->rates_rad_s[1],m->rates_rad_s[2]);
  printf("snapshot_protocol=%d snapshot_ok=%d snapshot_rtt_ms=%u snapshot_fc_us=%u\n",
@@ -88,7 +101,7 @@ static int bf_setup(MspClient *m,int argc,char **argv)
  printf("armed=%d override=%d angle=%d failsafe=%d msp_errors=%u battery_cells=%d battery_volts=%.2f "
         "rates_type=%u arming_disabled_flags=%u mapping_state=%s\n",
         msp_mode_active(m,0),msp_mode_active(m,50),msp_mode_active(m,1),
-        msp_mode_active(m,27) || !!(m->arming_disabled_flags&28),m->errors,
+        msp_failsafe_active(m),m->errors,
         m->battery_cells,m->battery_volts,m->bf_rates_type,m->arming_disabled_flags,reason?reason:"ready");
  return m->snapshot_count?0:1;
 }
@@ -178,6 +191,6 @@ rollback:
  }
 done:
  query(&m,34,"mode_ranges_after");query(&m,113,"active_boxes_after");
- printf("armed=%d override=%d angle=%d failsafe=%d msp_errors=%u\n",msp_mode_active(&m,0),msp_mode_active(&m,50),msp_mode_active(&m,1),msp_mode_active(&m,27),m.errors);
+ printf("armed=%d override=%d angle=%d failsafe=%d msp_errors=%u\n",msp_mode_active(&m,0),msp_mode_active(&m,50),msp_mode_active(&m,1),msp_failsafe_active(&m),m.errors);
  msp_close(&m);return 0;
 }

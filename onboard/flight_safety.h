@@ -5,6 +5,10 @@
 #define SAFETY_TILT_LIMIT 0.34906585f
 #define SAFETY_STARTUP_MS 600
 #define ALIGNMENT_HISTORY MSP_GYRO_HISTORY
+/* SC3336 RAW10 VGA70 (VTS=514 @ 70.039 Hz) & 320x240 (VTS=300 @ 120 Hz)
+ * share the same 27.7778 us/row line period; prepare_camera.sh sets exposure=70. */
+#define CAMERA_RAW10_ROW_PERIOD_US 27.777778
+#define CAMERA_RAW10_EXPOSURE_LINES 70.0
 
 typedef enum {
     FLIGHT_SAFETY_VISION = 0,
@@ -13,7 +17,7 @@ typedef enum {
 } FlightSafetyMode;
 
 typedef struct {
-    uint64_t times[ALIGNMENT_HISTORY];
+    double times[ALIGNMENT_HISTORY];
     float rates[ALIGNMENT_HISTORY][3];
     unsigned count;
 } FlightAlignment;
@@ -24,8 +28,15 @@ typedef struct {
     float previous_rates[3];
 } FlightSafety;
 
-/* All times use monotonic receipt clocks. This compensates sampled rotation,
- * not unmeasured MSP transport/exposure latency or translational motion. */
+/* Sample spacing follows the FC clock, bounded in the host monotonic epoch.
+ * Rolling-shutter row midpoint compensates SC3336 line readout phase; one-way
+ * transport latency and translation remain separate from this helper. */
+double flight_camera_exposure_midpoint_ms(uint64_t sof_us, float row_px,
+                                          int image_height, double row_period_us,
+                                          double exposure_lines, double now_ms);
+int flight_align_ms(FlightAlignment *state, const MspClient *m, double now_ms,
+                    double image_ms, const float sensor_uv[2], float gravity[3],
+                    float aligned_uv[2]);
 int flight_align(FlightAlignment *state, const MspClient *m, uint64_t now_ms,
                  uint64_t image_ms, const float sensor_uv[2], float gravity[3],
                  float aligned_uv[2]);

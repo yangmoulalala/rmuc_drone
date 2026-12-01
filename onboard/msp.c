@@ -78,6 +78,7 @@ static void handle_snapshot(MspClient *m, uint64_t now)
             ++m->snapshot_resets;m->snapshot_fc_us=fc;
             m->attitude_valid=m->imu_valid=0;m->last_snapshot_ms=0;
             m->gyro_history_count=0;
+            m->snapshot_sample_ms=m->attitude_sample_ms=m->gyro_sample_ms=0;
             m->accel_valid=0;m->accel_history_count=0;m->accel_pending_ms=0;
         }
         ++m->snapshot_rejected;return;
@@ -95,6 +96,24 @@ static void handle_snapshot(MspClient *m, uint64_t now)
     uint64_t att_ms=(att_age+999)/1000+now-requested;
     uint64_t gyro_ms=(gyro_age+999)/1000+now-requested;
     if(att_ms>=now || gyro_ms>=now) {++m->snapshot_rejected;return;}
+    /* Request time is a freshness lower bound, not the gyro's sampling clock.
+     * Advance estimation time by the FC timestamp delta. The request/receipt
+     * interval bounds the unknown epoch, without pretending to measure one-way
+     * serial latency. Keep the existing request-time phase at initialization.
+     * If a tighter interval corrects that epoch, shift the whole history so its
+     * sample spacing is never stretched by transport jitter. Safety ages below
+     * still use the original conservative request-time bound. */
+    double sample_ms=m->snapshot_sample_ms ?
+        m->snapshot_sample_ms+(uint32_t)(fc-m->snapshot_fc_us)*.001 : (double)requested;
+    double bounded=fmin((double)now,fmax((double)requested,sample_ms));
+    double shift=bounded-sample_ms;
+    if(shift!=0) {
+        for(unsigned i=0;i<m->gyro_history_count;++i)m->gyro_history[i].time_ms+=shift;
+        ++m->snapshot_clock_adjustments;m->snapshot_clock_shift_ms+=shift;
+    }
+    m->snapshot_sample_ms=bounded;
+    m->attitude_sample_ms=bounded-att_age*.001;
+    m->gyro_sample_ms=bounded-gyro_age*.001;
     m->roll_deg=angles[0];m->pitch_deg=angles[1];m->yaw_deg=angles[2];
     memcpy(m->rates_rad_s,rates,sizeof(rates));
     m->last_attitude_ms=now-att_ms;m->last_imu_ms=now-gyro_ms;
@@ -103,16 +122,30 @@ static void handle_snapshot(MspClient *m, uint64_t now)
     if(msp_is_betaflight(m))m->bf_custom_snapshot=1;
     m->snapshot_attitude_age_us=att_age;m->snapshot_gyro_age_us=gyro_age;
     m->snapshot_rtt_ms=(unsigned)(now-requested);
-    /* RTT variation can move conservative sample times backwards. Never
-     * reorder historical rotations; a rollback starts a fresh history. */
-    if(m->gyro_history_count && m->last_imu_ms<m->gyro_history[m->gyro_history_count-1].time_ms)
+    if(m->gyro_history_count && m->gyro_sample_ms<=m->gyro_history[m->gyro_history_count-1].time_ms)
         m->gyro_history_count=0;
     if(m->gyro_history_count==MSP_GYRO_HISTORY) {
         memmove(m->gyro_history,m->gyro_history+1,sizeof(m->gyro_history)-sizeof(m->gyro_history[0]));
         --m->gyro_history_count;
     }
     MspGyroSample *sample=&m->gyro_history[m->gyro_history_count++];
-    sample->time_ms=m->last_imu_ms;memcpy(sample->rates,rates,sizeof(rates));
+    sample->time_ms=m->gyro_sample_ms;memcpy(sample->rates,rates,sizeof(rates));
+}
+
+static void handle_mission_state(MspClient *m, uint64_t now)
+{
+    const uint8_t *p = m->payload;
+    if (m->length != 18 || p[0] != 1) { ++m->mission_rejected; return; }
+    m->mission_fc_flags = p[1];
+    for (int i = 0; i < 3; ++i)
+        m->mission_accel_g[i] = le_i16(p + 2 + 2 * i) * 0.001f;
+    m->mission_impact_peak_g = ((uint16_t)p[8] | ((uint16_t)p[9] << 8)) * 0.001f;
+    m->mission_forward_decel_peak_g = ((uint16_t)p[10] | ((uint16_t)p[11] << 8)) * 0.001f;
+    m->mission_jerk_peak_g_s = ((uint16_t)p[12] | ((uint16_t)p[13] << 8)) * 0.1f;
+    m->mission_fc_us = le_u32(p + 14);
+    m->last_mission_ms = now;
+    m->mission_supported = 1;
+    ++m->mission_count;
 }
 
 static void handle_accel(MspClient *m,uint64_t now)
@@ -186,7 +219,9 @@ static void handle_bf_imu(MspClient *m,uint64_t now)
     }
     float rates[3];
     for(int i=0;i<3;++i) {
-        rates[i]=le_i16(m->payload+6+2*i)*.0174532925199433f;
+        /* BF gyroRateDps() returns gyroADCf / device scale. BMI270 uses
+         * 2000/32768 deg/s per count; the wire value is not deg/s. */
+        rates[i]=le_i16(m->payload+6+2*i)*(2000.0f/32768.0f)*.0174532925199433f;
         if(fabsf(rates[i])>35) {m->accel_pending_ms=0;++m->bf_rejected;return;}
     }
     memcpy(m->rates_rad_s,rates,sizeof(rates));m->last_imu_ms=sent;
@@ -277,6 +312,8 @@ static void handle_message(MspClient *msp)
         }
     } else if(msp->command==MSP2_DRONE_STATE_SNAPSHOT) {
         handle_snapshot(msp,now);
+    } else if(msp->command==MSP2_DRONE_MISSION_STATE) {
+        handle_mission_state(msp,now);
     } else if(msp->command==MSP_ACCEL_COMMAND) {
         handle_accel(msp,now);
     } else if (msp->command == MSP_API_VERSION && msp->length >= 3) {
@@ -527,6 +564,14 @@ int msp_send_request(MspClient *msp, uint16_t command)
     }
 }
 
+int msp_send_mission_ctrl(MspClient *msp, uint8_t mode)
+{
+    uint8_t packet[10] = {'$', 'X', '<', 0, 0x31, 0x2f, 1, 0, mode, 0};
+    if (!msp || msp->fd < 0 || mode > DRONE_FC_MODE_HOLD_DISARM) return -1;
+    for (unsigned i = 3; i < 9; ++i) packet[9] = crc8_dvb_s2(packet[9], packet[i]);
+    return write(msp->fd, packet, sizeof(packet)) == (ssize_t)sizeof(packet) ? 0 : -1;
+}
+
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8])
 {
     uint8_t payload[16];
@@ -569,15 +614,22 @@ void msp_request_identity(MspClient *msp)
 
 void msp_request_telemetry(MspClient *msp)
 {
-    if(msp_is_betaflight(msp)) {
-        msp_send_request(msp,MSP_BF_MULTIPLE);
-    } else msp_send_request(msp, MSP2_DRONE_STATE_SNAPSHOT);
+    msp_send_request(msp, MSP2_DRONE_STATE_SNAPSHOT);
 }
 
 void msp_request_modes(MspClient *msp)
 {
     if(!msp->box_count)msp_send_request(msp,MSP_BOXIDS);
     msp_send_request(msp,msp_is_betaflight(msp)?MSP_BF_STATUS:MSP_ACTIVEBOXES);
+}
+
+/* Betaflight reports RXLOSS/FAILSAFE/BADRX through arming-disable flags even
+ * when the FAILSAFE mode bit is clear. Use one interpretation for guards,
+ * status and persistent logs. DSHOT_TELEM and other arming checks stay separate. */
+int msp_failsafe_active(const MspClient *msp)
+{
+    return msp_mode_active(msp,27) || (msp_is_betaflight(msp) &&
+        !!(msp->arming_disabled_flags & ((1U<<1)|(1U<<2)|(1U<<3)|(1U<<4))));
 }
 
 int msp_mode_active(const MspClient *msp,int permanent_id)
@@ -602,8 +654,12 @@ void msp_request_rx_map(MspClient *msp)
 int msp_probe_bf_snapshot(MspClient *m)
 {
     if(!msp_is_betaflight(m))return 0;
-    if(msp_send_request(m,MSP2_DRONE_STATE_SNAPSHOT))return 0;
-    uint64_t end=monotonic_ms()+60;
-    do {usleep(1000);msp_poll(m);}while(monotonic_ms()<end && !m->bf_custom_snapshot);
+    /* An initial reply may precede gyro calibration or be lost. Probe the
+     * same interface again; failure never selects a different sensor format. */
+    for(int attempt=0;attempt<3 && !m->bf_custom_snapshot;++attempt) {
+        if(msp_send_request(m,MSP2_DRONE_STATE_SNAPSHOT))return 0;
+        uint64_t end=monotonic_ms()+MSP_SNAPSHOT_TIMEOUT_MS;
+        do {usleep(1000);msp_poll(m);}while(monotonic_ms()<end && !m->bf_custom_snapshot);
+    }
     return m->bf_custom_snapshot;
 }

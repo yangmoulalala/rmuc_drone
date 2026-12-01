@@ -26,10 +26,13 @@ def euler_matrix(roll, pitch, yaw):
 
 
 class VisualInertialController:
-    def __init__(self, p, *, speed=.8, switch_range=3., min_seen=20, pixel_noise=None):
+    def __init__(self, p, *, speed=.8, switch_range=3., min_seen=20, pixel_noise=None,
+                 huber_delta=5.0, rice_adapt=False):
         self.p, self.speed, self.switch_range = p, speed, switch_range
         self.min_seen = min_seen
         self.pixel_noise = pixel_noise or p.cam.corner_px_noise
+        self.huber_delta = huber_delta
+        self.rice_adapt = rice_adapt
         self.initialized = False
 
     def reset(self, obs):
@@ -57,6 +60,11 @@ class VisualInertialController:
         self.force = obs.new_full((n,), self.p.body.mass*9.81)
         length = max(2, math.ceil(self.p.task.delay_s/self.p.body.dt_ctrl)+1)
         self.commands = self.force[:, None].expand(n, length).clone()
+        self.prev_res = obs.new_zeros(n, 8)
+        self.prev2_res = obs.new_zeros(n, 8)
+        self.res_streak = torch.zeros(n, dtype=torch.long, device=device)
+        self.rice_sigma_px = obs.new_full((n,), float(self.pixel_noise))
+        self.outliers_rejected = torch.zeros(n, dtype=torch.long, device=device)
         self.steps = 0
         self.initialized = True
 
@@ -164,23 +172,67 @@ class VisualInertialController:
         # Numerical conditioning is protected even for rows not yet visible.
         H[~valid] = 0
         residual[~valid] = 0
-        innovation = H @ self.P @ H.transpose(-1, -2)
-        innovation += self.pixel_noise**2*torch.eye(8, device=obs.device)
+        r_var = (self.rice_sigma_px ** 2)[:, None]  # (n, 1)
+        eye8 = torch.eye(8, device=obs.device, dtype=obs.dtype)
+        innovation = H @ self.P @ H.transpose(-1, -2) + r_var.unsqueeze(-1) * eye8
         solved = torch.linalg.solve(innovation, residual.unsqueeze(-1)).squeeze(-1)
-        self.innovation_loglikelihood = -.5*((residual*solved).sum(-1)+torch.linalg.slogdet(innovation).logabsdet)
+        nis = (residual * solved).sum(-1)
+        self.innovation_loglikelihood = -.5 * (nis + torch.linalg.slogdet(innovation).logabsdet)
         self.innovation_loglikelihood[~valid] = 0
-        K = torch.linalg.solve(innovation, H @ self.P).transpose(-1, -2)
-        correction = (K @ residual.unsqueeze(-1)).squeeze(-1)
-        self.r += correction[:, :3]
-        self.v += correction[:, 3:6]
-        rotation = correction[:, 6:9]
-        rotation *= (.15/rotation.norm(dim=-1, keepdim=True).clamp_min(.15))
-        self.gate = quat_to_R(quat_exp(rotation, 1.)) @ self.gate
-        self.bias += correction[:, 9:12]
-        self.bias.clamp_(-.5, .5)
-        IKH = self.eye-K @ H
-        self.P = IKH @ self.P @ IKH.transpose(-1, -2) + self.pixel_noise**2*(K @ K.transpose(-1, -2))
-        self.P = .5*(self.P+self.P.transpose(-1, -2))
+
+        if self.huber_delta is not None:
+            s_diag = innovation.diagonal(dim1=-2, dim2=-1).clamp_min(1e-6).sqrt()
+            std_res = residual.abs() / s_diag
+            mature = self.seen >= 10
+            # Redescending M-estimator variance inflation (1 inside delta,
+            # quadratic (|z|/delta)^2 outside): suppresses single-frame
+            # reflection spikes without hard-zero lockout during close approach.
+            ratio = (std_res / float(self.huber_delta)).clamp_min(1.0)
+            rob_scale = torch.where(mature[:, None], ratio.square(), torch.ones_like(ratio))
+            self.outliers_rejected += (valid & mature & (std_res.max(dim=-1).values > 10.0)).long()
+            r_diag = r_var * rob_scale
+            R_mat = torch.diag_embed(r_diag)
+            S_rob = H @ self.P @ H.transpose(-1, -2) + R_mat
+            K = torch.linalg.solve(S_rob, H @ self.P).transpose(-1, -2)
+            correction = (K @ residual.unsqueeze(-1)).squeeze(-1)
+            self.r += correction[:, :3]
+            self.v += correction[:, 3:6]
+            rotation = correction[:, 6:9]
+            rotation *= (.15/rotation.norm(dim=-1, keepdim=True).clamp_min(.15))
+            self.gate = quat_to_R(quat_exp(rotation, 1.)) @ self.gate
+            self.bias += correction[:, 9:12]
+            self.bias.clamp_(-.5, .5)
+            IKH = self.eye-K @ H
+            self.P = IKH @ self.P @ IKH.transpose(-1, -2) + (K * r_diag[:, None, :]) @ K.transpose(-1, -2)
+            self.P = .5*(self.P+self.P.transpose(-1, -2))
+        else:
+            K = torch.linalg.solve(innovation, H @ self.P).transpose(-1, -2)
+            correction = (K @ residual.unsqueeze(-1)).squeeze(-1)
+            self.r += correction[:, :3]
+            self.v += correction[:, 3:6]
+            rotation = correction[:, 6:9]
+            rotation *= (.15/rotation.norm(dim=-1, keepdim=True).clamp_min(.15))
+            self.gate = quat_to_R(quat_exp(rotation, 1.)) @ self.gate
+            self.bias += correction[:, 9:12]
+            self.bias.clamp_(-.5, .5)
+            IKH = self.eye-K @ H
+            self.P = IKH @ self.P @ IKH.transpose(-1, -2) + (K * r_var[:, None, :]) @ K.transpose(-1, -2)
+            self.P = .5*(self.P+self.P.transpose(-1, -2))
+
+        if self.rice_adapt:
+            # Optional online Rice 2nd-difference noise estimator on innovation
+            # residuals for uncalibrated/high-vibration deployments.
+            inlier = valid & (nis < 200.0)
+            d2 = (residual - 2.0 * self.prev_res + self.prev2_res) / math.sqrt(6.0)
+            d2_rms = d2.square().mean(dim=-1).sqrt()
+            clean = inlier & (self.seen >= 10) & (self.res_streak >= 2) & (d2_rms < 5.0 * self.rice_sigma_px)
+            target_sig = d2_rms.clamp(float(self.pixel_noise), 3.5 * float(self.pixel_noise))
+            self.rice_sigma_px = torch.where(
+                clean, 0.85 * self.rice_sigma_px + 0.15 * target_sig, self.rice_sigma_px
+            )
+            self.prev2_res = torch.where(inlier[:, None], self.prev_res, self.prev2_res)
+            self.prev_res = torch.where(inlier[:, None], residual, self.prev_res)
+            self.res_streak = torch.where(inlier, self.res_streak + 1, torch.zeros_like(self.res_streak))
 
         # Causal motor predictor uses the full nominal 55ms queue at 70Hz.
         # The old two-command prototype truncated this delay at 2 frames.

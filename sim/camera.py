@@ -228,7 +228,7 @@ class Perception:
             lamp_pts=(p_G.unsqueeze(1)
                       +lamp_signs[None,:,0:1]*hw*R_G[:,:,1].unsqueeze(1)
                       +lamp_signs[None,:,1:2]*hl*R_G[:,:,2].unsqueeze(1))
-            lu,lv,_=project(p_b,q,lamp_pts,cam,self.R_bc)
+            lu,lv,lz=project(p_b,q,lamp_pts,cam,self.R_bc)
             if noise:
                 lu=lu+torch.randn_like(lu)*cam.corner_px_noise*sc
                 lv=lv+torch.randn_like(lv)*cam.corner_px_noise*sc
@@ -261,5 +261,14 @@ class Perception:
             z_est = z_est * (1.0 + sigma * torch.randn_like(z_est))
             z_est = z_est.clamp(0.15, 30.0)
 
-        return dict(uv=uv, area=area, aspect=aspect, n_b=n_b, quad_ok=quad_ok,
-                    blob_ok=blob_ok, z_est=z_est, corners_px=pt, depth=zc)
+        result = dict(uv=uv, area=area, aspect=aspect, n_b=n_b, quad_ok=quad_ok,
+                      blob_ok=blob_ok, z_est=z_est, corners_px=pt, depth=zc)
+        if cam.lamp_length is not None:
+            # Expose the exact same noisy lamp endpoints already computed for
+            # the range proxy (zero extra RNG draws, zero true-pose leakage).
+            lus, lvs = sensor_pixels(lu, lv, cam)
+            lamp_inside = ((lz > .05) & (lus > 0) & (lus < cam.width) &
+                           (lvs > 0) & (lvs < cam.height)).all(-1)
+            result['lamp_endpoints_valid'] = blob_ok & lamp_inside
+            result['lamp_endpoints_px'] = torch.stack((lus, lvs), -1)
+        return result

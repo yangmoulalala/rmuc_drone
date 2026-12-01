@@ -73,6 +73,25 @@ int main(void)
     assert(r.fd<0);
     flight_recorder_submit(&r,"{}\n");assert(r.dropped>0);
     flight_recorder_stop(&r);
+    /* The tmpfs trace has an independent cap; its worker must not enlarge
+     * the persistent log. Exercise a smaller bound for deterministic rotation. */
+    unlink(path);unlink(backup);
+    assert(flight_recorder_start_bounded(&r,path,2*FLIGHT_RECORD_BYTES)==0);
+    for(n=0;n<50;++n) {
+        flight_recorder_submit(&r,"{\"event\":\"bounded-trace\",\"sample\":1234567890}\n");
+        usleep(1000);
+    }
+    flight_recorder_stop(&r);
+    assert(stat(path,&st)==0 && st.st_size<=2*FLIGHT_RECORD_BYTES);
+    /* Fill beyond the cap without any control-thread waits. */
+    assert(flight_recorder_start_bounded(&r,path,2*FLIGHT_RECORD_BYTES)==0);
+    for(n=0;n<50;++n) {
+        flight_recorder_submit(&r,"{\"event\":\"bounded-trace\",\"sample\":1234567890}\n");
+        usleep(1000);
+    }
+    flight_recorder_stop(&r);
+    assert(stat(path,&st)==0 && st.st_size<=2*FLIGHT_RECORD_BYTES);
+    assert(stat(backup,&st)==0 && st.st_size<=2*FLIGHT_RECORD_BYTES);
     unlink(path);unlink(backup);rmdir(directory);
     puts("Flight recorder PASS: nonblocking full queue, bounded whole-record rotation, restart append, disk failure isolation");
     return 0;

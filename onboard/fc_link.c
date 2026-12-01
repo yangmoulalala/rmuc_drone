@@ -1,5 +1,6 @@
 #include "fc_link.h"
 #include <errno.h>
+#include <sched.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/select.h>
@@ -13,10 +14,16 @@ static uint64_t clock_us(void)
 static void *fc_worker(void *arg)
 {
     FcLink *s=arg;
+    /* Short 100 Hz UART I/O bursts benefit from SCHED_FIFO above camera work;
+     * non-root hosts silently keep normal CFS scheduling. */
+    {
+        struct sched_param sp={.sched_priority=22};
+        (void)pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
+    }
     uint64_t next=clock_us(),slow=next+5000,accel=next+5000;
     unsigned turn=0;
     int bf=msp_is_betaflight(&s->client);
-    unsigned period=bf && !s->client.bf_custom_snapshot?1000000/MSP_BF_FEEDBACK_HZ:FC_FEEDBACK_PERIOD_US;
+    unsigned period=FC_FEEDBACK_PERIOD_US;
     for(;;) {
         uint64_t now=clock_us();
         pthread_mutex_lock(&s->mutex);
@@ -30,7 +37,7 @@ static void *fc_worker(void *arg)
             unsigned late=(unsigned)(now-next);
             if(late>s->stats.max_lateness_us)s->stats.max_lateness_us=late;
             s->stats.missed_deadlines+=late/period;
-            if((bf && !s->client.bf_custom_snapshot?msp_send_request(&s->client,MSP_BF_MULTIPLE):msp_send_request(&s->client,MSP2_DRONE_STATE_SNAPSHOT)))++s->stats.tx_errors;
+            if(msp_send_request(&s->client,MSP2_DRONE_STATE_SNAPSHOT))++s->stats.tx_errors;
             /* Keep phase for normal jitter; skip missed slots, never catch up
              * by sending bursts into the FC's finite command budget. */
             next+=(1+late/period)*period;
@@ -38,16 +45,17 @@ static void *fc_worker(void *arg)
         if(now>=slow) {
             static const uint16_t requests[12]={113,0x2002,111,113,0x2002,125,113,0x2002,0x2060,113,0x2002,105};
             static const uint16_t bf_requests[12]={150,130,111,150,130,125,150,130,44,150,130,105};
-            if(!bf || s->client.bf_custom_snapshot || !s->client.box_count) {
-                const uint16_t *table=bf?bf_requests:requests;
-                uint16_t cmd=s->client.box_count?table[turn++%12]:119;
-                if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
-            }
+            const uint16_t *table=bf?bf_requests:requests;
+            uint16_t cmd=s->client.box_count?table[turn++%12]:119;
+            if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
             slow+=(1+(now-slow)/100000)*100000;
         }
         if(now>=accel) {
+            unsigned period_us = msp_is_betaflight(&s->client) ? 25000 : 20000;
             if(!msp_is_betaflight(&s->client) && msp_send_request(&s->client,MSP_ACCEL_COMMAND))++s->stats.tx_errors;
-            accel+=(1+(now-accel)/20000)*20000;
+            else if(msp_is_betaflight(&s->client) && s->mission_enabled &&
+                    msp_send_mission_ctrl(&s->client, s->mission_mode))++s->stats.tx_errors;
+            accel+=(1+(now-accel)/period_us)*period_us;
         }
         int fd=s->client.fd;
         pthread_mutex_unlock(&s->mutex);
@@ -88,6 +96,14 @@ int fc_link_send_rc(FcLink *s,const uint16_t channels[8])
     pthread_mutex_lock(&s->mutex);
     int result=s->stop?-1:msp_set_raw_rc(&s->client,channels);
     pthread_mutex_unlock(&s->mutex);return result;
+}
+void fc_link_set_mission_mode(FcLink *s, int enabled, uint8_t mode)
+{
+    if (!s || !s->started) return;
+    pthread_mutex_lock(&s->mutex);
+    s->mission_enabled = !!enabled;
+    if (mode <= DRONE_FC_MODE_HOLD_DISARM) s->mission_mode = mode;
+    pthread_mutex_unlock(&s->mutex);
 }
 void fc_link_stop(FcLink *s,MspClient *final)
 {

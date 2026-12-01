@@ -46,12 +46,10 @@ make -C onboard all test arm
 
 最终构建零警告，HEX 每条记录校验通过，HEX 与 BIN 内容一致；最后一个 Flash 字节为 `0x08066ba4`，未越过实际 512 KiB。初始 SP `0x2001fff0`，复位向量 `0x080514e5` 与本版 ELF 的 `Reset_Handler` 一致。
 
-## 验证与当前硬件状态
+## 当前接入与验证边界
 
-机载端已适配 2026.6.x / API1.48 的版本号、状态尾部扩展和新增 `throttle_hover` 参数；非线性油门配置继续阻止自动控制。直接提取本版源码的四种角速度函数，与机载实现比较 420,420 个输入通过，同时修正了先前 KISS 曲线的比例错误。原生全套和 ARM 编译通过；PTY 串口集成测试通过约 100 Hz 快照 / 70 Hz RC（含中断、超时与恢复），这不是实机频率验收。
+机载端适配API1.48、状态扩展、throttle_hover参数和本版角速度映射；非线性油门配置继续阻止自动控制。当前接管为AUX2，主四通道掩码15、msp_override_failsafe=OFF，ARM与AUX仍由接收机控制。旧AUX4配置文件与4.5.1补丁已删除，不用于当前重建。
 
-此前 4.5.1 定制固件刷写后飞控 MSP 无响应；最新回读仍为 `api=unavailable`。本版尚未刷入飞控，尚未实测传感器、启动状态或实机通信频率。恢复连接需要物理 BOOT/复位，或 USB DFU 接口；当前 Windows 未枚举到 STM32/DFU USB 设备。
+当前完整状态以[定点说明](../../onboard/POSITION_HOLD.md)为准：最新实飞快照约100 Hz、自动RC约70 Hz，测距参考异常300 ms后自动停发，飞控约100 ms后使用接收机通道。该交还没有提供受控降落或油门平滑过渡，最新障碍物试飞出现快速下降，不能作为安全通过。
 
-跨 4.5.1 → 2026.6.2 不拼接旧 EEPROM。使用完整新固件并清除旧配置，从新默认配置启动；随后按需迁移 `work/betaflight-migration/fc-cli-backup.txt` 的有效 `diff all`，逐项核对新版参数和接管门禁。旧完整 Flash 备份 `work/betaflight-migration/betaflight-before.bin`（SHA256 `7aceda883122cef73b4d03a0e151631f509486a37762b6d2105ca350034ce68d`）继续保留。
-
-`companion.patch` 是历史 4.5.1 补丁，仅用于历史复现；重建新版使用上述带版本号的两个补丁。
+当前源码`work/betaflight-2026.6.2/`保留，供实际编码器/快照/接管回归与重建使用；旧迁移源码、诊断构建和历史验证日志已清理。重建不会刷写或改飞控配置，刷写须另按授权和门禁处理，不拼接跨版本EEPROM。

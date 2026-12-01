@@ -382,8 +382,11 @@ def shadow_pause_allowed(text):
     # Old runtimes exit before writing status when FC readback is missing.
     # Only the current process's own start record proves RC output was disabled;
     # another process's old log must never authorize stopping an active runtime.
+    # Recoverable runtimes can enable output after start: their old start event
+    # cannot prove the current state; require the live disarmed/manual status.
     start = starts.get(pid, {})
-    return start.get('mode') == 'policy' and start.get('output_enabled') == 0
+    return (start.get('mode') == 'policy' and start.get('output_enabled') == 0
+            and not start.get('output_initialization_version', 0))
 
 
 def first_frame_failure(client, channel, mode, reader_error):

@@ -24,6 +24,7 @@ typedef struct {
     float flow_rate_x_rad_s, flow_rate_y_rad_s;
     uint64_t range_received_ms;
     uint64_t received_ms;
+    uint64_t received_us;
     int range_valid;
     int valid;
 } Mtf02Sample;

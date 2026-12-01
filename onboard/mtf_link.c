@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE
 #include "mtf_link.h"
 #include <errno.h>
+#include <sched.h>
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
@@ -16,6 +17,11 @@ static uint64_t monotonic_us_now(void)
 static void *reader(void *arg)
 {
     MtfLink *link=arg;
+    /* Short 50 Hz UART I/O bursts run above camera processing when permitted. */
+    {
+        struct sched_param sp={.sched_priority=21};
+        (void)pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp);
+    }
     for (;;) {
         pthread_mutex_lock(&link->mutex);
         int stop=link->stop;

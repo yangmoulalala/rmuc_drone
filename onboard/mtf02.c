@@ -241,6 +241,7 @@ int mtf02_read(const Mtf02 *sensor, uint64_t now_ms,
     sample->valid = 0;
     sample->range_valid = 0;
     sample->received_ms = sensor->last_flow_received_ms;
+    sample->received_us = sensor->last_flow_received_us;
     sample->range_received_ms = sensor->last_range_received_ms;
     if (sensor->last_range_received_ms && now_ms >= sensor->last_range_received_ms &&
         now_ms - sensor->last_range_received_ms <= max_age_ms)

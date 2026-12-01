@@ -7,14 +7,28 @@
 
 #define POSITION_HOLD_ENGAGE_DELAY_MS 100
 #define POSITION_HOLD_READY_MS 300
+#define POSITION_HOLD_FLOW_DELAY_MS 37
+/* External roll/pitch damping uses delayed FC telemetry, outside BF's rate loop. */
+#define POSITION_HOLD_RP_GYRO_DAMPING_MIN 0.20f
+#define POSITION_HOLD_RP_GYRO_DAMPING_MAX 0.30f
 #define POSITION_HOLD_FLOW_GRACE_MS 300
-#define POSITION_HOLD_RANGE_GRACE_MS 200
-#define POSITION_HOLD_RAMP_DOWN_MS 1800
+/* Unresolved/absent range, rather than a confirmed surface step, starts landing. */
+#define POSITION_HOLD_HEIGHT_GRACE_MS 1000
+#define POSITION_HOLD_LANDING_RATE_M_S 0.25f
+#define POSITION_HOLD_ATTITUDE_PREDICTION_MS 40
 
 typedef enum {
     HOLD_TRACKING, HOLD_FLOW_GRACE, HOLD_ALTITUDE_ONLY, HOLD_RANGE_GRACE,
-    HOLD_RAMP_DOWN, HOLD_STOPPED, HOLD_HEIGHT_PREDICTING, HOLD_HEIGHT_UNCERTAIN
+    HOLD_RAMP_DOWN, HOLD_STOPPED, HOLD_HEIGHT_PREDICTING, HOLD_HEIGHT_UNCERTAIN,
+    HOLD_LANDING, HOLD_VELOCITY
 } HoldMode;
+
+/* Independent of vertical/landing mode: a bad absolute height reference does
+ * not by itself invalidate flow scaled by fresh distance to the current surface. */
+typedef enum {
+    HOLD_HORIZONTAL_LEVEL, HOLD_HORIZONTAL_POSITION,
+    HOLD_HORIZONTAL_GRACE, HOLD_HORIZONTAL_VELOCITY
+} HoldHorizontalMode;
 
 typedef struct {
     int active;
@@ -30,10 +44,37 @@ typedef struct {
     uint64_t last_range_ms;
     float height_target_m, height_m, vertical_speed_m_s, vertical_integral;
     float thrust_n;
+    /* Exact flow/gyro pair used by the horizontal estimator, for flight logs. */
+    uint64_t flow_used_ms;
+    float flow_gyro_rad_s[2];
+    float target_tilt_rad[2], requested_rates_rad_s[3];
+    float rp_gyro_damping;
+    /* GNC2.1-inspired online oscillation/lag monitor and 2nd-order horizontal LESO. */
+    float rate_lpf_rad_s[2];
+    int rate_lpf_init;
+    float osc_lag_idx;
+    float leso_vel_m_s[2];
+    float leso_dist_m_s2[2];
+    float leso_atilt_lpf[2];
+    int leso_init;
+    float control_attitude_deg[2], attitude_prediction_ms;
+    HoldHorizontalMode horizontal_mode;
+    const char *horizontal_reason;
+    uint64_t flow_ready_since_ms;
+    /* Diagnostic only: missing horizontal feedback does not request descent. */
+    uint64_t horizontal_unavailable_since_ms;
+    float horizontal_accel_m_s2[2];
+    int horizontal_config_fault;
     HoldMode mode;
     const char *reason;
     uint64_t last_step_ms, flow_bad_since_ms, range_bad_since_ms;
     int horizontal_latched, awaiting_flow_entry, range_fault, thrust_limited;
+    int landing_active, landed;
+    uint64_t landing_started_ms, landing_touchdown_since_ms;
+    uint64_t landing_range_ms;
+    float landing_range_m, landing_hover_force_n, landing_settle_force_n;
+    const char *landing_reason;
+    /* Vertical force captured on loss of height confidence (excludes tilt). */
     float recovery_thrust_n, target_vertical_speed_m_s;
     VerticalEstimator vertical;
 } PositionHold;
@@ -45,6 +86,11 @@ typedef struct {
     float last_height_m, vertical_speed_m_s;
     float velocity_north_m_s, velocity_east_m_s;
     float learned_hover_bias_m_s2;
+    /* Latest flow paired with its delayed gyro interval, without a wait queue. */
+    Mtf02Sample matched_flow;
+    float matched_gyro_rad_s[2], matched_velocity_m_s[2];
+    unsigned flow_pair_rejected;
+    uint64_t last_received_flow_ms;
 } HoldPrefilter;
 
 typedef struct {
@@ -73,6 +119,9 @@ void position_hold_sync_prefilter(PositionHold *hold, HoldPrefilter *pre,
                                   const Mtf02Sample *sample, uint64_t now_ms);
 
 void position_hold_reset(PositionHold *hold);
+/* Latches a descent while continuing ordinary mapped/safety-checked RC output.
+ * Attitude/gyro, FC communications and the output mapping must remain usable. */
+void position_hold_request_landing(PositionHold *hold, uint64_t now_ms, const char *reason);
 const char *position_hold_mode_name(const PositionHold *hold);
 int position_hold_step(PositionHold *hold, const Mtf02Sample *sample,
                        uint64_t now_ms, const MspClient *msp,

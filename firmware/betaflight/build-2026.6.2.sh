@@ -8,7 +8,7 @@ OUTPUT="$ROOT/onboard/build/betaflight-2026.6.2"
 TOOLS="$ROOT/.toolchains/betaflight"
 REV=e0b7bb01b17b21351057e9ead2d1ab39dd44fa16
 CONFIG_REV=3a406c5c30c20d7c3bc7dd5ed547cca961baf0a9
-mkdir -p "$ROOT/work" "$OUTPUT" "$TOOLS" "$ROOT/work/betaflight-migration/downloads"
+mkdir -p "$ROOT/work" "$OUTPUT" "$TOOLS" "$TOOLS/downloads"
 if [[ ! -d "$SOURCE/.git" ]]; then
     git clone --depth 1 --branch 2026.6.2 https://github.com/betaflight/betaflight.git "$SOURCE"
 fi
@@ -26,7 +26,7 @@ apply_once "$SOURCE" "$ROOT/firmware/betaflight/companion-2026.6.2.patch"
 apply_once "$SOURCE/src/config" "$ROOT/firmware/betaflight/board-2026.6.2.patch"
 SDK="$TOOLS/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi"
 if [[ ! -f "$SDK/.installed" ]]; then
-    make -C "$SOURCE" arm_sdk_install TOOLS_DIR="$TOOLS" DL_DIR="$ROOT/work/betaflight-migration/downloads"
+    make -C "$SOURCE" arm_sdk_install TOOLS_DIR="$TOOLS" DL_DIR="$TOOLS/downloads"
 fi
 [[ $("$SDK/bin/arm-none-eabi-gcc" -dumpversion) == 13.3.1 ]]
 # STM32G474 uses the bundled HAL; avoid hydrating SDKs for unrelated MCUs.

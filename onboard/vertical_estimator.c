@@ -4,7 +4,7 @@
 
 #define VERTICAL_GATE_M 0.14f
 #define VERTICAL_JUMP_STEP_M 0.12f
-#define VERTICAL_MIN_TERRAIN_RANGE_M 0.20f
+#define VERTICAL_MIN_TERRAIN_RANGE_M 0.08f
 #define VERTICAL_TERRAIN_COHERENCE_M 0.06f
 #define VERTICAL_TERRAIN_MIN_SAMPLES 11u
 #define VERTICAL_TERRAIN_MIN_MS 200u
@@ -77,7 +77,8 @@ int vertical_estimator_update(VerticalEstimator *e, const MspClient *m, uint64_t
         float innovation_change = residual - e->innovation_m;
         e->innovation_m = residual;
         float coast_s = now > e->corrected_ms ? (now - e->corrected_ms) * 0.001f : 0.0f;
-        float gate = VERTICAL_GATE_M + 0.35f * clip(coast_s - 0.04f, 0.0f, 1.0f);
+        float gate = VERTICAL_GATE_M + (e->in_jump ? 0.0f :
+                     0.35f * clip(coast_s - 0.04f, 0.0f, 1.0f));
 
         if (was_uncertain) {
             /* After >1s without valid range, require 3 consistent readings
@@ -110,8 +111,9 @@ int vertical_estimator_update(VerticalEstimator *e, const MspClient *m, uint64_t
                    (e->in_jump || fabsf(innovation_change) > VERTICAL_JUMP_STEP_M)) {
             e->in_jump = 1;
             ++e->rejected_ranges;
-            /* Close-range (<20cm) sudden jumps (e.g. Flight 7 824->116mm) are
-             * rejected as transient occlusions/outliers, never rebased as ground. */
+            /* A valid close surface can be the roof of a passing vehicle.
+             * Require the same coherent plateau as any other surface; a brief
+             * close return still cannot rebase the aircraft estimate. */
             if (range < VERTICAL_MIN_TERRAIN_RANGE_M) {
                 e->candidate_count = 0;
                 e->reason = "range_outlier";

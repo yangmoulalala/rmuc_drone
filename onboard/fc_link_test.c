@@ -15,7 +15,7 @@
 typedef struct { uint16_t cmd,len; uint8_t data[32]; } Request;
 typedef struct { uint64_t ready; unsigned n; uint8_t data[256]; } Response;
 typedef struct {
-    int fd,stop,drop,bf;
+    int fd,stop,drop,warmup;
     pthread_mutex_t mutex;
     unsigned snapshots,rc,slow,accels,max_queue;
 } Emulator;
@@ -80,28 +80,11 @@ static void *emulate(void *arg)
          * even when this test thread is descheduled by the camera process.
          * The production UART worker deliberately skips missed host slots. */
         while(now>=next) {
-            uint64_t service=next;next+=e->bf?10000:4000; /* one command per virtual service */
+            uint64_t service=next;next+=4000; /* one command per virtual service */
             if(head<tail) {
                 Request *q=&queue[head++%128];
                 uint8_t payload[128]={0};unsigned n=0;
-                if(e->bf && q->cmd==MSP_BF_MULTIPLE) {
-                    assert(q->len==2 || q->len==3);++e->snapshots;
-                    if(drop)continue;
-                    payload[0]=6;payload[7]=18;payload[14]=1;n=26;
-                    if(q->len==3) {
-                        unsigned z=0;++e->slow;
-                        switch(q->data[2]) {
-                        case 150:z=23;break;
-                        case 130:z=11;break;
-                        case 111:z=23;break;
-                        case 125:z=5;break;
-                        case 44:z=37;break;
-                        case 105:z=16;break;
-                        default:assert(0);
-                        }
-                        payload[n++]=z;n+=z;
-                    }
-                } else if(q->cmd==MSP2_DRONE_STATE_SNAPSHOT) {
+                if(q->cmd==MSP2_DRONE_STATE_SNAPSHOT) {
                     assert(q->len==4);++e->snapshots;
                     if(drop) {
                         /* Even complete legacy replies cannot freshen state. */
@@ -109,7 +92,7 @@ static void *emulate(void *arg)
                         output[ot++%128]=encode(102,payload,18);
                         goto transmit;
                     }
-                    n=36;payload[0]=2;payload[1]=3;
+                    n=36;payload[0]=2;payload[1]=(e->warmup && e->snapshots==1)?1:3;
                     put32(payload+2,(uint32_t)service);put32(payload+6,1500);put32(payload+10,500);
                     put32(payload+20,1000);memcpy(payload+32,q->data,4);
                 } else if(q->cmd==MSP_ACCEL_COMMAND) {
@@ -120,7 +103,7 @@ static void *emulate(void *arg)
                     Response ack={.n=6,.data={'$','M','>',0,200,200}};
                     output[ot++%128]=ack;goto transmit;
                 } else {
-                    assert(q->cmd!=102 && q->cmd!=108);++e->slow;
+                    assert(q->cmd!=102 && q->cmd!=108 && q->cmd!=MSP_BF_MULTIPLE);++e->slow;
                     if(q->cmd==150){n=23;payload[6]=16;}
                     else if(q->cmd==130){n=11;payload[0]=1;payload[9]=0x40;payload[10]=1;}
                     else if(q->cmd==44)n=37;
@@ -160,7 +143,7 @@ int main(int argc,char **argv)
 {
     int bf=argc==2 && !strcmp(argv[1],"--betaflight");
     int custom=argc==2 && !strcmp(argv[1],"--betaflight-custom");
-    unsigned hz=bf?MSP_BF_RC_HZ:70,feedback_hz=bf?MSP_BF_FEEDBACK_HZ:100;
+    unsigned hz=70,feedback_hz=FC_FEEDBACK_HZ;
     int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
     for(int i=0;i<2;++i)assert(fcntl(pair[i],F_SETFL,O_NONBLOCK)==0);
     MspClient initial={.fd=pair[0],.box_count=5,.box_ids={0,1,2,27,50}};
@@ -168,7 +151,7 @@ int main(int argc,char **argv)
         initial.api_major=1;initial.api_minor=46;
         if(custom){initial.fc_major=26;initial.fc_minor=6;initial.fc_patch=2;initial.api_minor=48;}}
     FcLink link;FcLinkStats stats;MspClient m;
-    Emulator e={.fd=pair[1],.bf=bf};assert(!pthread_mutex_init(&e.mutex,NULL));pthread_t fc;
+    Emulator e={.fd=pair[1],.warmup=bf};assert(!pthread_mutex_init(&e.mutex,NULL));pthread_t fc;
     assert(!pthread_create(&fc,NULL,emulate,&e));assert(!fc_link_start(&link,&initial));
     uint16_t channels[8]={1500,1500,1000,1500,1000,1000,1000,1000};
     uint64_t start=us();unsigned controls=0;
@@ -188,7 +171,7 @@ int main(int argc,char **argv)
         m.snapshot_requests,m.snapshot_count,m.snapshot_rejected,m.snapshot_timeouts,stats.io_errors);fflush(stdout);fflush(stdout);
     assert(feedback>feedback_hz*.94f && feedback<feedback_hz*1.03f && control>hz*.97f && control<hz*1.03f);
     assert(m.imu_count==m.attitude_count && m.snapshot_count==m.imu_count && m.gyro_history_count==32);
-    if(bf || custom)assert(!m.accel_valid && !m.accel_count);
+    if(bf || custom)assert(m.bf_custom_snapshot && !m.accel_valid && !m.accel_count);
     else assert(m.accel_valid && m.accel_count>85 && m.accel_count<105 && fabsf(m.accel_up_m_s2)<.01f);
     unsigned before=m.snapshot_count;
     until(us()+300000);fc_link_read(&link,&m,&stats);
@@ -197,7 +180,7 @@ int main(int argc,char **argv)
     until(us()+50000);fc_link_read(&link,&m,&stats);
     uint64_t last=m.last_imu_ms;before=m.snapshot_count;
     until(us()+140000);fc_link_read(&link,&m,&stats);
-    assert(m.snapshot_count==before && m.last_imu_ms==last && (bf?m.bf_multi_timeouts>=1:m.snapshot_timeouts>=5));
+    assert(m.snapshot_count==before && m.last_imu_ms==last && m.snapshot_timeouts>=5);
     struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
     assert(control_block_reason(&m,5,now,1)!=NULL);
     pthread_mutex_lock(&e.mutex);e.drop=0;pthread_mutex_unlock(&e.mutex);

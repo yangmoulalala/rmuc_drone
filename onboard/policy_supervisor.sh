@@ -45,19 +45,23 @@ while :; do
         --target-width 0.135 --target-height 0.125 >/tmp/drone-policy.stderr 2>&1 &
     child=$!
     echo "$child" > "$PIDFILE"
-    last_frame=0
+    last_heartbeat=0
     stale=0
     while kill -0 "$child" 2>/dev/null; do
         sleep 2
         frame=0
+        ticks=
         if [ -r /tmp/drone-policy.status ]; then
             while IFS='=' read -r key value; do
-                case "$key" in frame) frame=$value;; esac
+                case "$key" in frame) frame=$value;; control_ticks) ticks=$value;; esac
             done < /tmp/drone-policy.status
         fi
-        if [ "$frame" != 0 ] && [ "$frame" != "$last_frame" ]; then
+        # Control remains alive during camera-fault landing. Old runtimes
+        # without control_ticks retain the frame heartbeat for rollback.
+        heartbeat=${ticks:-$frame}
+        if [ "$heartbeat" != 0 ] && [ "$heartbeat" != "$last_heartbeat" ]; then
             stale=0
-            last_frame=$frame
+            last_heartbeat=$heartbeat
         else
             stale=$((stale+2))
         fi

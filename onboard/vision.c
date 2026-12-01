@@ -208,7 +208,7 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         if(!mask_buf[start]) continue;
         int x0=x,x1=x,y0=y,y1=y;
         unsigned head=0,tail=0;
-        float sx=0,sy=0,sxx=0,syy=0,sxy=0,sum=0;
+        float sx=0,sy=0,sxx=0,syy=0,sxy=0,sw=0,sum=0;
         float cx,cy,a,b,c,angle,major,minor,length,width,purple=0;
         float t0=1e9f,t1=-1e9f,w0=1e9f,w1=-1e9f,vx,vy;
         Lamp lamp;
@@ -216,7 +216,9 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         while(head<tail) {
             int q=(int)queue_buf[head++],px=q%VISION_WIDTH,py=q/VISION_WIDTH,k;
             int neighbors[4]={q-1,q+1,q-VISION_WIDTH,q+VISION_WIDTH};
-            ++n; sx+=px; sy+=py; sxx+=px*px; syy+=py*py; sxy+=px*py;
+            float wt=1.0f+fmaxf(0.0f,(float)p[q]-180.0f);
+            ++n; sw+=wt; sx+=wt*px; sy+=wt*py;
+            sxx+=wt*px*px; syy+=wt*py*py; sxy+=wt*px*py;
             sum+=p[q]; hot+=p[q]>=235;
             if(px<x0)x0=px;
             if(px>x1)x1=px;
@@ -235,9 +237,9 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             continue;
         /* Keep a near-white core requirement, but do not make saturation a
          * fraction of component area: distant lamps occupy only a few cells. */
-        if(sum/n<205.0f || hot<2) continue;
-        cx=sx/n; cy=sy/n;
-        a=fmaxf(0.0f,sxx/n-cx*cx); c=fmaxf(0.0f,syy/n-cy*cy); b=sxy/n-cx*cy;
+        if(sum/n<205.0f || hot<2 || sw<=0.0f) continue;
+        cx=sx/sw; cy=sy/sw;
+        a=fmaxf(0.0f,sxx/sw-cx*cx); c=fmaxf(0.0f,syy/sw-cy*cy); b=sxy/sw-cx*cy;
         major=(a+c+sqrtf((a-c)*(a-c)+4*b*b))*0.5f;
         minor=fmaxf(0.0f,a+c-major);
         length=sqrtf(12.0f*major+1.0f); width=sqrtf(12.0f*minor+1.0f);
@@ -270,9 +272,11 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             lamp.quad[2*i+1]=cy+t*vy+w*vx;
         }
         for(i=0;i<2;++i){
-            float t=i?t1:t0,w=(w0+w1)*0.5f;
-            lamp.ends[2*i]=cx+t*vx-w*vy;
-            lamp.ends[2*i+1]=cy+t*vy+w*vx;
+            /* Center lamp endpoints on the luma-weighted subpixel centerline (w=0)
+             * rather than the integer midpoint of the binary mask boundaries. */
+            float t=i?t1:t0;
+            lamp.ends[2*i]=cx+t*vx;
+            lamp.ends[2*i+1]=cy+t*vy;
         }
         if(count<32) lamps[count++]=lamp;
         else {
@@ -368,17 +372,26 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
         if(!point_mask[start])continue;
         unsigned head=0,tail=0;
         int x0=CW,y0=CH,x1=0,y1=0,peak=0,purple=0,hot=0;
-        float sx=0,sy=0,sum=0;
+        float sx=0,sy=0,sw=0,sum=0;
         point_mask[start]=0;queue_buf[tail++]=(uint32_t)start;
         while(head<tail) {
             int q=(int)queue_buf[head++],x=q%CW,y=q/CW;
             int at=2*y*VISION_WIDTH+2*x;
-            int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
+            int y00=p[at],y01=p[at+1],y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
+            int yy=(y00+y01+y10+y11)/4;
             int uv=PIXELS+y*VISION_WIDTH+2*x;
             purple+=yy>=65 && ((p[uv]>=145 && p[uv+1]>=105 && p[uv]-p[uv+1]>=15) ||
                                (p[uv]<=120 && p[uv+1]-p[uv]>=50));
             hot+=yy>=235;
-            sx+=2*x+.5f;sy+=2*y+.5f;sum+=yy;
+            /* Full-resolution luma-weighted subpixel centroid inside the 2x2 cell
+             * reduces quantization jitter and fringe asymmetry on distant blobs. */
+            float w00=fmaxf(1.0f,(float)y00-55.0f),w01=fmaxf(1.0f,(float)y01-55.0f);
+            float w10=fmaxf(1.0f,(float)y10-55.0f),w11=fmaxf(1.0f,(float)y11-55.0f);
+            float cw=w00+w01+w10+w11;
+            sw+=cw;
+            sx+=(w00+w10)*(2*x)+(w01+w11)*(2*x+1);
+            sy+=(w00+w01)*(2*y)+(w10+w11)*(2*y+1);
+            sum+=yy;
             if(yy>peak)peak=yy;
             if(x<x0)x0=x;
             if(x>x1)x1=x;
@@ -392,10 +405,10 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
             }
         }
         if(tail<2 || tail>32 || purple<1 || (purple<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
-           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<100)continue;
+           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<100 || sw<=0.0f)continue;
         /* Overflow is ambiguous, rather than silently losing a competing pair. */
         if(count==32)return 0;
-        blobs[count++]=(Blob){sx/tail,sy/tail,sum/tail,(int)tail};
+        blobs[count++]=(Blob){sx/sw,sy/sw,sum/tail,(int)tail};
     }
     for(int i=0;i<count;++i)for(int j=i+1;j<count;++j) {
         Blob *a=&blobs[i],*b=&blobs[j];

@@ -40,6 +40,11 @@ def main():
     assert not shadow_pause_allowed('runtime_owners=123\n' + disabled.replace(':0}', ':1}'))
     ready = 'runtime_owners=123\npid=123\nmode=policy\narmed=0\noverride_active=0\n'
     assert shadow_pause_allowed(ready)
+    recoverable = disabled.replace(':0}', ':0,"output_initialization_version":2}')
+    assert not shadow_pause_allowed('runtime_owners=123\n' + recoverable)
+    assert shadow_pause_allowed(ready + recoverable)
+    assert not shadow_pause_allowed(ready.replace('armed=0','armed=1') + recoverable)
+
     assert not shadow_pause_allowed(ready.replace('armed=0', 'armed=1') + disabled)
     assert not shadow_pause_allowed(ready.replace('override_active=0', 'override_active=1') + disabled)
     print('Shadow camera handoff accepts confirmed disabled output; rejects armed, takeover, unknown and stale owners PASS')

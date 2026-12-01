@@ -1,5 +1,179 @@
+diff --git a/src/main/fc/core.c b/src/main/fc/core.c
+index 390006d..ac2eb20 100644
+--- a/src/main/fc/core.c
++++ b/src/main/fc/core.c
+@@ -158,7 +158,35 @@ int16_t magHold;
+ static FAST_DATA_ZERO_INIT uint8_t pidUpdateCounter;
+ 
+ static bool crashFlipModeActive = false;
++static uint8_t droneCompanionMode = 0;
++static timeUs_t droneCompanionCmdUs = 0;
++static timeUs_t droneCompanionDwellUs = 0;
++static bool droneCompanionOwnedCrashFlip = false;
+ static timeUs_t disarmAt;     // Time of automatic disarm when "Don't spin the motors when armed" is enabled and auto_disarm_delay is nonzero
++
++static bool droneCompanionInterlockActive(timeUs_t currentTimeUs)
++{
++    return IS_RC_MODE_ACTIVE(BOXARM) && IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) &&
++           !failsafeIsActive() && droneCompanionCmdUs != 0 &&
++           cmpTimeUs(currentTimeUs, droneCompanionCmdUs) < 500000;
++}
++
++void droneCompanionSetMode(uint8_t mode, timeUs_t currentTimeUs)
++{
++    if (mode <= 2) {
++        droneCompanionMode = mode;
++        droneCompanionCmdUs = currentTimeUs;
++    }
++}
++
++uint8_t droneCompanionStatusFlags(timeUs_t currentTimeUs)
++{
++    const bool ok = droneCompanionInterlockActive(currentTimeUs);
++    return (crashFlipModeActive ? 2 : 0) |
++           ((ok && droneCompanionMode == 2) ? 4 : 0) |
++           (ok ? 8 : 0) |
++           (ARMING_FLAG(ARMED) ? 16 : 0);
++}
+ static int lastArmingDisabledReason = 0;
+ static timeUs_t lastDisarmTimeUs;
+ static int tryingToArm = ARMING_DELAYED_DISARMED;
+@@ -287,16 +315,31 @@ static bool accNeedsCalibration(void)
+ 
+ void updateArmingStatus(void)
+ {
++    const timeUs_t companionNowUs = micros();
++    const bool companionOk = droneCompanionInterlockActive(companionNowUs);
++    if (!companionOk) {
++        droneCompanionMode = 0;
++    }
+ 
+     if (ARMING_FLAG(ARMED)) {
+         LED0_ON;
+ 
++        if (companionOk && (droneCompanionMode == 2 ||
++                            (droneCompanionMode == 1 && !crashFlipModeActive))) {
++            droneCompanionDwellUs = companionNowUs;
++            disarm(DISARM_REASON_CRASHFLIP);
++            return;
++        }
++
+ #ifdef USE_DSHOT
+ // --- handle crashFlip behaviours while armed ---
+ if (crashFlipModeActive) {
+-    if (!IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
+-        // Pilot has reverted the crash flip switch while crashflip is active and craft is  armed
+-        if (!mixerConfig()->crashflip_auto_rearm) {
++    if (!IS_RC_MODE_ACTIVE(BOXCRASHFLIP) && !(companionOk && droneCompanionMode == 1)) {
++        if (droneCompanionOwnedCrashFlip) {
++            droneCompanionOwnedCrashFlip = false;
++            droneCompanionDwellUs = companionNowUs;
++            disarm(DISARM_REASON_CRASHFLIP);
++        } else if (!mixerConfig()->crashflip_auto_rearm) {
+             // we are in manual re-arm mode:  block arming until manual re-arm:
+             setArmingDisabled(ARMING_DISABLED_CRASHFLIP); // block tryArm() until user disarms manually
+             clearWasLastDisarmUserRequested();
+@@ -386,12 +429,21 @@ if (crashFlipModeActive) {
+             unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
+         }
+ 
+-        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
++        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP) && !(companionOk && droneCompanionMode == 1)) {
+             setArmingDisabled(ARMING_DISABLED_ANGLE);
+         } else {
+             unsetArmingDisabled(ARMING_DISABLED_ANGLE);
+         }
+ 
++        if (companionOk && droneCompanionDwellUs != 0 &&
++            cmpTimeUs(companionNowUs, droneCompanionDwellUs) >= 150000) {
++            unsetArmingDisabled(ARMING_DISABLED_CRASHFLIP);
++            unsetArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
++#ifdef USE_RUNAWAY_TAKEOFF
++            unsetArmingDisabled(ARMING_DISABLED_RUNAWAY_TAKEOFF);
++#endif
++        }
++
+ #if defined(USE_LATE_TASK_STATISTICS)
+         if ((getCpuPercentageLate() > schedulerConfig()->cpuLatePercentageLimit)) {
+             setArmingDisabled(ARMING_DISABLED_LOAD);
+@@ -481,10 +533,35 @@ if (crashFlipModeActive) {
+                  && !flight3DConfig()->switched_mode3d
+                  && !(getArmingDisableFlags() & ~(ARMING_DISABLED_ARM_SWITCH | ARMING_DISABLED_THROTTLE));
+ 
++            /* Allow companion-managed auto-turtle / re-arm while human BOXARM+OVERRIDE stays ON,
++             * ONLY if no real safety blocker (failsafe/rxloss/calibrating/dshot/paralyze/etc.) is active. */
++            const armingDisableFlags_e companionRecoverableMask =
++                ARMING_DISABLED_ARM_SWITCH | ARMING_DISABLED_ANGLE |
++                ARMING_DISABLED_THROTTLE | ARMING_DISABLED_CRASHFLIP |
++                ARMING_DISABLED_CRASH_DETECTED
++#ifdef USE_RUNAWAY_TAKEOFF
++                | ARMING_DISABLED_RUNAWAY_TAKEOFF
++#endif
++                ;
++            const armingDisableFlags_e companionClearMask =
++                ARMING_DISABLED_ARM_SWITCH | ARMING_DISABLED_CRASHFLIP |
++                ARMING_DISABLED_CRASH_DETECTED
++#ifdef USE_RUNAWAY_TAKEOFF
++                | ARMING_DISABLED_RUNAWAY_TAKEOFF
++#endif
++                ;
++            bool ignoreCompanion = companionOk && !(getArmingDisableFlags() & ~companionRecoverableMask);
++            if (companionOk && droneCompanionMode != 2 &&
++                (droneCompanionDwellUs == 0 || cmpTimeUs(companionNowUs, droneCompanionDwellUs) >= 150000) &&
++                !(getArmingDisableFlags() & ~companionClearMask)) {
++                unsetArmingDisabled(ARMING_DISABLED_ARM_SWITCH);
++            }
++
+             // If arming is disabled and the ARM switch is on
+             if (isArmingDisabled()
+                 && !ignoreGyro
+                 && !ignoreThrottle
++                && !ignoreCompanion
+                 && IS_RC_MODE_ACTIVE(BOXARM)) {
+                 setArmingDisabled(ARMING_DISABLED_ARM_SWITCH);
+             } else if (!IS_RC_MODE_ACTIVE(BOXARM)) {
+@@ -569,6 +646,15 @@ void tryArm(void)
+     updateArmingStatus();
+     // set or clear armingDisabled flags, while arming is requested, whether armed or disarmed,
+ 
++    const timeUs_t companionTryNowUs = micros();
++    const bool companionTryOk = droneCompanionInterlockActive(companionTryNowUs);
++    if (companionTryOk && droneCompanionMode == 2) {
++        return;
++    }
++    if (companionTryOk && droneCompanionDwellUs != 0 &&
++        cmpTimeUs(companionTryNowUs, droneCompanionDwellUs) < 150000) {
++        return;
++    }
+ 
+     if (!isArmingDisabled()) {
+         if (ARMING_FLAG(ARMED)) {
+@@ -605,7 +691,9 @@ if (isMotorProtocolDshot()) {
+     }
+     #endif
+ 
+-    crashFlipModeActive = IS_RC_MODE_ACTIVE(BOXCRASHFLIP);
++    crashFlipModeActive = IS_RC_MODE_ACTIVE(BOXCRASHFLIP) || (companionTryOk && droneCompanionMode == 1);
++    droneCompanionOwnedCrashFlip = !IS_RC_MODE_ACTIVE(BOXCRASHFLIP) && (companionTryOk && droneCompanionMode == 1);
++    droneCompanionDwellUs = 0;
+     setMotorSpinDirection(crashFlipModeActive ? DSHOT_CMD_SPIN_DIRECTION_REVERSED : DSHOT_CMD_SPIN_DIRECTION_NORMAL);
+ }
+ #endif // USE_DSHOT
+diff --git a/src/main/fc/core.h b/src/main/fc/core.h
+index 63d6624..35fb8ef 100644
+--- a/src/main/fc/core.h
++++ b/src/main/fc/core.h
+@@ -88,6 +88,8 @@ void taskFiltering(timeUs_t currentTimeUs);
+ void taskMainPidLoop(timeUs_t currentTimeUs);
+ 
+ bool isCrashFlipModeActive(void);
++void droneCompanionSetMode(uint8_t mode, timeUs_t currentTimeUs);
++uint8_t droneCompanionStatusFlags(timeUs_t currentTimeUs);
+ int8_t calculateThrottlePercent(void);
+ uint8_t calculateThrottlePercentAbs(void);
+ bool areSticksActive(uint8_t stickPercentLimit);
 diff --git a/src/main/fc/tasks.c b/src/main/fc/tasks.c
-index dfc46d3..540e4b4 100644
+index dfc46d3..5a0d960 100644
 --- a/src/main/fc/tasks.c
 +++ b/src/main/fc/tasks.c
 @@ -521,7 +521,7 @@ void tasksInit(void)
@@ -7,50 +181,129 @@ index dfc46d3..540e4b4 100644
  
      setTaskEnabled(TASK_SERIAL, true);
 -    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(serialConfig()->serial_update_rate_hz));
-+    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(MAX(250, serialConfig()->serial_update_rate_hz)));
++    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(MAX(500, serialConfig()->serial_update_rate_hz)));
  
      const bool useBatteryVoltage = batteryConfig()->voltageMeterSource != VOLTAGE_METER_NONE;
      setTaskEnabled(TASK_BATTERY_VOLTAGE, useBatteryVoltage);
 diff --git a/src/main/flight/imu.c b/src/main/flight/imu.c
-index 103f8f1..a4aa4ef 100644
+index 103f8f1..3a4636f 100644
 --- a/src/main/flight/imu.c
 +++ b/src/main/flight/imu.c
-@@ -792,6 +792,9 @@ static int calculateThrottleAngleCorrection(void)
+@@ -792,6 +792,79 @@ static int calculateThrottleAngleCorrection(void)
      return lrintf(throttleAngleValue * sin_approx(angle / (900.0f * M_PIf / 2.0f)));
  }
  
 +static timeUs_t droneAttitudeUpdateUs;
++static timeUs_t dronePreAccUpdateUs;
++static float dronePreAccFiltG[XYZ_AXIS_COUNT];
++static int16_t droneAccelMillig[XYZ_AXIS_COUNT];
++static uint16_t droneImpactPeakMillig;
++static timeUs_t droneImpactPeakUs;
++static uint16_t droneFwdDecelPeakMillig;
++static timeUs_t droneFwdDecelPeakUs;
++static uint16_t droneJerkPeakDeciGs;
++static timeUs_t droneJerkPeakUs;
++static bool droneAccelValid;
++
 +timeUs_t imuDroneLastUpdateUs(void) { return droneAttitudeUpdateUs; }
++
++/* Called at full accUpdate() rate (~1 kHz) BEFORE the 25 Hz attitude PT2 LPF
++ * so sharp 5..20 ms hard-target impact pulses are never smeared away. */
++void imuDroneSamplePreFilterAccel(timeUs_t currentTimeUs, const vector3_t *accAdc, float inv1g)
++{
++    if (!accAdc || inv1g <= 0.0f) {
++        return;
++    }
++    /* ~120 Hz 1-pole PT1 rejects single-sample EMI while preserving >=85% of 10 ms impacts */
++    const float alpha = droneAccelValid ? 0.35f : 1.0f;
++    float lin[XYZ_AXIS_COUNT];
++    float linSq = 0.0f;
++    for (int i = 0; i < XYZ_AXIS_COUNT; ++i) {
++        const float rawG = accAdc->v[i] * inv1g;
++        dronePreAccFiltG[i] += alpha * (rawG - dronePreAccFiltG[i]);
++        droneAccelMillig[i] = (int16_t)lrintf(constrainf(dronePreAccFiltG[i] * 1000.0f, -32000.0f, 32000.0f));
++        lin[i] = dronePreAccFiltG[i] - rMat.m[NWU_U][i];
++        linSq += lin[i] * lin[i];
++    }
++    const uint16_t linMg = (uint16_t)lrintf(constrainf(sqrtf(linSq) * 1000.0f, 0.0f, 65000.0f));
++    if ((uint32_t)(currentTimeUs - droneImpactPeakUs) > 120000 || linMg >= droneImpactPeakMillig) {
++        droneImpactPeakMillig = linMg;
++        droneImpactPeakUs = currentTimeUs;
++    }
++    /* Body +X is nose forward; hard frontal wall impact produces strong negative lin[X]. */
++    const float fwdDecelG = -lin[X];
++    const uint16_t fwdMg = fwdDecelG > 0.0f ?
++        (uint16_t)lrintf(constrainf(fwdDecelG * 1000.0f, 0.0f, 65000.0f)) : 0;
++    if ((uint32_t)(currentTimeUs - droneFwdDecelPeakUs) > 120000 || fwdMg >= droneFwdDecelPeakMillig) {
++        droneFwdDecelPeakMillig = fwdMg;
++        droneFwdDecelPeakUs = currentTimeUs;
++    }
++    dronePreAccUpdateUs = currentTimeUs;
++    droneAccelValid = true;
++}
++
++bool imuDroneGetImpactTelemetry(timeUs_t currentTimeUs, int16_t accelMillig[3],
++                                uint16_t *impactPeakMillig, uint16_t *forwardDecelPeakMillig,
++                                uint16_t *jerkPeakDeciGs)
++{
++    const bool fresh = droneAccelValid && dronePreAccUpdateUs &&
++                       (uint32_t)(currentTimeUs - dronePreAccUpdateUs) <= 100000;
++    for (int i = 0; i < XYZ_AXIS_COUNT; ++i) {
++        accelMillig[i] = fresh ? droneAccelMillig[i] : 0;
++    }
++    if (impactPeakMillig) {
++        *impactPeakMillig = (fresh && (uint32_t)(currentTimeUs - droneImpactPeakUs) <= 120000) ?
++                            droneImpactPeakMillig : 0;
++    }
++    if (forwardDecelPeakMillig) {
++        *forwardDecelPeakMillig = (fresh && (uint32_t)(currentTimeUs - droneFwdDecelPeakUs) <= 120000) ?
++                                  droneFwdDecelPeakMillig : 0;
++    }
++    if (jerkPeakDeciGs) {
++        *jerkPeakDeciGs = (fresh && (uint32_t)(currentTimeUs - droneJerkPeakUs) <= 120000) ?
++                          droneJerkPeakDeciGs : 0;
++    }
++    return fresh;
++}
 +
  void imuUpdateAttitude(timeUs_t currentTimeUs)
  {
      if (sensors(SENSOR_ACC) && acc.isAccelUpdatedAtLeastOnce) {
-@@ -804,6 +807,7 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
+@@ -804,6 +877,12 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
          imuUpdated = false;
  #endif
          imuCalculateEstimatedAttitude(currentTimeUs);
 +        droneAttitudeUpdateUs = currentTimeUs;
++        const uint16_t jerkDeci = (uint16_t)lrintf(constrainf(acc.jerkMagnitude * 10.0f, 0.0f, 65000.0f));
++        if ((uint32_t)(currentTimeUs - droneJerkPeakUs) > 120000 || jerkDeci >= droneJerkPeakDeciGs) {
++            droneJerkPeakDeciGs = jerkDeci;
++            droneJerkPeakUs = currentTimeUs;
++        }
          IMU_UNLOCK;
  
          // Update the throttle correction for angle and supply it to the mixer
 diff --git a/src/main/flight/imu.h b/src/main/flight/imu.h
-index 337babc..2eb15f8 100644
+index 337babc..d440346 100644
 --- a/src/main/flight/imu.h
 +++ b/src/main/flight/imu.h
-@@ -80,6 +80,7 @@ float getSinPitchAngle(void);
+@@ -80,6 +80,11 @@ float getSinPitchAngle(void);
  float getCosTiltAngle(void);
  void getQuaternion(quaternion_t * q);
  void imuUpdateAttitude(timeUs_t currentTimeUs);
 +timeUs_t imuDroneLastUpdateUs(void);
++void imuDroneSamplePreFilterAccel(timeUs_t currentTimeUs, const vector3_t *accAdc, float inv1g);
++bool imuDroneGetImpactTelemetry(timeUs_t currentTimeUs, int16_t accelMillig[3],
++                                uint16_t *impactPeakMillig, uint16_t *forwardDecelPeakMillig,
++                                uint16_t *jerkPeakDeciGs);
  
  void imuInit(void);
  
 diff --git a/src/main/msp/drone_state_snapshot.h b/src/main/msp/drone_state_snapshot.h
 new file mode 100644
-index 0000000..816cd9c
+index 0000000..c3b6a3c
 --- /dev/null
 +++ b/src/main/msp/drone_state_snapshot.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,67 @@
 +/* Private RV1103 companion protocol. See docs/development/drone-state-snapshot.md. */
 +#pragma once
 +
@@ -58,6 +311,17 @@ index 0000000..816cd9c
 +
 +#define DRONE_STATE_SNAPSHOT_VERSION 2
 +#define DRONE_STATE_SNAPSHOT_SIZE 36
++#define DRONE_MISSION_STATE_VERSION 1
++#define DRONE_MISSION_STATE_SIZE 18
++
++#ifndef DRONE_FC_MODE_DEFINED
++#define DRONE_FC_MODE_DEFINED
++typedef enum {
++    DRONE_FC_MODE_NORMAL = 0,
++    DRONE_FC_MODE_CRASHFLIP = 1,
++    DRONE_FC_MODE_HOLD_DISARM = 2,
++} droneFcMissionMode_e;
++#endif
 +
 +typedef struct {
 +    uint32_t requestId;
@@ -68,6 +332,15 @@ index 0000000..816cd9c
 +    int16_t attitudeDecideg[3];
 +    int32_t gyroMillidegS[3];
 +} droneStateSnapshot_t;
++
++typedef struct {
++    uint8_t flags;
++    int16_t accelMillig[3];
++    uint16_t impactPeakMillig;
++    uint16_t forwardDecelPeakMillig;
++    uint16_t jerkPeakDeciGs;
++    uint32_t timeUs;
++} droneMissionState_t;
 +
 +/* Explicit serialization avoids native struct padding and ABI differences. */
 +static inline void droneStateSnapshotWrite(sbuf_t *dst, const droneStateSnapshot_t *snapshot)
@@ -85,8 +358,21 @@ index 0000000..816cd9c
 +    }
 +    sbufWriteU32(dst, snapshot->requestId);
 +}
++
++static inline void droneMissionStateWrite(sbuf_t *dst, const droneMissionState_t *state)
++{
++    sbufWriteU8(dst, DRONE_MISSION_STATE_VERSION);
++    sbufWriteU8(dst, state->flags);
++    for (int axis = 0; axis < 3; axis++) {
++        sbufWriteU16(dst, (uint16_t)state->accelMillig[axis]);
++    }
++    sbufWriteU16(dst, state->impactPeakMillig);
++    sbufWriteU16(dst, state->forwardDecelPeakMillig);
++    sbufWriteU16(dst, state->jerkPeakDeciGs);
++    sbufWriteU32(dst, state->timeUs);
++}
 diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
-index 61d49bf..484536f 100644
+index 61d49bf..774d1f4 100644
 --- a/src/main/msp/msp.c
 +++ b/src/main/msp/msp.c
 @@ -110,6 +110,7 @@
@@ -97,7 +383,7 @@ index 61d49bf..484536f 100644
  #include "msp/msp_protocol_v2_betaflight.h"
  #include "msp/msp_protocol_v2_common.h"
  #include "msp/msp_serial.h"
-@@ -4813,7 +4814,27 @@ RAM_CODE mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *c
+@@ -4813,7 +4814,44 @@ RAM_CODE mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *c
      // initialize reply by default
      reply->cmd = cmd->cmd;
  
@@ -122,6 +408,23 @@ index 61d49bf..484536f 100644
 +        }
 +        droneStateSnapshotWrite(dst, &s);
 +        ret = MSP_RESULT_ACK;
++    } else if (cmdMSP == 0x2F31) {
++        if (sbufBytesRemaining(src) > 1) {
++            reply->result = MSP_RESULT_ERROR;
++            return MSP_RESULT_ERROR;
++        }
++        const timeUs_t now = micros();
++        if (sbufBytesRemaining(src) == 1) {
++            droneCompanionSetMode(sbufReadU8(src), now);
++        }
++        droneMissionState_t ms = { .timeUs = now };
++        const bool accOk = imuDroneGetImpactTelemetry(now, ms.accelMillig,
++                                                      &ms.impactPeakMillig,
++                                                      &ms.forwardDecelPeakMillig,
++                                                      &ms.jerkPeakDeciGs);
++        ms.flags = (accOk ? 1 : 0) | droneCompanionStatusFlags(now);
++        droneMissionStateWrite(dst, &ms);
++        ret = MSP_RESULT_ACK;
 +    } else if (mspCommonProcessOutCommand(srcDesc, cmdMSP, dst, mspPostProcessFn)) {
          ret = MSP_RESULT_ACK;
      } else if (mspProcessOutCommand(srcDesc, cmdMSP, dst)) {
@@ -141,6 +444,26 @@ index 5fb1ced..a332527 100644
  
  float rxMspReadRawRC(const rxRuntimeState_t *rxRuntimeState, uint8_t chan)
  {
+diff --git a/src/main/sensors/acceleration.c b/src/main/sensors/acceleration.c
+index fe2d33d..0d21c93 100644
+--- a/src/main/sensors/acceleration.c
++++ b/src/main/sensors/acceleration.c
+@@ -37,6 +37,7 @@
+ #include "sensors/boardalignment.h"
+ #include "sensors/gyro.h"
+ 
++#include "flight/imu.h"
+ #include "acceleration.h"
+ 
+ FAST_DATA_ZERO_INIT acc_t acc;                       // acc access functions
+@@ -133,6 +134,7 @@ void accUpdate(timeUs_t currentTimeUs)
+     alignAccelerometer();
+     calibrateAccelerometer();
+     applyAccelerationTrims(accelerationRuntime.accelerationTrims);
++    imuDroneSamplePreFilterAccel(currentTimeUs, &acc.accADC, acc.dev.acc_1G_rec);
+     postProcessAccelerometer();
+ 
+ #ifdef USE_CRSF_ACCGYRO_TELEMETRY
 diff --git a/src/main/sensors/gyro.c b/src/main/sensors/gyro.c
 index 154dcbf..99ef092 100644
 --- a/src/main/sensors/gyro.c

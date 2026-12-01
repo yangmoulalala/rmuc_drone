@@ -16,7 +16,7 @@ static void multiple(MspClient *m,int malformed)
 {
  uint64_t now=monotonic_ms();m->bf_multi_pending_ms=now-8;
  m->bf_multi_count=2;m->bf_multi_ids[0]=108;m->bf_multi_ids[1]=102;
- /* attitude=(-9.6,10.9,339), gyro=(-4,2,-1) deg/s; raw acc is not 512/g */
+ /* attitude=(-9.6,10.9,339), gyro=(-4,2,-1) raw counts; acc is not 512/g */
  hex(m,230,malformed?"06a0ff6d0053011161fe98fe4d08fcff0200ffff000000000000":
                         "06a0ff6d0053011261fe98fe4d08fcff0200ffff000000000000");
 }
@@ -37,6 +37,12 @@ int main(void)
  hex(&m,1,"000130");hex(&m,3,"1a060208323032362e362e32");assert(msp_is_betaflight(&m));
  hex(&m,150,"3b0106002100000000000016000400001a040000000023000300");
  assert(m.arming_disabled_flags==4 && m.last_modes_ms);
+ /* RXLOSS must agree in the guard, status and log even without a mode bit. */
+ assert(msp_failsafe_active(&m));
+ for(unsigned bit=1;bit<=4;++bit){m.arming_disabled_flags=1U<<bit;assert(msp_failsafe_active(&m));}
+ m.arming_disabled_flags=1U<<20;assert(!msp_failsafe_active(&m));
+ m.arming_disabled_flags=4;
+
  hex(&m,111,"07004343430032000000000707000064ce07ce07ce070332");
  assert(m.tuning_valid && m.bf_thr_hover==50 && !flight_mapping_block_reason(&m,now));
  hex(&m,111,"07004343430032000000000707000064ce07ce07ce070333");
@@ -48,7 +54,7 @@ int main(void)
  assert(fabsf(flight_rc_rate(&m,0,1750)-185*.01745329252f)<1e-5);
  assert(fabsf(flight_rc_rate(&m,2,1750)+185*.01745329252f)<1e-5);
  multiple(&m,0);assert(m.snapshot_count==1 && m.attitude_count==1 && m.imu_count==1);
- assert(fabsf(m.yaw_deg-339)<1e-5 && fabsf(m.rates_rad_s[0]+4*.01745329252f)<1e-6);
+ assert(fabsf(m.yaw_deg-339)<1e-5 && fabsf(m.rates_rad_s[0]+4*(2000.0f/32768)*.01745329252f)<1e-6);
  assert(!m.accel_valid && !m.accel_count && m.snapshot_supported && m.gyro_history_count==1);
  uint64_t stamp=m.last_snapshot_ms;multiple(&m,1);
  assert(m.snapshot_count==1 && m.last_snapshot_ms==stamp && m.bf_rejected==1);
@@ -83,6 +89,15 @@ int main(void)
      }
    }
  }
- puts("Betaflight PASS: real 4.5.1 payloads and source-defined 2026.6.2 extensions, bat/Actual/RC map/status extensions, multiple framing, request ages, gyro units/yaw, unavailable acc scale, malformed/checksum rejection, 4 rate curve inverses");
+ /* The crash flight's -1741 raw roll count was read as -30.386 rad/s,
+  * tripping the 30 rad/s hold gate. BMI270's actual rate is -1.855 rad/s. */
+ MspClient flight={.fd=-1,.api_major=1,.api_minor=48,.fc_major=26,.fc_minor=6};
+ strcpy(flight.fc_variant,"BTFL");flight.accel_pending_ms=monotonic_ms()-8;
+ hex(&flight,102,"00000000000033f962040b00000000000000");
+ assert(flight.imu_valid && fabsf(flight.rates_rad_s[0]+1.85463f)<.0001f);
+ assert(fabsf(flight.gyro_history[0].rates[0]-flight.rates_rad_s[0])<1e-6f);
+ /* Correct legacy decoding still cannot qualify as the flight snapshot. */
+ assert(!strcmp(control_block_reason(&flight,5,monotonic_ms(),1),"fc_snapshot_required"));
+ puts("Betaflight PASS: real 4.5.1 payloads and source-defined 2026.6.2 extensions, bat/Actual/RC map/status extensions, multiple framing, request ages, crash-flight BMI270 gyro units, snapshot-only control, unavailable acc scale, malformed/checksum rejection, 4 rate curve inverses");
  return 0;
 }

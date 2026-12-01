@@ -5,7 +5,7 @@ import tempfile
 import os
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRMWARE = Path(os.environ.get('DRONE_FC_SOURCE', ROOT/'inav-g4alt'))
+FIRMWARE = ROOT / os.environ.get('DRONE_FC_SOURCE', 'work/betaflight-2026.6.2')
 
 PROBE = r'''
 #include "msp.c"
@@ -73,7 +73,23 @@ int main(void)
     s.requestId=703;receive(&m,&s,36,2);assert(m.snapshot_count==5);
     MspClient old={0};request(&old,&s);receive(&old,&s,32,1);
     assert(!old.snapshot_supported && !old.attitude_valid && !old.imu_valid);
-    puts("FC snapshot v2 PASS: real encoder/parser, request pairing and pipeline, units/signs, ages, duplicate/stale/schema/fault rejection, reboot/wrap; no legacy fallback");
+    /* Verify 0x2F31 mission telemetry serializer/parser wire compatibility */
+    {
+        droneMissionState_t ms={.flags=0x1B,.accelMillig={-120,45,1010},
+            .impactPeakMillig=4350,.forwardDecelPeakMillig=3820,.jerkPeakDeciGs=1250,.timeUs=2345678};
+        uint8_t mwire[18];sbuf_t mdst;sbufInit(&mdst,mwire,mwire+sizeof(mwire));
+        droneMissionStateWrite(&mdst,&ms);assert(mdst.ptr-mwire==18);
+        uint8_t mcrc=0,mhdr[5]={0,0x31,0x2f,18,0};
+        parse_byte(&m,'$');parse_byte(&m,'X');parse_byte(&m,'>');
+        for(unsigned i=0;i<5;++i){parse_byte(&m,mhdr[i]);mcrc=crc8_dvb_s2(mcrc,mhdr[i]);}
+        for(int i=0;i<18;++i){parse_byte(&m,mwire[i]);mcrc=crc8_dvb_s2(mcrc,mwire[i]);}
+        parse_byte(&m,mcrc);
+        assert(m.mission_supported && m.mission_count==1 && m.mission_fc_flags==0x1B);
+        assert(fabsf(m.mission_accel_g[0]+0.120f)<1e-5f && fabsf(m.mission_accel_g[2]-1.010f)<1e-5f);
+        assert(fabsf(m.mission_impact_peak_g-4.350f)<1e-4f && fabsf(m.mission_forward_decel_peak_g-3.820f)<1e-4f);
+        assert(fabsf(m.mission_jerk_peak_g_s-125.0f)<1e-3f && m.mission_fc_us==2345678);
+    }
+    puts("FC snapshot v2 + mission 0x2F31 PASS: real encoder/parser, request pairing and pipeline, units/signs, ages, duplicate/stale/schema/fault rejection, reboot/wrap; no legacy fallback");
     return 0;
 }
 '''

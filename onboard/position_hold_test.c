@@ -63,36 +63,233 @@ static void degradation_tests(void)
     assert(h.mode==HOLD_ALTITUDE_ONLY);
     m=ready_msp(1620);s=sample(1620,0,0);
     assert(!position_hold_step(&h,&s,1620,&m,2,0,w));assert(h.mode==HOLD_ALTITUDE_ONLY);
-    /* Blind-zone readings use inertial height, never a thrust ramp-down. */
-    unsigned prev=2000;
-    for(uint64_t t=1640;t<=3900;t+=20) {
+    /* Restore qualified velocity feedback before testing the independent
+     * height-loss landing path. Horizontal quality alone keeps hovering. */
+    for(uint64_t t=1640;t<=1960;t+=20) {
+        m=ready_msp(t);s=sample(t,0,0);
+        assert(!position_hold_step(&h,&s,t,&m,2,0,w));
+        assert(!h.landing_active);
+    }
+    assert(h.horizontal_mode==HOLD_HORIZONTAL_VELOCITY);
+    /* Missing range keeps support briefly, then latches autonomous landing.
+     * A height fault must not request the old manual handback. */
+    for(uint64_t t=1980;t<2960;t+=20) {
         m=ready_msp(t);s=sample(t,0,0);s.distance_mm=79;
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
-        unsigned rc=mapped_throttle(&h,&m,w,t);
-        assert(rc>1400);prev=rc;
-        if(t==1640)assert(h.mode==HOLD_HEIGHT_PREDICTING && fabsf(h.thrust_n-force)<.001f && rc>1400);
+        assert(mapped_throttle(&h,&m,w,t)>1400);
+        assert(h.mode==HOLD_HEIGHT_PREDICTING && fabsf(h.thrust_n-force)<.001f);
     }
-    assert(h.mode==HOLD_HEIGHT_UNCERTAIN && h.thrust_n>1 && prev>1400);
-    assert(!strcmp(h.reason,"height_unobservable"));
-    m=ready_msp(3920);s=sample(3920,0,0);m.attitude_valid=0;
-    assert(position_hold_step(&h,&s,3920,&m,2,0,w));
+    for(uint64_t t=2960;t<=3040;t+=20) {
+        m=ready_msp(t);s=sample(t,0,0);s.distance_mm=79;
+        assert(!position_hold_step(&h,&s,t,&m,2,0,w));
+    }
+    assert(h.range_fault && h.landing_active && h.mode==HOLD_LANDING);
+    assert(!strcmp(h.reason,"height_reference_landing"));
+    m=ready_msp(3060);s=sample(3060,0,0);
+    assert(!position_hold_step(&h,&s,3060,&m,2,0,w));
+    assert(h.mode==HOLD_LANDING); /* no silent navigation recovery */
+    position_hold_reset(&h);m=ready_msp(3200);s=sample(3200,0,0);
+    assert(!position_hold_step(&h,&s,3200,&m,2,0,w));
+    m=ready_msp(3220);s=sample(3220,0,0);m.attitude_valid=0;
+    assert(position_hold_step(&h,&s,3220,&m,2,0,w));
     position_hold_reset(&h);m=ready_msp(4000);s=sample(4000,0,0);s.distance_mm=20;
     assert(position_hold_step(&h,&s,4000,&m,2,0,w)); /* no auto takeoff */
 }
 
+static void height_confidence_test(void)
+{
+    PositionHold h={0};float w[3];
+    /* Real downward motion creates a legitimate climb correction. Losing ToF
+     * must discard that P demand and freeze I, before the old 1s timeout. */
+    for(unsigned i=0;i<30;++i) {
+        uint64_t t=1000+i*20;MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);
+        s.distance_mm=i<20?1000:1000-5*(int)(i-19);
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+    }
+    float integral=h.vertical_integral,previous=h.thrust_n;
+    assert(previous>FLIGHT_MASS_KG*(9.81f+integral)+.05f);
+    for(uint64_t t=1600;t<1760;t+=20) {
+        MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);s.distance_mm=150;
+        m.accel_up_m_s2=-9.2f; /* never substitute vibration-biased accel */
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+        assert(h.mode==HOLD_HEIGHT_PREDICTING && h.thrust_limited);
+        assert(h.target_vertical_speed_m_s==0 && h.vertical_integral==integral);
+        assert(h.thrust_n<=previous+1e-6f && h.thrust_n>.85f);
+        previous=h.thrust_n;
+    }
+    assert(h.thrust_n<=FLIGHT_MASS_KG*(9.81f+integral)+1e-5f);
+
+    /* v8 obstacle chain: recorded range knots, interpolated at 50 Hz (not a
+     * full sensor replay). Covers rising obstacle, falling range, floor return
+     * and increasing range during ascent. Every usable FC cycle must keep a
+     * continuous bounded command, including any latched landing. */
+    static const struct {unsigned ms;float mm;} trace[] = {
+        {0,1110},{20,617},{120,632},{220,713},{320,789},
+        {420,809},{520,811},{620,817},{720,808},{820,800},
+        {920,784},{1020,785},{1134,759},{1234,763},{1334,780},
+        {1434,742},{1548,657},{1648,631},{1691,1145},{1791,1217},
+        {1891,1281},{1991,1390},{2091,1505},{2191,1642},{2291,1797},
+        {2391,1968},{2491,2153},{2591,2324}
+    };
+    position_hold_reset(&h);
+    for(uint64_t t=2000;t<=2400;t+=20) {
+        MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);s.distance_mm=1110;
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+    }
+    /* Negative hover bias reproduces measured pre-event thrust ~1.03 N. */
+    h.vertical_integral=-.44f;h.thrust_n=FLIGHT_MASS_KG*(9.81f-.44f);
+    float previous_thrust=h.thrust_n;unsigned k=0;
+    for(unsigned ms=0;ms<=2600;ms+=20) {
+        while(k+1<sizeof(trace)/sizeof(trace[0]) && ms>trace[k+1].ms)++k;
+        float mm=trace[k].mm;
+        if(k+1<sizeof(trace)/sizeof(trace[0]))
+            mm+=(trace[k+1].mm-mm)*(ms-trace[k].ms)/(trace[k+1].ms-trace[k].ms);
+        uint64_t t=2500+ms;MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);
+        s.distance_mm=(int)lroundf(mm);
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+        assert(h.thrust_n > 0.6f && h.thrust_n < 1.8f);
+        assert(fabsf(h.thrust_n-previous_thrust)<=.071f);
+        previous_thrust=h.thrust_n;
+    }
+    puts("recorded obstacle knots: continuous slew-limited commands, no manual handback PASS");
+
+    /* A car roof at 193 mm can remain for seconds and depart. The two surface
+     * steps must not change aircraft height, thrust or stop automatic RC.
+     * No accelerometer/barometer/other height input is provided. */
+    position_hold_reset(&h);
+    for(unsigned i=0;i<=180;++i) {
+        uint64_t t=6000+i*20;MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);
+        m.accel_valid=0;
+        s.distance_mm=i<20 || i>=130?1000:193;
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+        assert(!h.landing_active && !h.range_fault);
+        assert(fabsf(h.height_m-1.0f)<.001f && h.height_target_m==1.0f);
+        assert(fabsf(h.thrust_n-FLIGHT_MASS_KG*9.81f)<.001f);
+    }
+    assert(h.vertical.terrain_changes==2 && h.mode==HOLD_TRACKING);
+}
+
+static void landing_plant_test(void)
+{
+    /* Independent motor lag, drag, contact and thrust error. ToF disappears
+     * for 1.6 s, then returns during descent; there is no acceleration input.
+     * The real controller must land and keep emitting a valid command. */
+    for(int scenario=0;scenario<3;++scenario) {
+        PositionHold h={0};float w[3];
+        float z=1.0f,vz=0.0f,force=FLIGHT_MASS_KG*9.81f;
+        float efficiency=1.0f-.04f*scenario, max_fall=0.0f;
+        int landing_seen=0;
+        for(unsigned i=0;i<1500;++i) {
+            uint64_t t=20000+20*i;MspClient m=ready_msp(t);
+            m.accel_valid=0;m.battery_volts=3.5f;
+            Mtf02Sample s=sample(t,0,0);s.distance_mm=(int)lroundf(z*1000);
+            if(i>=100 && i<180)s.range_quality=0;
+            assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+            if(h.landing_active)landing_seen=1;
+            if(landing_seen)assert(h.mode==HOLD_LANDING && h.target_vertical_speed_m_s<=0.0f);
+            if(h.landed)assert(h.landing_active);
+            force+=(efficiency*h.thrust_n-force)*.25f;
+            vz+=(force/FLIGHT_MASS_KG-9.81f-.3f*vz)*.02f;
+            z+=vz*.02f;
+            if(z<.02f) {z=.02f;vz=0;}
+            max_fall=fmaxf(max_fall,-vz);
+            assert(isfinite(h.thrust_n) && h.thrust_n>=0 && z<1.08f);
+        }
+        printf("landing plant loss=%d%%: z=%.3f max_fall=%.3f landed=%d thrust=%.3f\n",
+               scenario*4,z,max_fall,h.landed,h.thrust_n);
+        assert(landing_seen && h.landed && h.thrust_n==0 && z==.02f);
+        assert(max_fall<.65f);
+    }
+
+    /* A short close return, a frozen timestamp, or a stationary car roof at
+     * 10 cm is not touchdown. A second request cannot restart the landing. */
+    PositionHold h={0};float w[3];
+    for(uint64_t t=60000;t<=66000;t+=20) {
+        MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);
+        if(t>=61000)s.distance_mm=100;
+        if(t==64000)s.distance_mm=20;
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+        if(t==60500)position_hold_request_landing(&h,t,"safety_landing");
+        if(t==65000)position_hold_request_landing(&h,t,"second_fault");
+        assert(!h.landed && h.thrust_n>.6f);
+    }
+    assert(h.landing_started_ms==60500);
+    assert(!strcmp(h.landing_reason,"safety_landing"));
+    for(uint64_t t=66020;t<=67800;t+=20) {
+        MspClient m=ready_msp(t);Mtf02Sample s=sample(66000,0,0);s.distance_mm=20;
+        assert(!position_hold_step(&h,&s,t,&m,8,0,w));
+        assert(!h.landed); /* frozen near-ground timestamp is not contact */
+    }
+    position_hold_reset(&h);
+    MspClient m=ready_msp(70000);Mtf02Sample s=sample(70000,0,0);
+    assert(!position_hold_step(&h,&s,70000,&m,8,0,w));
+    m=ready_msp(70020);m.roll_deg=35;s=sample(70020,0,0);
+    assert(!position_hold_step(&h,&s,70020,&m,8,0,w));
+    assert(h.landing_active && !strcmp(h.reason,"attitude_landing") && w[0]<0);
+    position_hold_reset(&h);m=ready_msp(71000);s=sample(71000,0,0);
+    assert(!position_hold_step(&h,&s,71000,&m,8,0,w));
+    m=ready_msp(71300);s=sample(71300,0,0);
+    assert(!position_hold_step(&h,&s,71300,&m,8,0,w));
+    assert(h.landing_active && !strcmp(h.reason,"control_gap_landing"));
+    puts("landing latch: no navigation resume or premature motor stop on a close roof/spike PASS");
+}
+
 static void gyro_window_test(void)
 {
-    MspClient m=ready_msp(1040);Mtf02Sample s=sample(1040,-40,30);PositionHold h={0};float w[3];
+    MspClient m=ready_msp(1077);Mtf02Sample s=sample(1077,-85,50);PositionHold h={0};float w[3];
     s.flow_delta_ms=20;m.gyro_history_count=5;
     for(int i=0;i<5;++i)m.gyro_history[i].time_ms=1000+10*i;
     m.gyro_history[2].rates[0]=.2f;m.gyro_history[2].rates[1]=.3f;
     m.gyro_history[3].rates[0]=.4f;m.gyro_history[3].rates[1]=.5f;
     m.gyro_history[4].rates[0]=m.rates_rad_s[0]=1;
     m.gyro_history[4].rates[1]=m.rates_rad_s[1]=2;
-    assert(!position_hold_step(&h,&s,1040,&m,2,0,w));
+    s.flow_rate_x_rad_s=-.825f; /* trapezoids: (.3+.5+.5+2)/4 */
+    assert(!position_hold_step(&h,&s,1077,&m,2,0,w));
     assert(hypotf(h.velocity_north_m_s,h.velocity_east_m_s)<1e-5f);
     position_hold_reset(&h);s.received_ms=1100;s.range_received_ms=1100;
     assert(!position_hold_ready(&s,1100,&m,2,0)); /* no long gyro extrapolation */
+}
+
+static void delayed_gyro_flow_test(void)
+{
+    /* Independent delayed pure-rotation input: angular rates vary linearly, so their
+     * exact interval averages are the values at each interval midpoint.
+     * Gyro feedback arrives 10 ms behind flow, at 100 Hz vs flow's 50 Hz.
+     * Flow describes the interval ending 37 ms before reception. It must be
+     * consumed immediately without inventing translation or waiting for gyro. */
+    PositionHold h={0};HoldPrefilter pre={0};Mtf02Sample flow={0};float w[3];
+    for (uint64_t now=2000;now<=2800;now+=10) {
+        MspClient m=ready_msp(now);
+        m.gyro_history_count=20;
+        for(unsigned i=0;i<20;++i) {
+            uint64_t t=now-200+i*10;
+            m.gyro_history[i].time_ms=t;
+            m.gyro_history[i].rates[0]=.002f*(t-1800);
+            m.gyro_history[i].rates[1]=-.003f*(t-1800);
+        }
+        memcpy(m.rates_rad_s,m.gyro_history[19].rates,sizeof(m.rates_rad_s));
+        if(now%20==0) {
+            flow=sample(now,0,0);flow.flow_delta_ms=20;
+            flow.flow_delta_us=20000;flow.received_us=now*1000;
+            flow.flow_rate_x_rad_s=.003f*(now-37-10-1800);
+            flow.flow_rate_y_rad_s=-.002f*(now-37-10-1800);
+        }
+        /* Independent ToF remains current between flow frames. */
+        flow.range_received_ms=now;
+        position_hold_prefilter_observe(&pre,&flow,now,&m,8,0);
+        assert(!position_hold_step_prefiltered(&h,&pre,&flow,now,&m,8,0,w));
+        assert(pre.flow_initialized && pre.last_flow_ms==now-now%20);
+        assert(hypotf(pre.velocity_north_m_s,pre.velocity_east_m_s)<1e-5f);
+        assert(pre.flow_pair_rejected==0);
+        if(now>=2320) {
+            assert(h.mode==HOLD_TRACKING && !h.horizontal_latched);
+            assert(hypotf(h.position_north_m,h.position_east_m)<1e-5f);
+            assert(hypotf(h.velocity_north_m_s,h.velocity_east_m_s)<1e-5f);
+            assert(h.flow_used_ms==pre.last_flow_ms);
+        }
+        assert(fabsf(h.height_m-1)<1e-5f);
+    }
+    puts("delayed gyro/flow: 37 ms past interval, immediate 50 Hz flow, zero false translation PASS");
 }
 
 static void imperfect_plant_test(void)
@@ -287,7 +484,8 @@ static void real_flight_anomaly_replay_test(void)
 
 int main(void)
 {
-    degradation_tests();gyro_window_test();imperfect_plant_test();real_flight_anomaly_replay_test();
+    degradation_tests();height_confidence_test();landing_plant_test();gyro_window_test();delayed_gyro_flow_test();
+    imperfect_plant_test();real_flight_anomaly_replay_test();
     PositionHold hold={0};
     MspClient m=ready_msp(1000);
     Mtf02Sample s=sample(1000,0,0);

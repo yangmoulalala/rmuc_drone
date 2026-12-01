@@ -15,11 +15,14 @@ typedef struct {
     MspClient client;
     FcLinkStats stats;
     int stop, started;
+    int mission_enabled;
+    uint8_t mission_mode;
 } FcLink;
 /* Transfer UART ownership after identity/map readback; no other reader is
  * allowed until stop has joined. The fd remains owned by the caller. */
 int fc_link_start(FcLink *link,const MspClient *initial);
 void fc_link_read(FcLink *link,MspClient *copy,FcLinkStats *stats);
 int fc_link_send_rc(FcLink *link,const uint16_t channels[8]);
+void fc_link_set_mission_mode(FcLink *link, int enabled, uint8_t mode);
 void fc_link_stop(FcLink *link,MspClient *final);
 #endif
