@@ -369,15 +369,6 @@ class RMUC2027Session:
         self.dt_ctrl = hw.dt_ctrl_s
         self.n_sub = hw.physics_substeps
 
-        # Apply sampled camera physical mounting + exposure to GPU OpenGL renderer!
-        if self.world.renderer is not None:
-            self.world.renderer.add_vertical_boards = bool(self.cfg.add_vertical_boards)
-            self.world.renderer.set_camera_extrinsics(
-                hw.cam_offset_m, hw.cam_R_bc,
-                exposure_scale=hw.cam_exposure_scale,
-                bloom_gain=hw.cam_bloom_gain,
-            )
-
         preset_info = self.world.meta["presets"].get(
             self.cfg.preset, self.world.meta["presets"][self.world.meta["default_preset"]]
         )
@@ -385,6 +376,16 @@ class RMUC2027Session:
         self.target_armor_center = np.array(preset_info["target_armor"]["center"], dtype=np.float64)
         self.target_armor_normal = np.array(preset_info["target_armor"]["normal"], dtype=np.float64)
         self.target_base = preset_info["target_base"]
+
+        # Apply sampled camera physical mounting + exposure + enemy red base side to GPU OpenGL renderer!
+        if self.world.renderer is not None:
+            self.world.renderer.add_vertical_boards = bool(self.cfg.add_vertical_boards)
+            self.world.renderer.set_camera_extrinsics(
+                hw.cam_offset_m, hw.cam_R_bc,
+                exposure_scale=hw.cam_exposure_scale,
+                bloom_gain=hw.cam_bloom_gain,
+                target_base=self.target_base,
+            )
 
         spawn_p = self.cfg.spawn_pos if self.cfg.spawn_pos is not None else tuple(preset_info["spawn_pos"])
         spawn_e = self.cfg.spawn_euler_deg if self.cfg.spawn_euler_deg is not None else (0.0, 0.0, float(preset_info["spawn_yaw_deg"]))
@@ -403,10 +404,31 @@ class RMUC2027Session:
 
         # Rigid body state (Arena Z-up meters, body FLU)
         self.p = np.array(spawn_p, dtype=np.float64)
+        # Ensure ground-level spawns sit cleanly above any elevated arena terrace/stage
+        if self.cfg.spawn_pos is None and self.p[2] < 0.35:
+            hit_g, d_g, n_g, _ = self.world.raycast(
+                np.array([self.p[0], self.p[1], 1.20], dtype=np.float64),
+                np.array([0.0, 0.0, -1.0], dtype=np.float64),
+                2.0,
+            )
+            if hit_g and n_g[2] > 0.70:
+                z_surf = 1.20 - d_g
+                if z_surf + hw.half_thick_m > self.p[2]:
+                    self.p[2] = z_surf + hw.half_thick_m + 0.001
         self.v = np.zeros(3, dtype=np.float64)
         self.q = euler_to_quat(*spawn_e)
         self.w = np.zeros(3, dtype=np.float64)
-        self.T = 0.0
+        # Check surface clearance below spawn point to detect airborne starts cleanly
+        hit_dn, d_dn, _, _ = self.world.raycast(
+            np.array([self.p[0], self.p[1], self.p[2] + 0.15], dtype=np.float64),
+            np.array([0.0, 0.0, -1.0], dtype=np.float64),
+            4.0,
+        )
+        init_agl = max(hw.half_thick_m, d_dn - 0.15) if hit_dn else self.p[2]
+        is_airborne_start = init_agl > 0.25
+
+        self.T = (hw.mass_kg * 9.81) if is_airborne_start else 0.0
+        self.surface_contact = not is_airborne_start
         self.gust_xy = np.zeros(2, dtype=np.float64)
 
         self.step_idx = 0
@@ -459,12 +481,13 @@ class RMUC2027Session:
         # MTF02P 49 Hz schedule + 37 ms delayed flow buffer
         self.next_mtf_ms = 0.0
         self.flow_history: list[tuple[float, float, float]] = []
-        self.last_tof_m = hw.half_thick_m
+        self.last_tof_m = init_agl
         self.last_tof_cat = CAT_PAD_2
         self.last_flow_quality = hw.mtf_flow_q_bright
 
+        init_cmd_T = (hw.mass_kg * 9.81) if (is_airborne_start and self.fc_armed) else 0.0
         self.cmd_queue: deque[tuple[float, np.ndarray, int, int, int]] = deque(
-            [(0.0, np.zeros(3), 0, 1500, 1500) for _ in range(hw.rc_cmd_delay_frames)]
+            [(init_cmd_T, np.zeros(3), 0, 1500, 1500) for _ in range(hw.rc_cmd_delay_frames)]
         )
 
         # Optional pilot manual-mode waypoints
@@ -712,8 +735,9 @@ class RMUC2027Session:
                 and vis_valid
                 and self.last_vis.lamp_pair == 1
                 and self.pilot_wp_idx == len(self.pilot_waypoints) - 1
-                and dist_wp < 1.15
-                and vis_range < 4.2
+                and dist_wp < 0.65
+                and vis_range < 2.80
+                and float(np.linalg.norm(self.v)) < 0.90
             ):
                 self.pilot_waypoints.clear()
                 self.human_override = 1
@@ -883,17 +907,19 @@ class RMUC2027Session:
 
         for _ in range(self.n_sub):
             R = quat_to_R(self.q)
-            on_surface = (self.last_tof_m <= hw.half_thick_m + 0.012) and (abs(self.v[2]) < 0.25)
+            on_surface = self.surface_contact and (abs(self.v[2]) < 0.30)
+            self.surface_contact = False
 
             if not self.fc_armed or bat.soc <= 0.002:
                 self.T = self.T + (0.0 - self.T) * k_T
                 if on_surface:
                     g_b = R.T @ np.array([0.0, 0.0, -1.0])
-                    sign_z = 1.0 if R[2, 2] >= 0.0 else -1.0
-                    w_settle = np.array([6.0 * sign_z * g_b[1], -6.0 * sign_z * g_b[0], 0.0])
-                    self.w = self.w + (w_settle - 8.0 * self.w) * h
+                    # Settle cleanly onto either upright (R_zz > 0) or inverted (R_zz <= 0) rest
+                    sign_z = 1.0 if R[2, 2] >= 0.15 else -1.0
+                    alpha_settle = np.array([38.0 * sign_z * g_b[1], -38.0 * sign_z * g_b[0], 0.0])
+                    self.w = self.w + (alpha_settle - 14.0 * self.w) * h
                 else:
-                    self.w = self.w * (1.0 - 1.0 * h)
+                    self.w = self.w * (1.0 - 1.5 * h)
             elif flip_exec:
                 self.T = 0.0
                 dr = (flip_roll_rc - 1500.0) / 500.0
@@ -944,6 +970,8 @@ class RMUC2027Session:
             )
             if nhits > 0:
                 self.p = self.p + push
+                if n_hit[2] > 0.65:
+                    self.surface_contact = True
                 vn = float(np.dot(self.v, n_hit))
                 if vn < 0.0:
                     imp_speed = float(np.linalg.norm(self.v))
@@ -993,6 +1021,7 @@ class RMUC2027Session:
 
             if self.p[2] < hw.half_thick_m:
                 self.p[2] = hw.half_thick_m
+                self.surface_contact = True
                 if self.v[2] < 0.0:
                     self.v[2] = 0.0
                 self.v[0] *= 0.90

@@ -269,6 +269,20 @@ static void update_vertical(MissionController *mc, const Mtf02Sample *mtf,
     int r_close = upright_for_tof && range_is_close_fresh(mtf, now_ms);
     float raw_h = r_close ? mtf->distance_mm * 0.001f * fmaxf(0.55f, vertical_cos) : mc->height_m;
 
+    /* Reject transient close-range ToF occlusions from the target base ledge
+     * during terminal ram, impact recovery, and the first 0.55 m of retreat
+     * so base geometry never rebases ground_m or triggers a climb spike. */
+    if (r_ok && mc->vertical_initialized &&
+        (mc->state == MISSION_TERMINAL_RAM ||
+         mc->state == MISSION_IMPACT_RECOVER ||
+         (mc->state == MISSION_RETREAT && mc->retreat_traveled_m < 0.55f))) {
+        float expected_raw = mc->height_m - mc->vertical.ground_m;
+        if (expected_raw > 0.65f && raw_h < expected_raw - 0.22f) {
+            r_ok = 0;
+            r_close = 0;
+        }
+    }
+
     if (r_ok) {
         if (!mc->vertical_initialized) {
             memset(&mc->vertical, 0, sizeof(mc->vertical));
@@ -321,6 +335,13 @@ static float compute_vertical_thrust(MissionController *mc, const MspClient *msp
 {
     float flim = force_limit_for_battery(msp);
     float cos_safe = fmaxf(0.55f, vertical_cos);
+    /* Freeze integral windup and cap blind climb rate whenever ToF vertical
+     * tracking is coasting through a surface step or range dropout. */
+    if (mc->vertical_initialized &&
+        (mc->vertical.in_jump || mc->vertical.mode != VERTICAL_TRACKING)) {
+        update_integral = 0;
+        target_vz = clipf(target_vz, -0.30f, 0.05f);
+    }
     float speed_err = target_vz - mc->vertical_speed_m_s;
     float p_acc = 5.5f * speed_err;
     float az_max = fminf(6.5f, flim * cos_safe / FLIGHT_MASS_KG - GRAVITY_M_S2);
@@ -501,12 +522,18 @@ static void update_battery_monitor(MissionController *mc, const MspClient *msp,
 {
     if (!msp || !msp->battery_valid || !isfinite(msp->battery_volts) || msp->battery_volts < 1.0f)
         return;
+    /* Compensate transient IR sag above nominal hover thrust so short climb or
+     * recovery bursts at 80-95% SoC do not false-latch low-battery landing. */
+    float f_hov = FLIGHT_MASS_KG * GRAVITY_M_S2;
+    float excess_load = (f_hov > 0.1f && mc->thrust_n > 1.12f * f_hov) ?
+                        clipf((mc->thrust_n - f_hov) / f_hov, 0.0f, 1.0f) : 0.0f;
+    float v_comp = msp->battery_volts + 0.34f * excess_load;
     if (!mc->battery_filter_init) {
-        mc->battery_filtered_v = msp->battery_volts;
+        mc->battery_filtered_v = v_comp;
         mc->battery_filter_init = 1;
     } else if (step_dt > 0.0f) {
-        float alpha = step_dt / (0.80f + step_dt);
-        mc->battery_filtered_v += alpha * (msp->battery_volts - mc->battery_filtered_v);
+        float alpha = step_dt / (0.85f + step_dt);
+        mc->battery_filtered_v += alpha * (v_comp - mc->battery_filtered_v);
     }
     if (mc->battery_filtered_v < mc->cfg.low_battery_volts) {
         if (!mc->low_battery_since_ms) mc->low_battery_since_ms = now_ms;
@@ -680,8 +707,12 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 mc->vis_vel_valid = 0;
                 enter_state(mc, MISSION_APPROACH, now_ms, "airborne_target_locked");
             } else {
-                mc->height_target_m = mc->cfg.takeoff_altitude_m;
-                mc->search_altitude_m = mc->cfg.takeoff_altitude_m;
+                mc->height_target_m = clipf(mc->height_m, 0.72f, mc->cfg.takeoff_altitude_m);
+                mc->search_altitude_m = fmaxf(0.68f, mc->cfg.takeoff_altitude_m - 0.16f);
+                if (vis.present) {
+                    mc->search_paused = 1;
+                    mc->search_pause_since_ms = now_ms;
+                }
                 enter_state(mc, MISSION_SEARCH, now_ms, "airborne_search");
             }
         } else {
@@ -958,8 +989,8 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             enter_state(mc, MISSION_RETREAT, now_ms, "impact_stabilized_retreat");
             break;
         }
-        float recover_alt = clipf(fmaxf(mc->height_m, 0.80f), 0.75f, 1.30f);
-        float target_vz = clipf(2.4f * (recover_alt - mc->height_m), -0.40f, 0.95f);
+        float recover_alt = clipf(mc->height_m, 0.78f, 1.20f);
+        float target_vz = clipf(1.6f * (recover_alt - mc->height_m), -0.45f, 0.35f);
         float thrust = compute_vertical_thrust(mc, msp, target_vz, vertical_cos, step_dt, 0);
         float target_pitch = 0.0f, target_roll = 0.0f;
         if (tilt_deg < 22.0f && mc->flow_valid) {
@@ -1151,10 +1182,23 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             }
             ++mc->turtle_attempts;
             ++mc->total_turtle_flips;
-            if (mc->turtle_attempts == 1)
-                mc->turtle_direction = (g_b[1] >= 0.0f) ? 1 : -1;
-            else
-                mc->turtle_direction = -mc->turtle_direction;
+            /* Select pitch vs roll axis from body gravity vector so a nose-down
+             * or nose-up (~80 deg pitch) crash rights directly instead of spinning
+             * around the vertical body X axis in gimbal lock. */
+            if (fabsf(g_b[0]) > fabsf(g_b[1]) + 0.20f) {
+                mc->turtle_use_pitch = 1;
+                int natural_dir = (g_b[0] >= 0.0f) ? -1 : 1;
+                mc->turtle_direction = (mc->turtle_attempts % 2 == 1) ? natural_dir : -natural_dir;
+            } else {
+                mc->turtle_use_pitch = (mc->turtle_attempts >= 3) ? 1 : 0;
+                if (mc->turtle_use_pitch) {
+                    mc->turtle_direction = (g_b[0] >= 0.0f) ? -1 : 1;
+                } else if (mc->turtle_attempts == 1) {
+                    mc->turtle_direction = (g_b[1] >= 0.0f) ? 1 : -1;
+                } else {
+                    mc->turtle_direction = -mc->turtle_direction;
+                }
+            }
             enter_state(mc, MISSION_TURTLE_PREP, now_ms, "turtle_mode_engaging");
             pack_raw_output(out, 1500, 1500, 1500, 1000, DRONE_FC_MODE_CRASHFLIP,
                             mc->state, mc->reason);
@@ -1184,7 +1228,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
          * (>= 60 ms) and cut off once nearly upright (cos_tilt >= 0.72) instead of 0 ms lockout. */
         float roll_rate_abs = fabsf(msp->rates_rad_s[0]);
         float pitch_rate_abs = fabsf(msp->rates_rad_s[1]);
-        float flip_rate = mc->turtle_attempts < 3 ? roll_rate_abs : pitch_rate_abs;
+        float flip_rate = mc->turtle_use_pitch ? pitch_rate_abs : roll_rate_abs;
         int flip_committed = 0;
         if (mc->turtle_entry_cos_tilt < 0.0f) {
             flip_committed = (cos_tilt >= 0.12f) || (cos_tilt >= -0.25f && flip_rate >= 5.5f);
@@ -1204,7 +1248,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                            0.38f, 0.82f);
         int delta = (int)(defl * 500.0f) * mc->turtle_direction;
         uint16_t roll_rc = 1500, pitch_rc = 1500;
-        if (mc->turtle_attempts < 3) roll_rc = (uint16_t)(1500 + delta);
+        if (!mc->turtle_use_pitch) roll_rc = (uint16_t)(1500 + delta);
         else pitch_rc = (uint16_t)(1500 + delta);
         pack_raw_output(out, roll_rc, pitch_rc, 1500, 1000, DRONE_FC_MODE_CRASHFLIP,
                         MISSION_TURTLE_FLIP, "turtle_flip_burst");
@@ -1549,7 +1593,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
         ++mc->impact_count;
         mc->last_impact_succeeded = 1;
         enter_state(mc, MISSION_IMPACT_RECOVER, now_ms, "impact_detected");
-        float thrust = compute_vertical_thrust(mc, msp, 0.2f, vertical_cos, step_dt, 0);
+        float thrust = compute_vertical_thrust(mc, msp, 0.0f, vertical_cos, step_dt, 0);
         float roll_rate = clipf(7.0f * g_b[1] - 0.35f * msp->rates_rad_s[0], -5.0f, 5.0f);
         float pitch_rate = clipf(-7.0f * g_b[0] - 0.35f * msp->rates_rad_s[1], -5.0f, 5.0f);
         rates[0] = roll_rate; rates[1] = pitch_rate; rates[2] = -0.5f * msp->rates_rad_s[2];

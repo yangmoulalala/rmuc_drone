@@ -507,6 +507,26 @@ def build_sim_assets(
     p1_top = [pad1["center"][0], pad1["center"][1], round(pad1["max"][2] + 0.033, 4)]
     p2_top = [pad2["center"][0], pad2["center"][1], round(pad2["max"][2] + 0.033, 4)]
 
+    def ground_spawn_z(x_q: float, y_q: float, radius: float = 0.08) -> float:
+        t3 = verts.reshape(-1, 3, 3)
+        x_mn = t3[:, :, 0].min(axis=1)
+        x_mx = t3[:, :, 0].max(axis=1)
+        y_mn = t3[:, :, 1].min(axis=1)
+        y_mx = t3[:, :, 1].max(axis=1)
+        z_mx = t3[:, :, 2].max(axis=1)
+        mask = (
+            (x_mn <= x_q + radius)
+            & (x_mx >= x_q - radius)
+            & (y_mn <= y_q + radius)
+            & (y_mx >= y_q - radius)
+            & (z_mx < 1.20)
+        )
+        z_surf = float(z_mx[mask].max()) if np.any(mask) else 0.0
+        return round(max(0.0, z_surf) + 0.033, 4)
+
+    x_3m = round(armor_px["center"][0] - 2.8, 4)
+    x_5m = round(armor_px["center"][0] - 4.5, 4)
+
     presets = {
         "cross_arena_pad2_to_base_plus_x": {
             "label": "跨场绕塔进攻：起飞降落点:2 → +X基地 (12.75m，默认)",
@@ -537,7 +557,7 @@ def build_sim_assets(
         },
         "midrange_base_plus_x_3m": {
             "label": "基地前近距闭环验证：+X基地前方 2.8m 起飞",
-            "spawn_pos": [round(armor_px["center"][0] - 2.8, 4), 0.0, 0.033],
+            "spawn_pos": [x_3m, 0.0, ground_spawn_z(x_3m, 0.0)],
             "spawn_yaw_deg": 0.0,
             "target_base": "plus_x",
             "target_armor": armor_px,
@@ -546,7 +566,7 @@ def build_sim_assets(
         },
         "midrange_base_plus_x_5m_search": {
             "label": "基地前背向搜索验证：+X基地前方 4.5m（背向150°）",
-            "spawn_pos": [round(armor_px["center"][0] - 4.5, 4), 0.25, 0.033],
+            "spawn_pos": [x_5m, 0.25, ground_spawn_z(x_5m, 0.25)],
             "spawn_yaw_deg": 150.0,
             "target_base": "plus_x",
             "target_armor": armor_px,

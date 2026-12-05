@@ -93,12 +93,22 @@ int vertical_estimator_update(VerticalEstimator *e, const MspClient *m, uint64_t
             }
             if (e->uncertain_count >= 3 && stamp >= e->uncertain_since_ms &&
                 stamp - e->uncertain_since_ms >= 40 && range >= 0.12f) {
-                e->ground_m = predicted - e->uncertain_range_m;
+                /* If uncertainty came from >20 rejected in_jump frames (aircraft
+                 * climbed/descended past the gate) rather than a dead sensor over
+                 * a stepped platform, restore true range altitude instead of
+                 * corrupting ground_m by several meters. */
+                if (e->rejected_ranges > 20 && fabsf(e->ground_m) < 0.05f &&
+                    fabsf(predicted - e->uncertain_range_m) > 0.60f) {
+                    e->altitude_m = e->uncertain_range_m + e->ground_m;
+                } else {
+                    e->ground_m = predicted - e->uncertain_range_m;
+                }
                 e->last_accepted_z_m = range + e->ground_m;
                 e->last_accepted_ms = stamp;
                 e->velocity_m_s = 0.0f;
                 e->uncertain_count = 0;
                 e->candidate_count = 0;
+                e->rejected_ranges = 0;
                 e->in_jump = 0;
                 e->innovation_m = 0.0f;
                 e->corrected_ms = now;

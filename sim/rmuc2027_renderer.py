@@ -56,6 +56,7 @@ in vec3 v_nrm;
 in vec3 v_col;
 in float v_em;
 in vec3 v_pos;
+uniform float u_red_sign_x;
 
 layout(location = 0) out vec4 frag_color;
 layout(location = 1) out vec4 frag_glow;
@@ -74,6 +75,10 @@ void main() {
 
     // Subtle procedural floor checkerboard micro-texture for realistic optical flow feel
     vec3 base = v_col;
+    bool friendly_side = (v_pos.x * u_red_sign_x < -4.0);
+    if (friendly_side && base.r > 0.65 && base.b < 0.25) {
+        base = vec3(base.b, max(base.g, 0.28), base.r);
+    }
     if (v_pos.z < 0.02 && abs(n.z) > 0.95) {
         float gx = abs(fract(v_pos.x * 1.0) - 0.5);
         float gy = abs(fract(v_pos.y * 1.0) - 0.5);
@@ -85,9 +90,15 @@ void main() {
     vec3 glow = vec3(0.0);
 
     if (v_em > 0.5) {
-        // Real SC3336 LED lamp core: bright pink-white core + deep red halo emitter
-        col = vec3(1.0, 0.86, 0.86);
-        glow = vec3(1.0, 0.0, 0.0);
+        if (!friendly_side) {
+            // Enemy Red Base LED lamp core: bright pink-white core + deep red halo emitter
+            col = vec3(1.0, 0.86, 0.86);
+            glow = vec3(1.0, 0.0, 0.0);
+        } else {
+            // Friendly Blue Base LED lamp core: cyan-white core + blue halo (must be rejected by red detector)
+            col = vec3(0.84, 0.90, 1.0);
+            glow = vec3(0.0, 0.0, 1.0);
+        }
     }
 
     frag_color = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -142,11 +153,13 @@ void main() {
         return;
     }
     vec3 base = texture(u_scene, src_uv).rgb * u_exposure;
-    float halo_r = texture(u_glow, src_uv).r;
-    // Realistic optical PSF: tight pinkish core boost for far LEDs + deep saturated red halo
-    vec3 halo = vec3(clamp(halo_r * u_bloom_gain, 0.0, 0.96),
-                     clamp(halo_r * 0.16, 0.0, 0.25),
-                     clamp(halo_r * 0.16, 0.0, 0.25));
+    vec3 glow_rb = texture(u_glow, src_uv).rgb;
+    float halo_r = glow_rb.r;
+    float halo_b = glow_rb.b;
+    // Realistic optical PSF: tight pinkish core boost for far LEDs + deep saturated red/blue halo
+    vec3 halo = vec3(clamp(halo_r * u_bloom_gain + halo_b * 0.06, 0.0, 0.96),
+                     clamp((halo_r + halo_b) * 0.06, 0.0, 0.14),
+                     clamp(halo_b * u_bloom_gain + halo_r * 0.06, 0.0, 0.96));
     vec3 out_col = clamp(base + halo, 0.0, 1.0);
     frag_out = vec4(out_col, 1.0);
 }
@@ -195,10 +208,10 @@ def _build_vertical_board_mesh(center: list[float], normal: list[float], board_w
 
     # Dark black backing board (slightly wider than lamp centers so black surrounds both sides)
     parts = [make_quad(c_board, board_w * 0.5 + 0.018, board_h * 0.5 + 0.010, (0.02, 0.02, 0.02), 0.0)]
-    # Two vertical glowing red LED bars at +-board_w/2, height lamp_len, width 7.2 mm (real RMUC LED bar)
+    # Two vertical glowing red LED bars at +-board_w/2, height lamp_len, width 10 mm (real RMUC LED diffuser)
     c_lamp = c_board + 0.004 * n
     for side in (-1.0, 1.0):
-        parts.append(make_quad(c_lamp + side * (board_w * 0.5) * lat, 0.0036, lamp_len * 0.5, (1.0, 0.05, 0.05), 1.0))
+        parts.append(make_quad(c_lamp + side * (board_w * 0.5) * lat, 0.0050, lamp_len * 0.5, (1.0, 0.05, 0.05), 1.0))
 
     pos = np.vstack([p[0] for p in parts])
     nrm = np.vstack([p[1] for p in parts])
@@ -272,12 +285,13 @@ class RMUC2027CameraRenderer:
 
         self.bloom_gain = bloom_gain
         self.exposure = exposure
+        self.red_sign_x = 1.0
 
         # Supersampled wider internal pinhole buffer (preserves thin LED cores at 2..6 m + sharp anti-aliasing)
-        self.pin_w = 1152
-        self.pin_h = 864
-        self.pin_fx = self.fx * 1.10
-        self.pin_fy = self.fy * 1.10
+        self.pin_w = 1440
+        self.pin_h = 1080
+        self.pin_fx = self.fx * 1.38
+        self.pin_fy = self.fy * 1.38
         self.pin_cx = self.pin_w * 0.5
         self.pin_cy = self.pin_h * 0.5
 
@@ -380,14 +394,17 @@ class RMUC2027CameraRenderer:
         R_bc: np.ndarray,
         exposure_scale: float | None = None,
         bloom_gain: float | None = None,
+        target_base: str | None = None,
     ) -> None:
-        """Update physical camera mounting offset, rotation, and exposure (for hardware/DR profiles)."""
+        """Update physical camera mounting offset, rotation, exposure, and enemy red base side."""
         self.cam_off = np.array(offset_m, dtype=np.float64).reshape(3)
         self.R_bc = np.array(R_bc, dtype=np.float64).reshape(3, 3)
         if exposure_scale is not None:
             self.exposure = float(exposure_scale)
         if bloom_gain is not None:
             self.bloom_gain = float(bloom_gain)
+        if target_base is not None:
+            self.red_sign_x = -1.0 if target_base == "minus_x" else 1.0
 
     def _compute_mvp(self, p_body: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Build MVP mapping Arena Z-up world coordinates -> OpenGL clip space."""
@@ -421,6 +438,7 @@ class RMUC2027CameraRenderer:
         self.ctx.enable(self.ctx.DEPTH_TEST)
         self.prog_scene["u_mvp"].write(mvp.tobytes())
         self.prog_scene["u_emissive_boost"].value = 1.0
+        self.prog_scene["u_red_sign_x"].value = self.red_sign_x
         self.vao_arena.render()
         if self.add_vertical_boards:
             self.vao_boards.render()

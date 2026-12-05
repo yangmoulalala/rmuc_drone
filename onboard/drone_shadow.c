@@ -1128,8 +1128,9 @@ int main(int argc, char **argv)
              * 100 ms takeover for 350 ms so it does not slam reverse pitch brakes
              * 30-50 cm in front of the armor plate (350+100=450 ms < 500 ms grace). */
             const long long vision_loss_ms=target_guard_loss_ms(&target_guard,hold_now_ms);
+            const int close_coast_ms=(last_vision_range_m<=1.25f)?450:350;
             const int hold_target_present=target_present ||
-                (target_guard_coasting(&target_guard) && vision_loss_ms>=0 && vision_loss_ms<350);
+                (target_guard_coasting(&target_guard) && vision_loss_ms>=0 && vision_loss_ms<close_coast_ms);
             int hold_request=position_hold_select(&hold_switch,hold_now_ms,hold_eligible,
                 hold_target_present,target_stable,
                 hold_height_ready,position_hold.active);
@@ -1195,18 +1196,18 @@ int main(int argc, char **argv)
 
             if (opt.output_mode == OUTPUT_POLICY && !block_reason && !position_hold_command) {
                 const int coasting = target_guard_coasting(&target_guard);
-                const int terminal_coast = coasting && last_vision_range_m <= 0.85f &&
-                                           vision_loss_ms >= 0 && vision_loss_ms < 220;
+                const int terminal_coast = coasting && last_vision_range_m <= 1.25f &&
+                                           vision_loss_ms >= 0 && vision_loss_ms < 450;
                 float cmd_action[4];
                 FlightSafetyMode smode;
                 if (terminal_coast) {
-                    /* Close-range target exited bottom of frame (<0.85 m): carry forward
-                     * momentum cleanly for 220 ms (level wings, mild +8 deg forward pitch,
+                    /* Close-range target exited frame (<=1.25 m): carry forward
+                     * momentum cleanly for up to 450 ms (level wings, +10 deg forward pitch,
                      * hover thrust) instead of slamming nose-up braking right before impact. */
                     float cos_t = fminf(1.0f, fmaxf(0.65f, -aligned_gravity[2]));
                     float pitch_now = asinf(fminf(0.95f, fmaxf(-0.95f, aligned_gravity[0])));
                     float r_rate = fminf(0.8f, fmaxf(-0.8f, 3.0f * aligned_gravity[1] - 0.15f * rates[0]));
-                    float p_rate = fminf(0.8f, fmaxf(-0.8f, 2.5f * (0.14f - pitch_now) - 0.15f * rates[1]));
+                    float p_rate = fminf(0.8f, fmaxf(-0.8f, 2.5f * (0.18f - pitch_now) - 0.15f * rates[1]));
                     float y_rate = fminf(0.6f, fmaxf(-0.6f, -0.4f * rates[2]));
                     float f_hov = FLIGHT_MASS_KG * 9.81f / cos_t;
                     cmd_action[0] = fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f));

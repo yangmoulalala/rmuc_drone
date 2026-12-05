@@ -346,6 +346,38 @@ static void test_audit_p0_regressions(void)
         sx_n += sv_n * 0.02f; sx_e += sv_e * 0.02f;
     }
     assert(mc.search_trim_left_m_s2 > 0.15f && hypotf(sx_n, sx_e) < 0.25f);
+
+    /* 6. Pitch-dominant crash (pitch=+80 deg nose-down, roll=5 deg) must pulse PITCH (<1500) */
+    mission_reset(&mc, &cfg);
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    m = make_msp(1000, 5.0f, 80.0f, 0.0f, 3.8f, 0, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1000, 300, 0);
+    for (uint64_t t = 1000; t <= 1920; t += 20) {
+        m = make_msp(t, 5.0f, 80.0f, 0.0f, 3.8f, 0, 1, 0, 1, 0.0f, 0.0f, 1);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(out.state == MISSION_TURTLE_PREP && mc.turtle_use_pitch == 1);
+    m = make_msp(1960, 5.0f, 80.0f, 0.0f, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    assert(mission_step(&mc, 1960, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    m = make_msp(1980, 5.0f, 79.0f, 0.0f, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    assert(mission_step(&mc, 1980, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TURTLE_FLIP && out.raw_semantic_rc[0] == 1500 && out.raw_semantic_rc[1] < 1500);
+
+    /* 7. Post-impact base-ledge ToF drop (1080 mm -> 340 mm) must NOT rebase ground_m or spike climb */
+    mission_reset(&mc, &cfg);
+    mc.state = MISSION_IMPACT_RECOVER;
+    mc.state_entered_ms = 2000;
+    mc.last_step_ms = 1980;
+    m = make_msp(1980, 0.0f, 0.0f, 0.0f, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    assert(!vertical_estimator_update(&mc.vertical, &m, 1980, 1.08f, 1980, 1));
+    mc.vertical_initialized = 1;
+    mc.height_m = 1.08f;
+    for (uint64_t t = 2000; t <= 2300; t += 20) {
+        m = make_msp(t, 2.0f, 3.0f, 0.0f, 3.5f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 340, 150);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(fabsf(mc.vertical.ground_m) < 0.01f && fabsf(mc.height_m - 1.08f) < 0.05f);
 }
 
 int main(void)

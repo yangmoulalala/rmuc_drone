@@ -156,6 +156,7 @@ typedef struct {
     unsigned turtle_attempts;
     unsigned total_turtle_flips;
     int turtle_direction;
+    int turtle_use_pitch;
     float turtle_entry_cos_tilt;
     uint64_t turtle_flip_started_ms;
 

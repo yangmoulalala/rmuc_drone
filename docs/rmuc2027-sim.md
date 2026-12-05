@@ -29,13 +29,13 @@
 
 ## 3. 仿真架构与真实闭环模块
 
-- **地图资产管线**（`sim/rmuc2027_map.py`）：生成忽略目录 `work/rmuc2027_sim/` 下的 `rmuc2027_sim_mesh.npz`（碰撞+渲染三角面）、`rmuc2027_arena_web.glb`（25 材质合并网页 3D 模型）与 `rmuc2027_metadata.json`。
-- **C99 三维 BVH 碰撞与 ToF 引擎**（`sim/arena_geom.c` → `libarena_geom.so`）：对全部 160 万三角面在 ~0.35 s 内建立 BVH，以 840 Hz 执行 `110×110×65 mm` 机体椭球碰撞解算与 49 Hz 下视 MTF02P ToF 射线测距（完整复现起飞台边缘高度阶跃、坡道、基地顶面与倒置天花板反射）。
-- **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）渲染 640×480、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与红灯 LED 光学光晕的帧，并转换为 BT.601 全范围 NV12 图像。
+- **地图资产管线**（`sim/rmuc2027_map.py`）：生成忽略目录 `work/rmuc2027_sim/` 下的 `rmuc2027_sim_mesh.npz`（碰撞+渲染三角面）、`rmuc2027_arena_web.glb`（25 材质合并网页 3D 模型）与 `rmuc2027_metadata.json`（地面预设出生点自动查询局部三维台面高度并保证离地净空）。
+- **C99 三维 BVH 碰撞与 ToF 引擎**（`sim/arena_geom.c` → `libarena_geom.so`）：对全部 160 万三角面在 ~0.35 s 内建立 BVH，以 840 Hz 执行 `110×110×65 mm` 机体椭球碰撞/着地接触解算与 49 Hz 下视 MTF02P ToF 射线测距（完整复现起飞台边缘高度阶跃、坡道、基地顶面与倒置天花板反射）。
+- **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）超采样针孔缓冲渲染 640×480、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与光学光晕的帧，按进攻目标自动区分敌方红灯装甲板与己方蓝灯基地，并转换为 BT.601 全范围 NV12 图像。
 - **双模式真实机载 C 栈桥接**（`onboard/full_sim_bridge.c` → `libfull_sim.so`）：
-  - **视觉**：直接调用 `vision_detect_nv12()` + `camera_measure_target()` + `camera_sensor_to_policy_uv()`；
-  - **模式 1（`mission`）**：直接运行 `mission_control.c` + `vertical_estimator.c` + `control_guard.c`（5 帧/160 ms 稳定门控）+ `flight_control.c` + Betaflight 2026.6.2 解锁/互锁/反乌龟/1 kHz 冲击检测模型；
-  - **模式 2（`s55_hold`）**：直接运行 `position_hold.c`（ADRC/LESO 定点）+ `flight_policy.c`（`policy.h` 时序 s55 网络）+ `flight_safety.c` + 220 ms `terminal_coast`。
+  - **视觉与时序对齐**：直接调用 `vision_detect_nv12()` + `camera_measure_target()` + `camera_sensor_to_policy_uv()`，并通过 `flight_align_ms()` 对齐相机管线与飞控姿态延迟；
+  - **模式 1（`mission`）**：直接运行 `mission_control.c`（含基地台面 ToF 阶跃遮挡抑制、大推力瞬态压降补偿与俯仰/横滚自适应反乌龟）+ `vertical_estimator.c` + `control_guard.c`（5 帧/160 ms 稳定门控）+ `flight_control.c` + Betaflight 2026.6.2 解锁/互锁/反乌龟/1 kHz 冲击检测模型；
+  - **模式 2（`s55_hold`）**：直接运行 `position_hold.c`（ADRC/LESO 定点及丢目标航向重捕获）+ `flight_policy.c`（`policy.h` 时序 s55 网络）+ `flight_safety.c` + 450 ms 近距（`≤1.25 m`）`terminal_coast`。
 
 ## 3. 快速使用
 
@@ -48,16 +48,13 @@ make -C onboard all
 # 2. (如首次运行或更新 STEP 地图) 生成三维地图资产
 .venv/bin/python -m sim.rmuc2027_map
 
-# 3. 启动浏览器实时 3D 场地 + SC3336 FPV + C 视觉控制台（默认跨场绕塔场景）
-.venv/bin/python -m tools.rmuc2027_sim_server --port 8770
+# 3. 启动统一 WebUI（默认进入真机操作台，切换至「3D 仿真平台」按需启动仿真）
+.venv/bin/python -m tools.webui --port 8770
 
-# 4. 运行 5 场景全闭环无头验证套件（报告保存至 work/rmuc2027_sim/validation/）
-.venv/bin/python -m tools.validate_rmuc2027_sim
-
-# 5. 单场景命令行无头测试（可指定 --mode mission|s55_hold、--preset、--no-pilot-transit 等）
-.venv/bin/python -m tools.rmuc2027_sim_server --headless --preset cross_arena_pad2_to_base_plus_x --duration 26
+# 4. 单场景命令行无头测试（可指定 --mode mission|s55_hold、--preset、--no-pilot-transit 等）
+.venv/bin/python -m tools.webui --headless --preset cross_arena_pad2_to_base_plus_x --duration 26
 ```
 
-启动 `rmuc2027_sim_server` 后，在 Windows 浏览器打开终端打印的 `http://127.0.0.1:8770/`（若 WSL NAT 转发异常，使用打印的 `http://<WSL-IP>:8770/`）即可实时查看：
+启动 `tools.webui` 后，在 Windows 浏览器打开终端打印的 `http://127.0.0.1:8770/`（若 WSL NAT 转发异常，使用打印的 `http://<WSL-IP>:8770/`），切换至 **「3D 仿真平台」** 并点击 **「启动 3D 仿真」** 即可实时查看：
 - 左侧：Three.js 交互式 RMUC 2027 3D 场地、无人机实时姿态与飞行轨迹、下视 ToF 激光束、起飞降落点与基地目标高亮（支持自由轨道 / 跟随无人机 / 俯视 / 基地视角切换）；
 - 右侧：实时 640×480 SC3336 畸变 FPV 视频流与 `onboard/vision.c` 识别叠加框、场景/双模式切换、AUX1 ARM / AUX2 OVERRIDE 接管开关、故障注入（翻机反乌龟、相机卡死、低电降落、侧风）与状态转移日志。

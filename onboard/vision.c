@@ -147,8 +147,9 @@ static int red_pixel(const uint8_t *p, int x, int y)
 {
     int uv = PIXELS + (y / 2) * VISION_WIDTH + (x & ~1);
     int u = p[uv], v = p[uv + 1];
-    return p[y * VISION_WIDTH + x] >= 45 && v >= 160 &&
-           u <= 135 && v - u >= 35;
+    int yy = p[y * VISION_WIDTH + x];
+    return (yy >= 45 && v >= 160 && u <= 135 && v - u >= 35) ||
+           (yy >= 32 && v >= 154 && u >= 80 && u <= 135 && v - u >= 34);
 }
 
 static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
@@ -178,14 +179,16 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
             int q=(int)queue_buf[head++],px=q%VISION_WIDTH,py=q/VISION_WIDTH,k;
             int neighbors[4]={q-1,q+1,q-VISION_WIDTH,q+VISION_WIDTH};
             int val=p[q];
+            int uv_q=PIXELS+(py/2)*VISION_WIDTH+(px&~1);
+            int r_est=red_strength(val,p[uv_q+1]);
             if(use_red_strength) {
-                int uv=PIXELS+(py/2)*VISION_WIDTH+(px&~1);
-                val=red_strength(val,p[uv+1]);
+                val=r_est;
             }
             float wt=1.0f+fmaxf(0.0f,(float)val-180.0f);
-            ++n; sw+=wt; sx+=wt*px; sy+=wt*py;
-            sxx+=wt*px*px; syy+=wt*py*py; sxy+=wt*px*py;
-            sum+=val; hot+=val>=235;
+            float psy=(float)py*VISION_Y_SCALE;
+            ++n; sw+=wt; sx+=wt*px; sy+=wt*psy;
+            sxx+=wt*px*px; syy+=wt*psy*psy; sxy+=wt*px*psy;
+            sum+=val; hot+=(val>=218 || r_est>=235);
             if(px<x0)x0=px;
             if(px>x1)x1=px;
             if(py<y0)y0=py;
@@ -199,11 +202,11 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
                 }
             }
         }
-        if(n<8 || n>2500 || x0<2 || y0<2 || x1>VISION_WIDTH-3 || y1>VISION_HEIGHT-3)
+        if(n<6 || n>2500 || x0<2 || y0<2 || x1>VISION_WIDTH-3 || y1>VISION_HEIGHT-3)
             continue;
         /* Keep a bright core requirement, but do not make saturation a
          * fraction of component area: distant lamps occupy only a few cells. */
-        if(sum/n<(use_red_strength?215.0f:205.0f) || hot<2 || sw<=0.0f) continue;
+        if(sum/n<(use_red_strength?208.0f:198.0f) || hot<2 || sw<=0.0f) continue;
         cx=sx/sw; cy=sy/sw;
         a=fmaxf(0.0f,sxx/sw-cx*cx); c=fmaxf(0.0f,syy/sw-cy*cy); b=sxy/sw-cx*cy;
         major=(a+c+sqrtf((a-c)*(a-c)+4*b*b))*0.5f;
@@ -214,7 +217,7 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
         for(i=clamp_i(y0-4,0,VISION_HEIGHT-1);i<=clamp_i(y1+4,0,VISION_HEIGHT-1);++i)
             for(j=clamp_i(x0-4,0,VISION_WIDTH-1);j<=clamp_i(x1+4,0,VISION_WIDTH-1);++j)
                 red+=red_pixel(p,j,i);
-        if(red/length<0.8f) continue;
+        if(red/length<0.72f) continue;
         angle=0.5f*atan2f(2*b,a-c);
         vx=cosf(angle);vy=sinf(angle);
         if(vy<0 || (fabsf(vy)<0.001f && vx<0)){vx=-vx;vy=-vy;}
@@ -222,7 +225,8 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
          * covariance-derived length, define the rotated corners/endpoints. */
         for(head=0;head<tail;++head) {
             int q=(int)queue_buf[head];
-            float px=q%VISION_WIDTH-cx,py=q/VISION_WIDTH-cy;
+            float px=(float)(q%VISION_WIDTH)-cx;
+            float py=(float)(q/VISION_WIDTH)*VISION_Y_SCALE-cy;
             float t=px*vx+py*vy,w=-px*vy+py*vx;
             if(t<t0)t0=t;
             if(t>t1)t1=t;
@@ -231,18 +235,18 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
         }
         t0-=0.5f;t1+=0.5f;w0-=0.5f;w1+=0.5f;
         length=t1-t0;width=w1-w0;
-        lamp=(Lamp){x0,y0,x1,y1,n,cx,cy,vx,vy,length,width,sum/n,red/length,{0},{0}};
+        lamp=(Lamp){x0,y0,x1,y1,n,cx,cy/VISION_Y_SCALE,vx,vy,length,width,sum/n,red/length,{0},{0}};
         for(i=0;i<4;++i){
             float t=(i==0||i==3)?t0:t1,w=i<2?w0:w1;
             lamp.quad[2*i]=cx+t*vx-w*vy;
-            lamp.quad[2*i+1]=cy+t*vy+w*vx;
+            lamp.quad[2*i+1]=(cy+t*vy+w*vx)/VISION_Y_SCALE;
         }
         for(i=0;i<2;++i){
             /* Center lamp endpoints on the intensity-weighted subpixel centerline
              * (w=0) rather than the integer midpoint of the binary mask boundaries. */
             float t=i?t1:t0;
             lamp.ends[2*i]=cx+t*vx;
-            lamp.ends[2*i+1]=cy+t*vy;
+            lamp.ends[2*i+1]=(cy+t*vy)/VISION_Y_SCALE;
         }
         if(count<32) lamps[count++]=lamp;
         else {
@@ -253,7 +257,7 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
     }
     for(i=0;i<count;++i) for(j=i+1;j<count;++j) {
         Lamp *l=&lamps[i],*r=&lamps[j];
-        float dx=r->cx-l->cx,dy=r->cy-l->cy,dist=sqrtf(dx*dx+dy*dy);
+        float dx=r->cx-l->cx,dy=(r->cy-l->cy)*VISION_Y_SCALE,dist=sqrtf(dx*dx+dy*dy);
         float length=(l->length+r->length)*0.5f;
         float ratio=l->length/r->length, align,core,score;
         int dark=0,total=0,k,m;
@@ -270,14 +274,14 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
         for(k=0;k<7;++k) for(m=0;m<7;++m) {
             float t=0.2f+0.6f*k/6.0f, along=(m/6.0f-0.5f)*0.8f*length;
             int px=(int)lroundf(l->cx+t*dx+along*l->vx);
-            int py=(int)lroundf(l->cy+t*dy+along*l->vy);
+            int py=(int)lroundf(l->cy+(t*dy+along*l->vy)/VISION_Y_SCALE);
             if(px<0 || px>=VISION_WIDTH || py<0 || py>=VISION_HEIGHT) continue;
             ++total; dark+=p[py*VISION_WIDTH+px]<90;
             dark_sum+=p[py*VISION_WIDTH+px];
         }
         if(total<40 || (float)dark/total<0.78f || dark_sum/total>75.0f) continue;
         core=(l->mean+r->mean)*0.5f;
-        if(core-dark_sum/total<130.0f) continue;
+        if(core-dark_sum/total<118.0f) continue;
         if(!board_geometry(l,r,cfg,board,&board_cx,&board_cy))continue;
         score=length*dist*align*(core-dark_sum/total);
         if(score<=best) continue;
@@ -375,20 +379,22 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             for(;x+16<=VISION_WIDTH;x+=16) {
                 uint8x8x2_t chroma=vld2_u8(p+uv_row+x);
                 uint8x8_t cand=vand_u8(
-                    vcle_u8(chroma.val[0],vdup_n_u8(115)),
-                    vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(175)),
-                            vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(65))));
+                    vcle_u8(chroma.val[0],vdup_n_u8(132)),
+                    vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(140)),
+                            vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(22))));
                 if(vget_lane_u64(vreinterpret_u64_u8(cand),0)==0) continue;
                 for(int k=0;k<16;k+=2) {
                     int px=x+k,at=y*VISION_WIDTH+px,uv=uv_row+px;
                     int u=p[uv],v=p[uv+1];
-                    if(u<=115 && v>=175 && v-u>=65) {
+                    if((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22)) {
                         int y00=p[at],y01=p[at+1];
                         int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
-                        uint8_t m00=(uint8_t)(y00>=60 && red_strength(y00,v)>=205);
-                        uint8_t m01=(uint8_t)(y01>=60 && red_strength(y01,v)>=205);
-                        uint8_t m10=(uint8_t)(y10>=60 && red_strength(y10,v)>=205);
-                        uint8_t m11=(uint8_t)(y11>=60 && red_strength(y11,v)>=205);
+                        int core_cell=(u>118 || v<170);
+                        int y_min=core_cell?175:60;
+                        uint8_t m00=(uint8_t)(y00>=y_min && red_strength(y00,v)>=200);
+                        uint8_t m01=(uint8_t)(y01>=y_min && red_strength(y01,v)>=200);
+                        uint8_t m10=(uint8_t)(y10>=y_min && red_strength(y10,v)>=200);
+                        uint8_t m11=(uint8_t)(y11>=y_min && red_strength(y11,v)>=200);
                         mask_buf[at]=m00; mask_buf[at+1]=m01;
                         mask_buf[at+VISION_WIDTH]=m10; mask_buf[at+VISION_WIDTH+1]=m11;
                         any_pure_red |= m00 | m01 | m10 | m11;
@@ -399,13 +405,15 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             for(;x<VISION_WIDTH;x+=2) {
                 int at=y*VISION_WIDTH+x,uv=uv_row+x;
                 int u=p[uv],v=p[uv+1];
-                if(u<=115 && v>=175 && v-u>=65) {
+                if((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22)) {
                     int y00=p[at],y01=p[at+1];
                     int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
-                    uint8_t m00=(uint8_t)(y00>=60 && red_strength(y00,v)>=205);
-                    uint8_t m01=(uint8_t)(y01>=60 && red_strength(y01,v)>=205);
-                    uint8_t m10=(uint8_t)(y10>=60 && red_strength(y10,v)>=205);
-                    uint8_t m11=(uint8_t)(y11>=60 && red_strength(y11,v)>=205);
+                    int core_cell=(u>118 || v<170);
+                    int y_min=core_cell?175:60;
+                    uint8_t m00=(uint8_t)(y00>=y_min && red_strength(y00,v)>=200);
+                    uint8_t m01=(uint8_t)(y01>=y_min && red_strength(y01,v)>=200);
+                    uint8_t m10=(uint8_t)(y10>=y_min && red_strength(y10,v)>=200);
+                    uint8_t m11=(uint8_t)(y11>=y_min && red_strength(y11,v)>=200);
                     mask_buf[at]=m00;
                     mask_buf[at+1]=m01;
                     mask_buf[at+VISION_WIDTH]=m10;
@@ -453,7 +461,7 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
             int u=p[uv],v=p[uv+1];
             int sig=red_strength(yy,v);
             red_cells+=yy>=50 && u<=130 && v>=160 && v-u>=40;
-            hot+=sig>=235;
+            hot+=(sig>=228 || (yy>=180 && v>=130));
             /* Full-resolution intensity-weighted subpixel centroid inside the
              * 2x2 cell reduces quantization jitter and fringe asymmetry. */
             int s00=red_strength(y00,v),s01=red_strength(y01,v);
@@ -477,8 +485,8 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
                 if(point_mask[nq]) {point_mask[nq]=0;queue_buf[tail++]=(uint32_t)nq;}
             }
         }
-        if(tail<2 || tail>32 || red_cells<1 || (red_cells<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
-           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<140 || sw<=0.0f)continue;
+        if(tail<2 || tail>32 || red_cells<1 || hot<1 || (red_cells<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
+           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<222 || sw<=0.0f)continue;
         Blob cand=(Blob){sx/sw,sy/sw,sum/tail,(int)tail};
         if(count<32) {
             blobs[count++]=cand;
@@ -491,7 +499,7 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
     }
     for(int i=0;i<count;++i)for(int j=i+1;j<count;++j) {
         Blob *a=&blobs[i],*b=&blobs[j];
-        float dx=b->x-a->x,dy=b->y-a->y,dist=hypotf(dx,dy);
+        float dx=b->x-a->x,dy=(b->y-a->y)*VISION_Y_SCALE,dist=hypotf(dx,dy);
         float ratio=(float)a->n/b->n,mean=(a->mean+b->mean)*.5f;
         float inside=0,outside[2]={0,0};
         int dark=0,light[2]={0,0},ok=1;
@@ -502,14 +510,14 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
         float h=dist*cfg->board_height_m/cfg->board_width_m;
         for(int k=0;k<5;++k)for(int m=0;m<5;++m) {
             float t=.35f+.075f*k,s=(m-2)*.12f*h;
-            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+t*dy+s*ny);
+            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+(t*dy+s*ny)/VISION_Y_SCALE);
             if(x<0 || x>=VISION_WIDTH || y<0 || y>=VISION_HEIGHT){ok=0;continue;}
             int yy=p[y*VISION_WIDTH+x];inside+=yy;dark+=yy<90;
         }
         if(!ok || dark<21 || inside/25>75 || mean-inside/25<45)continue;
         for(int k=0;k<5;++k)for(int side=-1;side<=1;side+=2) {
             float t=.25f+.125f*k,s=side*.72f*h;
-            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+t*dy+s*ny);
+            int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+(t*dy+s*ny)/VISION_Y_SCALE);
             if(x<0 || x>=VISION_WIDTH || y<0 || y>=VISION_HEIGHT){ok=0;continue;}
             int yy=p[y*VISION_WIDTH+x],side_index=side>0;
             outside[side_index]+=yy;light[side_index]+=yy>inside/25+12;
