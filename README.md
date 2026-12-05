@@ -26,12 +26,11 @@ drone/
 ├── sim/                 动力学、相机、专家、代价和执行器
 ├── onboard/             RV1103机载C、服务、当前部署模型与回归样本
 ├── cfg/                 当前硬件、部署与研究候选身份
-├── tools/               预览、标定、部署、评估、回放及回归入口
-├── docs/                当前契约、标定、视觉及清理记录
-├── artifacts/           有效标定、部署和飞行诊断证据（本地）
+├── tools/               WebUI 仿真服务（rmuc2027_sim_server.py）与真机摄像头预览（live_preview.py）
+├── docs/                当前契约、仿真、标定与视觉文档
 ├── firmware/betaflight/ BF固件补丁与构建入口
-├── refer/、figs/         参考资料与设计插图
-├── work/                新实验、报告、回放和临时文件（忽略）
+├── refer/               参考资料与场地 STEP 模型
+├── work/                Betaflight 源码与 RMUC2027 仿真资产（忽略）
 └── .venv/、.toolchains/  本地依赖（忽略）
 ```
 
@@ -41,20 +40,8 @@ drone/
 
 ```sh
 make -C onboard all test
-.venv/bin/python -m strategies.asymmetric_ppo.test
-.venv/bin/python -m strategies.visual_inertial.test
-.venv/bin/python -m strategies.asymmetric_ppo.evaluate --out work/ppo-eval-new
-.venv/bin/python -m strategies.visual_inertial.evaluate --n 2048 --seeds 98765 98766 98767 98768 98769 98770 --out work/vi-eval-new.json
-.venv/bin/python -m tools.replay --out work/replay.json
-.venv/bin/python -m tools.check_replay --data work/replay.json
-.venv/bin/python -m tools.build_replay
-.venv/bin/python -m tools.build_report
-python3 tools/board_ssh.py /oem/drone/status_policy.sh
-python3 tools/live_preview.py --port 8765 --every 8
 .venv/bin/python -m tools.rmuc2027_sim_server --port 8770
-.venv/bin/python -m tools.validate_rmuc2027_sim
+python3 tools/live_preview.py --port 8765 --every 8
 ```
 
 训练见[docs/training.md](docs/training.md)，RMUC2027三维闭环仿真见[docs/rmuc2027-sim.md](docs/rmuc2027-sim.md)，工具见[tools/README.md](tools/README.md)，机载状态/保护见[onboard/README.md](onboard/README.md)，观测/动作见[docs/policy-design.md](docs/policy-design.md)，标定见[docs/hardware-calibration.md](docs/hardware-calibration.md)。
-
-旧训练、重复checkpoint、废弃脚本和旧文档已项目外归档，位置及恢复方法见[docs/cleanup.md](docs/cleanup.md)。

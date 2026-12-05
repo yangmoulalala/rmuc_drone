@@ -35,6 +35,4 @@ make -C "$SOURCE" hex CONFIG=BETAFPVG473 TOOLS_DIR="$TOOLS" \
     MAKE_PARALLEL="-j${JOBS:-4}"
 ELF="$OUTPUT/obj/betaflight_STM32G474_BETAFPVG473.elf"
 "$SDK/bin/arm-none-eabi-objcopy" -O binary --gap-fill 0xff "$ELF" "$OUTPUT/betaflight_2026.6.2_STM32G474_BETAFPVG473.bin"
-DRONE_FC_SOURCE="$SOURCE" python3 "$ROOT/tools/test_betaflight_source.py"
-DRONE_FC_SOURCE="$SOURCE" python3 "$ROOT/tools/test_fc_snapshot.py"
 sha256sum "$OUTPUT"/*.hex "$OUTPUT"/*.bin

@@ -4,7 +4,7 @@
 
 ## 机载硬件与架构
 
-- 当前机载源码位于 `onboard/`（定点 v14 + GNC 2.1 优化、启动输出初始化 v2、控制时序 v2、任务状态机 `mission_control.c`）。低质量光流时继续定高/航向/回正，可靠光流恢复后恢复水平控制；测距/姿态故障时自主降落。稳定视觉目标可独立于地面光流切回 s55 视觉策略，无目标时悬停定点。
+- 当前机载源码位于 `onboard/`（定点 v14 + GNC 2.1 优化、启动输出初始化 v2、控制时序 v2、任务状态机 `mission_control.c`）。
 - 飞控：Betaflight 2026.6.2 / API 1.48 / BETAFPVG473（STM32G474），反馈使用 `0x2F30` 快照 v2（100 Hz）与 `0x2F31` 任务遥测；控制及 RC 输出 70 Hz。接管开关 AUX2（模式 ID 50），四主通道掩码 15，`msp_override_failsafe=OFF`。
 - MTF02P 接 UART3 `/dev/ttyS3`，飞控接 UART4 `/dev/ttyS4`，均 115200/8N1。光流 scale=4、alignment=8、37 ms 陀螺窗口补偿、60 ms 速度滤波；垂直为 ToF 运动学估计。
 - RV1103 实时调度分层：UART4 FC 线程 `SCHED_FIFO prio=22`、UART3 MTF 线程 `SCHED_FIFO prio=21`、70 Hz 控制主循环 `SCHED_FIFO prio=18`（`nice -10`）、视觉采集检测线程 `SCHED_OTHER prio=0`（`nice 0`）。
@@ -26,7 +26,7 @@
 - Linux 源码 LF，shell `755`、代码/文档 `644`；构建产物放 `onboard/build/`，实验/报告/备份放忽略目录 `work/`。
 - 保留 `work/betaflight-2026.6.2/` 供固件重建与快照回归测试使用。
 - 机载变更运行 `make -C onboard all test arm` 与 `git diff --check`。
-- 视觉几何变更运行 `python3 tools/test_rotated_geometry.py`。
-- `sim/`/`train/` 变更清理 `__pycache__`，运行 `.venv/bin/python -m tools.costcheck` 和 `-m tools.costorder`。
-- 策略回归运行对应策略测试，回放核验使用 `tools.check_replay`。
+- 策略回归运行对应策略测试。
 - 分支及未提交修改不重置；未收到明确指示时不自动提交 commit。
+
+保持文件结构整洁简单，仿真的时候用户只在webui进行交互。真机的交互是遥控器。

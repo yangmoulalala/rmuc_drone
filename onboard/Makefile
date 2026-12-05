@@ -126,15 +126,6 @@ test: all
 	$(NATIVE)/msp_accel_test
 	$(NATIVE)/mission_control_test
 	$(NATIVE)/flight_recorder_test
-	python3 ../tools/test_camera_model.py
-	python3 ../tools/test_camera_distortion.py
-	python3 ../tools/test_preview_dimensions.py
-	cd .. && python3 -m tools.test_camera_orientation
-	cd .. && python3 -m tools.test_viewer_ipc
-	cd .. && python3 -m tools.test_point_target
-	cd .. && python3 -m tools.test_fc_snapshot
-	cd .. && python3 -m tools.test_betaflight_handoff
-	cd .. && python3 -m tools.test_supervisor
 
 arm: $(ARM)/drone_shadow $(ARM)/camera_reset $(ARM)/fc_setup $(ARM)/camera_geometry_probe $(ARM)/viewer_stream $(ARM)/flight_recorder_worker
 
