@@ -135,14 +135,19 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     float norm=g[0]*g[0]+g[1]*g[1]+g[2]*g[2];
     if(fabsf(norm-1)>0.02f)return -1;
     force=(clip(proposed[0],-1,1)+1)*.5f*FLIGHT_MAX_THRUST_N;
+    const float tilt_limit = (mode == FLIGHT_SAFETY_VISION) ? SAFETY_VISION_TILT_LIMIT : SAFETY_TILT_LIMIT;
     for(int i=0;i<3;++i) {
         float desired=level_recovery?(i==0?3*g[1]-.3f*rates[0]:
                          i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
+        float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
+            (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) : SAFETY_RATE_LIMIT;
         float limit=(level_recovery || mode==FLIGHT_SAFETY_POSITION_HOLD)?
-                    SAFETY_RATE_LIMIT:.25f+(SAFETY_RATE_LIMIT-.25f)*ramp;
+                    max_rate:(0.25f+(max_rate-0.25f)*ramp);
         w[i]=clip(desired,-limit,limit);
-        if(!level_recovery) {
-            float slew=mode==FLIGHT_SAFETY_POSITION_HOLD?12.0f:3.0f;
+        /* Keep fast 60 rad/s^2 slew for position_hold (no phase lag); preserve the
+         * proven Nov-19 3.0 rad/s^2 vision slew that stabilizes s55's raw rate spikes. */
+        if(!level_recovery && dt>0.0f) {
+            float slew=mode==FLIGHT_SAFETY_POSITION_HOLD?60.0f:3.0f;
             w[i]=clip(w[i],s->previous_rates[i]-slew*dt,s->previous_rates[i]+slew*dt);
         }
     }
@@ -177,9 +182,13 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
         if(sin_tilt>1e-5f) {
             float tilt=atan2f(sin_tilt,-g[2]);
             float tilt_j[3]={-g[1]/sin_tilt,g[0]/sin_tilt,0};
-            constrain(w,tilt_j,(SAFETY_TILT_LIMIT-tilt)/.18f);
+            constrain(w,tilt_j,(tilt_limit-tilt)/.18f);
         }
-        for(int i=0;i<3;++i)w[i]=clip(w[i],-SAFETY_RATE_LIMIT,SAFETY_RATE_LIMIT);
+        for(int i=0;i<3;++i) {
+            float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
+                (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) : SAFETY_RATE_LIMIT;
+            w[i]=clip(w[i],-max_rate,max_rate);
+        }
     }
     /* Check the full finite rotation, including lens distortion and the tilt
      * cone. Scaling toward hold is feasible even at an already-clipped edge.
@@ -187,7 +196,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     for(int pass=0;pass<14;++pass) {
         float predicted_g[3],predicted_ray[3],pos[2];
         memcpy(predicted_g,g,sizeof(predicted_g));rotate(predicted_g,w,.18f);
-        int allowed=-predicted_g[2]>=fminf(-g[2],cosf(SAFETY_TILT_LIMIT))-1e-5f;
+        int allowed=-predicted_g[2]>=fminf(-g[2],cosf(tilt_limit))-1e-5f;
         if(!no_visual_target) {
             memcpy(predicted_ray,ray,sizeof(predicted_ray));rotate(predicted_ray,w,.18f);
             allowed=allowed && !pixels(predicted_ray,pos);

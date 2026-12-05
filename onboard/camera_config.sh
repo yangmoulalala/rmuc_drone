@@ -26,6 +26,13 @@ elif [ -r "$camera_intrinsics_file" ]; then
     set -- "$@" --fx "$camera_fx" --fy "$camera_fy" --cx "$camera_cx" --cy "$camera_cy"
 fi
 if [ -e "$camera_policy_approval_file" ]; then
-    # An invalid approval fails startup; it never silently grants another model.
     set -- "$@" --camera-policy-approval "$camera_policy_approval_file"
+fi
+if [ "${DRONE_MISSION:-0}" = "1" ] || [ -e /oem/drone/mission_mode ]; then
+    set -- "$@" --mission
+    if [ -r /oem/drone/mission_mode ]; then
+        IFS=' ' read -r mission_speed mission_low_bat _ < /oem/drone/mission_mode || true
+        if [ -n "${mission_speed:-}" ]; then set -- "$@" --mission-speed "$mission_speed"; fi
+        if [ -n "${mission_low_bat:-}" ]; then set -- "$@" --mission-low-battery "$mission_low_bat"; fi
+    fi
 fi

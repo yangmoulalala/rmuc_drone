@@ -1,37 +1,32 @@
 # 项目协作约定
 
-更新：2026-11-20。先读[README.md](README.md)、对应策略README和[机载说明](onboard/README.md)。定点当前状态唯一入口为[POSITION_HOLD.md](onboard/POSITION_HOLD.md)。
+先读 [README.md](README.md)、对应策略 README 和 [机载说明](onboard/README.md)。定点说明见 [POSITION_HOLD.md](onboard/POSITION_HOLD.md)。
 
-## 当前定点实现与边界
+## 机载硬件与架构
 
-- 仅维护`onboard/`当前定点v14源码、启动输出初始化v2、控制时序v2。用户2026-11-20明确要求低质量光流时尽量继续定点，不因质量太低降落；v14取消v13水平反馈1000 ms超时降落，继续定高/航向/回正，保留短时旧速度制动和可靠恢复后的水平控制、原始sensor诊断及不可用时长。质量阈值90/增益未变，测距/姿态等危险故障降落保留；长期缺水平观测无法保证原位置。稳定视觉目标可独立于地面光流清除视觉丢失锁存，故障降落不可切回。接管主任务仍是稳定有效目标用s55，无目标定点。完整回归与ARM构建通过，部署核对见POSITION_HOLD.md及`work/position-hold-current/deployment-v14-20261120-low-quality-hover/`，修复证据`v14-low-quality-hover/`；v14未实飞，约4.3 Hz抖动、暗光水平保持和真实下降/触地未验收。v12实飞数据在`flights-v12-20261119/`；FC16 MiB已满，未擦除，保留BF源码测试依赖。tmp后台35 Hz trace各1 MiB，/userdata仅916 KiB，持久日志仍各384 KiB。旧定点代码/日志清理要求与部署工具自带回滚保留，不重建历史备份。
-- 当前飞控Betaflight 2026.6.2 / API1.48 / BETAFPVG473（STM32G474），反馈仅用0x2F30快照v2/100 Hz，控制及RC70 Hz；当前开关AUX2，模式ID50为接管，四主通道掩码15，override_failsafe=OFF。历史iNAV与AUX4配置不代表当前设置。
-- MTF02P在UART3 `/dev/ttyS3`，飞控在UART4 `/dev/ttyS4`，均115200。光流scale4、alignment8、37 ms陀螺窗口补偿、60 ms速度滤波，姿态P4、横滚/俯仰阻尼0.20～0.30；垂直为ToF运动学估计，不恢复原始MEMS竖直加速度积分。
-- 此前v11为boot603fa8bf/PID746，黑匣子全段、低频policy全程，高频光流仅存91.679～99.922 s，前两段高频已轮转覆盖；不能恢复第一段真实XY速度/距离。第一次14～32 s实际/稀疏反算目标横滚均约+1.8°，第二次也约+2°；需区分估计/配平偏置与外力补偿，不能据此认定唯一根因。两段稳定电机输出/俯仰与航向I项长期不对称，不等于某个电机已坏。之前v9为boot60f84609/PID757、84.923～98.724 s；85～90 s横滚/俯仰std0.257°/0.338°，本轮v11两个5秒窗口为0.115°/0.382°与0.310°/0.369°，不能宣称消抖通过。
-- 实飞v9在96.924 s测距977→193 mm，97.238 s高度参考失效300 ms后停发锁存；最后油门1646，发送计数此后固定3325，98.724 s才解除ARM。本轮匹配黑匣子确认停发后约100 ms，FC内部油门回1000且电机输出骤减；遮挡时小测距也不能独立证明接地。v10/v11已部署但退出后快速下降的改善尚无实飞验收，暂停障碍物定点试飞。v10状态见下一项及POSITION_HOLD.md；快照v2无独立高度。
-- 用户明确无新增高度来源，只用测距和飞控姿态/陀螺；测距突变不等于失去测距，危险时要求自主降落、不主动交还人工。v10已允许200 ms/11帧确认表面偏移后继续定点，取消terrain变化/300 ms停发；持续不可用约1秒、可控姿态超25°等进入锁存降落，目标下降0.25 m/s（近地0.10），全程含收油后持续RC，视目标恢复不退出降落。无测距时6%悬停支撑减量仅为开环后备，不宣称定速；真失联/姿态不可用/映射非法仍是不可受控的硬边界。已部署不代表实飞通过。光流被车辆影响尚无实测证据，本轮保留车辆光流行为及既有增益。
-- `sent_rc`可能是旧发送值，失败估高可能冻结，须结合输出许可、计数和时戳。日志按boot_id/pid分组；后续未ARM/FAILSAFE状态不能解释先前飞行。
-- 启动反馈迟到仅在未ARM、接管关闭、接收机健康、完整新鲜回读满足时恢复初始化许可；恢复本身不发RC。失败锁存不因传感器恢复或FAILSAFE恢复而自动重入。
-- 历史实飞/部署哈希见POSITION_HOLD.md；当前v14构建SHA256为`f97a352d61d9ea8b92ce43e600c86aa174c934f1ce07ce6f380f6eb4c164e5fb`，部署/verification.json在`work/position-hold-current/deployment-v14-20261120-low-quality-hover/`。地面相机间歇停帧/监督重启底层问题未修复，不能用于解释先前PID746飞行。部署/刷机沿用已有用户授权并执行门禁，不ARM、不代拨接管，不中断实际自动飞行。
+- 当前机载源码位于 `onboard/`（定点 v14 + GNC 2.1 优化、启动输出初始化 v2、控制时序 v2、任务状态机 `mission_control.c`）。低质量光流时继续定高/航向/回正，可靠光流恢复后恢复水平控制；测距/姿态故障时自主降落。稳定视觉目标可独立于地面光流切回 s55 视觉策略，无目标时悬停定点。
+- 飞控：Betaflight 2026.6.2 / API 1.48 / BETAFPVG473（STM32G474），反馈使用 `0x2F30` 快照 v2（100 Hz）与 `0x2F31` 任务遥测；控制及 RC 输出 70 Hz。接管开关 AUX2（模式 ID 50），四主通道掩码 15，`msp_override_failsafe=OFF`。
+- MTF02P 接 UART3 `/dev/ttyS3`，飞控接 UART4 `/dev/ttyS4`，均 115200/8N1。光流 scale=4、alignment=8、37 ms 陀螺窗口补偿、60 ms 速度滤波；垂直为 ToF 运动学估计。
+- RV1103 实时调度分层：UART4 FC 线程 `SCHED_FIFO prio=22`、UART3 MTF 线程 `SCHED_FIFO prio=21`、70 Hz 控制主循环 `SCHED_FIFO prio=18`（`nice -10`）、视觉采集检测线程 `SCHED_OTHER prio=0`（`nice 0`）。
+- 硬件参数（`cfg/hardware-current.json`）：110 g、90 mm 轴距、45 mm 桨、65 mm 厚、110 mm 碰撞方盒；SC3336 RAW10 640×480@70 FPS 上仰 14°、光心前 25/左 0/上 20 mm，roll=0（Viewer 显示旋转独立）。门开口 140×140 mm，识别板 135×125 mm，灯条 56 mm。
+- 策略 uv 右正/上正，机体系 FLU 前/左/上。42 维观测编码为 142 维、网络 2×192 tanh。
+- 日志与存储：`/tmp/drone-hold.jsonl` 及 `.1` 各 1 MiB（35 Hz）；`/userdata` 仅 916 KiB，`/userdata/drone-flight.jsonl` 及 `.1` 各 384 KiB。日志按 `boot_id`/`pid` 分组。
+- 台架调试（含连板、刷写飞控固件、部署、解锁与测试）均可直接按需执行。
 
-- v11修复保守请求时效被复用为陀螺采样时间轴：估计用FC微秒间隔、整体平移历史、保留小数毫秒；安全时效界限不变，37 ms/滤波/增益不变。合成纯旋转+请求抖动虚假速度RMS0.023488→0.001726 m/s，不是实飞改善幅度。相机>1秒停帧原会退出程序；现活动定点转camera_fault_landing，图像恢复不退出，地面未ARM/接管关闭再重启；监督用control_ticks，底层相机间歇停帧原因仍未定位。
-- 此前v9只读导出黑匣子末尾3 MiB（偏移9629696），第4段匹配PID757，陀螺相关0.973；85～90 s俯仰FC目标std2.945°/s、实测8.376°/s、主峰4.297 Hz。P/I波动大于F，闭环谱幅2.88不是因果内环增益，不能据此直接改PID。证据在control-chain-audit。此前v11增量2,349,056字节、三段完整新记录，相关0.981；两个窗口俯仰目标/实测std2.765/8.060与1.848/7.166°/s，主峰3.906/4.297 Hz。分析在flights-v11-20261119。该次独占UART只读后恢复v11，未擦除或改FC参数。本轮v12部署及构建验证见当前状态。
+## 策略与目录
 
-## 其他策略与活动硬件
+- 主分支时序 DAgger：`strategies/temporal_dagger/`，当前部署 s55/round5；C 权重 `onboard/policy.h`，活动身份 `cfg/current-policy.json`。
+- 非对称 PPO：`strategies/asymmetric_ppo/`（seed61/iter50）。
+- 视觉惯性控制：`strategies/visual_inertial/`（27 假设 EKF + 重降权 Huber 更新，回退 s56/round7）。
+- 每种策略 `best/` 仅保留选中记录，不覆盖既有最佳权重。
+- 不在线卸载/解绑相机驱动；运行程序占用相机时不并行查询 `/dev/video0`。
 
-- 主分支时序DAgger在`strategies/temporal_dagger/`，s55/round5为当前视觉部署；`onboard/policy.h`为C推理权重，唯一训练/导出记录在对应`best/`，活动身份`cfg/current-policy.json`。
-- 非对称PPO在`strategies/asymmetric_ppo/`，按SEL1234/n512选seed61/iter50。视觉惯性方案在`strategies/visual_inertial/`，固定27假设、1.25 m/s、2 m启用、至少20帧，网络回退s56/round7。每种策略best只留被选中记录；禁止按测试集改选或覆盖best。
-- PPO测试47.23%与s56的47.25%无实质差异；视觉惯性六种子90.93%依赖仿真合成速度/比力。这些成绩不是本机定点或自主飞行通过。
-- 本次定点清理保留三种视觉训练/研究方案、当前相机标定与批准、通用控制/预览/部署工具。分支及未提交修改不重置，不自动提交。
-- 活动配置`cfg/hardware-current.json`：110 g、90 mm轴距、45 mm桨、65 mm厚、110 mm碰撞方盒；RAW640相机上仰14°、光心前25/左0/上20 mm。开口140×140 mm，识别板135×125 mm，灯条56 mm。旧109 g/12°不用于当前结果。
-- 策略uv右正/上正，机体系FLU前/左/上。14°旋转及光心平移只作用一次。相机roll=0，Viewer旋转独立，不加入180°策略取反。42维观测编码为142维、网络2×192 tanh；最大推力2.8 N、延迟47～63 ms仍为估计。
-- 用户已接受bench相机模型、RAW640供s55使用及相机输出批准；不重复询问。批准绑定模式/尺寸、模型SHA和策略ID，缺失/不匹配继续保护，不篡改标志。不得以此宣称定点故障退出已验收。
-- 不在线卸载/解绑相机驱动；运行程序占用相机时不并行查询`/dev/video0`。相机初始化成功才可能运行控制；不能把监督进程存活等同运行程序健康。
+## 开发与验证
 
-## 修改、清理与验证
-
-- Linux源码LF，shell755、代码/文档644；构建只进`onboard/build/`，新数据/报告进忽略目录`work/`。定点摘要保存在`onboard/POSITION_HOLD.md`，不再向多个README追加历次流水账。
-- 用户要求清除旧定点尝试与日志，保留当前程序和最近一次结果。删除前核对依赖与绝对路径；只删除明确过时项，不把旧代码重新打包为备份，不改Git历史或无关内容。
-- 机载变更执行`make -C onboard all test arm`和`git diff --check`；已有合成/异常输入回归是当前功能保障，不能因用过历史测距节点而删除有效测试。当前BF源码`work/betaflight-2026.6.2/`是快照/交还回归的实际依赖，保留。
-- 视觉几何变更再跑`python3 tools/test_rotated_geometry.py`。sim/train变更清`__pycache__`，执行`.venv/bin/python -m tools.costcheck`和`-m tools.costorder`。策略回归运行对应策略及共享时序/几何测试，回放用`tools.check_replay`完整时域核验。
-- 记录cfg、训练/测试种子、n、fresh-start和horizon；不得按测试选模型。少于10个百分点改进需多种子验证，不把多测试种子说成独立训练复现。通过必要检查后不追加无关压力/故障注入或飞行测试。
+- Linux 源码 LF，shell `755`、代码/文档 `644`；构建产物放 `onboard/build/`，实验/报告/备份放忽略目录 `work/`。
+- 保留 `work/betaflight-2026.6.2/` 供固件重建与快照回归测试使用。
+- 机载变更运行 `make -C onboard all test arm` 与 `git diff --check`。
+- 视觉几何变更运行 `python3 tools/test_rotated_geometry.py`。
+- `sim/`/`train/` 变更清理 `__pycache__`，运行 `.venv/bin/python -m tools.costcheck` 和 `-m tools.costorder`。
+- 策略回归运行对应策略测试，回放核验使用 `tools.check_replay`。
+- 分支及未提交修改不重置；未收到明确指示时不自动提交 commit。

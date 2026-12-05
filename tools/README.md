@@ -23,4 +23,4 @@
 python3 tools/live_preview.py --mode shadow --port 8765 --every 4
 ```
 
-该模式暂停常驻策略，由独立 `--output shadow` 进程采集并检测，不发送 RC 控制，退出后恢复原服务。允许接替已确认 `output_enabled=0` 的无飞控启动进程；正常运行的策略仍需未ARM且接管关闭，不能用其他 PID 的旧日志代替当前进程检查。默认 `--mode viewer` 继续只读共享画面，适用于观察正在运行的策略。
+该模式暂停常驻策略，由独立 `--output shadow` 进程采集并检测，退出后恢复原服务。默认 `--mode viewer` 共享画面，适合观察正在运行的策略。

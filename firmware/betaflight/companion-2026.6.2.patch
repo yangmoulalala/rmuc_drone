@@ -1,5 +1,5 @@
 diff --git a/src/main/fc/core.c b/src/main/fc/core.c
-index 390006d..ac2eb20 100644
+index 390006d..32b6742 100644
 --- a/src/main/fc/core.c
 +++ b/src/main/fc/core.c
 @@ -158,7 +158,35 @@ int16_t magHold;
@@ -73,30 +73,44 @@ index 390006d..ac2eb20 100644
              // we are in manual re-arm mode:  block arming until manual re-arm:
              setArmingDisabled(ARMING_DISABLED_CRASHFLIP); // block tryArm() until user disarms manually
              clearWasLastDisarmUserRequested();
-@@ -386,12 +429,21 @@ if (crashFlipModeActive) {
+@@ -386,12 +429,35 @@ if (crashFlipModeActive) {
              unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
          }
  
 -        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
-+        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP) && !(companionOk && droneCompanionMode == 1)) {
++        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP) &&
++            !(companionOk && (droneCompanionMode == 1 || getCosTiltAngle() >= 0.82f))) {
              setArmingDisabled(ARMING_DISABLED_ANGLE);
          } else {
              unsetArmingDisabled(ARMING_DISABLED_ANGLE);
          }
  
-+        if (companionOk && droneCompanionDwellUs != 0 &&
-+            cmpTimeUs(companionNowUs, droneCompanionDwellUs) >= 150000) {
-+            unsetArmingDisabled(ARMING_DISABLED_CRASHFLIP);
-+            unsetArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
++        if (companionOk) {
++            const armingDisableFlags_e crashFlags =
++                ARMING_DISABLED_CRASHFLIP | ARMING_DISABLED_CRASH_DETECTED
 +#ifdef USE_RUNAWAY_TAKEOFF
-+            unsetArmingDisabled(ARMING_DISABLED_RUNAWAY_TAKEOFF);
++                | ARMING_DISABLED_RUNAWAY_TAKEOFF
 +#endif
++                ;
++            /* Start the 150 ms DShot dwell even if Betaflight's own crash or
++             * runaway-takeoff detector disarmed before the companion asked. */
++            if (droneCompanionDwellUs == 0 && (getArmingDisableFlags() & crashFlags)) {
++                droneCompanionDwellUs = companionNowUs;
++            }
++            if (droneCompanionDwellUs != 0 &&
++                cmpTimeUs(companionNowUs, droneCompanionDwellUs) >= 150000) {
++                unsetArmingDisabled(ARMING_DISABLED_CRASHFLIP);
++                unsetArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
++#ifdef USE_RUNAWAY_TAKEOFF
++                unsetArmingDisabled(ARMING_DISABLED_RUNAWAY_TAKEOFF);
++#endif
++            }
 +        }
 +
  #if defined(USE_LATE_TASK_STATISTICS)
          if ((getCpuPercentageLate() > schedulerConfig()->cpuLatePercentageLimit)) {
              setArmingDisabled(ARMING_DISABLED_LOAD);
-@@ -481,10 +533,35 @@ if (crashFlipModeActive) {
+@@ -481,10 +547,35 @@ if (crashFlipModeActive) {
                   && !flight3DConfig()->switched_mode3d
                   && !(getArmingDisableFlags() & ~(ARMING_DISABLED_ARM_SWITCH | ARMING_DISABLED_THROTTLE));
  
@@ -132,7 +146,7 @@ index 390006d..ac2eb20 100644
                  && IS_RC_MODE_ACTIVE(BOXARM)) {
                  setArmingDisabled(ARMING_DISABLED_ARM_SWITCH);
              } else if (!IS_RC_MODE_ACTIVE(BOXARM)) {
-@@ -569,6 +646,15 @@ void tryArm(void)
+@@ -569,6 +660,15 @@ void tryArm(void)
      updateArmingStatus();
      // set or clear armingDisabled flags, while arming is requested, whether armed or disarmed,
  
@@ -148,7 +162,7 @@ index 390006d..ac2eb20 100644
  
      if (!isArmingDisabled()) {
          if (ARMING_FLAG(ARMED)) {
-@@ -605,7 +691,9 @@ if (isMotorProtocolDshot()) {
+@@ -605,7 +705,9 @@ if (isMotorProtocolDshot()) {
      }
      #endif
  

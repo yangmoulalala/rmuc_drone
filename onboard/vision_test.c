@@ -77,15 +77,21 @@ static void colour_rect(int x0,int y0,int x1,int y1,int yy,int u,int v)
     }
 }
 
-static void lamp(int x,int y,int length,int brightness,int purple)
+static void lamp(int x,int y,int length,int brightness,int halo_u,int halo_v)
 {
-    colour_rect(x-5,y-length/2-2,x+5,y+length/2+2,70,purple?170:128,128);
+    colour_rect(x-5,y-length/2-2,x+5,y+length/2+2,70,halo_u,halo_v);
     colour_rect(x-2,y-length/2,x+2,y+length/2,brightness,128,128);
+}
+
+static void pure_red_lamp(int x,int y,int length,int core_y,int core_u,int core_v)
+{
+    colour_rect(x-5,y-length/2-2,x+5,y+length/2+2,70,98,200);
+    colour_rect(x-2,y-length/2,x+2,y+length/2,core_y,core_u,core_v);
 }
 
 static void distant_lamp(int x,int y,int add_hot_core)
 {
-    colour_rect(x-3,y-5,x+4,y+5,70,170,128);
+    colour_rect(x-3,y-5,x+4,y+5,70,95,205);
     colour_rect(x,y-3,x+1,y+3,210,128,128);
     if(add_hot_core) {
         frame[(y-1)*VISION_WIDTH+x]=245;
@@ -136,14 +142,29 @@ int main(int argc, char **argv)
     rc |= expect("yellow + wide clutter", 0, 0.0f, 0.0f);
 
     fill_nv12(30,128,128);
-    lamp(135,110,30,250,1); lamp(185,110,30,250,1);
-    rc |= expect_lamps("purple-white pair",1,110);
-    /* Dimmer purple reflections must not beat the physical markers. */
-    lamp(135,180,35,210,1); lamp(185,180,35,210,1);
+    lamp(135,110,30,250,95,205); lamp(185,110,30,250,95,205);
+    rc |= expect_lamps("red-white pair",1,110);
+    /* Dimmer red reflections must not beat the physical markers. */
+    lamp(135,180,35,210,95,205); lamp(185,180,35,210,95,205);
     rc |= expect_lamps("pair plus table reflections",1,110);
     fill_nv12(30,128,128);
-    lamp(135,180,35,210,1); lamp(185,180,35,210,1);
+    lamp(135,180,35,210,95,205); lamp(185,180,35,210,95,205);
     rc |= expect_lamps("reflections alone",0,0);
+    /* Pure saturated red strips (R=255, G=20, B=10 -> Y=89, U=84, V=246). */
+    fill_nv12(30,128,128);
+    pure_red_lamp(135,110,30,89,84,246); pure_red_lamp(185,110,30,89,84,246);
+    rc |= expect_lamps("pure-red saturated pair",1,110);
+    /* Dim pure-red reflections (R~180 -> Y=74, U=98, V=204) must be rejected. */
+    fill_nv12(30,128,128);
+    pure_red_lamp(135,110,30,74,98,204); pure_red_lamp(185,110,30,74,98,204);
+    rc |= expect_lamps("dim pure-red reflections",0,0);
+    /* Legacy purple strips and yellow/warm clutter must be rejected. */
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,170,128); lamp(185,110,30,250,170,128);
+    rc |= expect_lamps("purple-white pair rejected",0,0);
+    fill_nv12(30,128,128);
+    lamp(135,110,30,250,50,150); lamp(185,110,30,250,50,150);
+    rc |= expect_lamps("yellow-white pair rejected",0,0);
     fill_nv12(30,128,128);
     distant_lamp(153,110,0); distant_lamp(167,110,0);
     rc |= expect_lamps("distant dim pair",0,0);
@@ -151,19 +172,19 @@ int main(int argc, char **argv)
     distant_lamp(153,110,1); distant_lamp(167,110,1);
     rc |= expect_lamps("distant sparse white cores",1,110);
     fill_nv12(30,128,128);
-    lamp(135,110,30,250,1);
+    lamp(135,110,30,250,95,205);
     rc |= expect_lamps("single light",0,0);
     fill_nv12(30,128,128);
-    lamp(135,110,30,250,0); lamp(185,110,30,250,0);
-    rc |= expect_lamps("white lights without purple",0,0);
+    lamp(135,110,30,250,128,128); lamp(185,110,30,250,128,128);
+    rc |= expect_lamps("white lights without red",0,0);
     fill_nv12(170,128,128);
-    lamp(135,110,30,250,1); lamp(185,110,30,250,1);
+    lamp(135,110,30,250,95,205); lamp(185,110,30,250,95,205);
     rc |= expect_lamps("pair without black board",0,0);
     fill_nv12(30,128,128);
-    lamp(135,110,30,250,1); lamp(185,140,30,250,1);
+    lamp(135,110,30,250,95,205); lamp(185,140,30,250,95,205);
     rc |= expect_lamps("misaligned lights",0,0);
     fill_nv12(30,128,128);
-    lamp(135,110,40,250,1); lamp(185,110,12,250,1);
+    lamp(135,110,40,250,95,205); lamp(185,110,12,250,95,205);
     rc |= expect_lamps("different length lights",0,0);
     fill_nv12(195,42,151); black_rect(110,75,209,164);
     rc |= expect_lamps("black board without lamps",0,0);
@@ -180,7 +201,7 @@ int main(int argc, char **argv)
             for (int side = 0; side < 2; ++side) {
                 float lx = (side ? 185.0f : 135.0f) + dx;
                 float ly = 110.0f;
-                colour_rect((int)lx - 5, (int)ly - 17, (int)lx + 5, (int)ly + 17, 70, 170, 128);
+                colour_rect((int)lx - 5, (int)ly - 17, (int)lx + 5, (int)ly + 17, 70, 95, 205);
                 for (int py = (int)ly - 15; py <= (int)ly + 15; ++py) {
                     for (int px = (int)lx - 2; px <= (int)lx + 2; ++px) {
                         float rx = (float)px - lx;

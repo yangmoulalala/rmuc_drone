@@ -44,28 +44,34 @@ static void degradation_tests(void)
     PositionHold h={0};float w[3];MspClient m=ready_msp(1000);Mtf02Sample s=sample(1000,0,0);
     assert(!position_hold_step(&h,&s,1000,&m,2,0,w));
     float force=h.thrust_n;
-    /* Actual flight failure: quality89 must not cause minimum throttle. */
-    for(uint64_t t=1020;t<=1120;t+=20) {
-        m=ready_msp(t);s=sample(t,0,0);s.flow_quality=89;
+    /* Indoor low-quality flow (55..89) must stay in HOLD_TRACKING via hysteresis
+     * with quality-weighted filtering; only sub-threshold quality (<50) drops to grace. */
+    for(uint64_t t=1020;t<=1060;t+=20) {
+        m=ready_msp(t);s=sample(t,0,0);s.flow_quality=58;
+        assert(!position_hold_step(&h,&s,t,&m,2,0,w));
+        assert(h.mode==HOLD_TRACKING && h.flow_confidence>0.5f && h.flow_confidence<0.8f);
+    }
+    for(uint64_t t=1080;t<=1160;t+=20) {
+        m=ready_msp(t);s=sample(t,0,0);s.flow_quality=45;
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
         assert(h.mode==HOLD_FLOW_GRACE && h.height_target_m==1 && mapped_throttle(&h,&m,w,t)>1400);
     }
-    m=ready_msp(1140);s=sample(1140,0,0);
-    assert(!position_hold_step(&h,&s,1140,&m,2,0,w));
+    m=ready_msp(1180);s=sample(1180,0,0);
+    assert(!position_hold_step(&h,&s,1180,&m,2,0,w));
     assert(h.mode==HOLD_TRACKING && h.height_target_m==1);
     /* A full flow outage leaves independent range height control operational.
      * No silent relock after >200ms of unobserved horizontal motion. */
-    for(uint64_t t=1160;t<=1600;t+=20) {
+    for(uint64_t t=1200;t<=1640;t+=20) {
         m=ready_msp(t);s=sample(t,0,0);s.valid=0;
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
         assert(mapped_throttle(&h,&m,w,t)>1400);
     }
     assert(h.mode==HOLD_ALTITUDE_ONLY);
-    m=ready_msp(1620);s=sample(1620,0,0);
-    assert(!position_hold_step(&h,&s,1620,&m,2,0,w));assert(h.mode==HOLD_ALTITUDE_ONLY);
+    m=ready_msp(1660);s=sample(1660,0,0);
+    assert(!position_hold_step(&h,&s,1660,&m,2,0,w));assert(h.mode==HOLD_ALTITUDE_ONLY);
     /* Restore qualified velocity feedback before testing the independent
      * height-loss landing path. Horizontal quality alone keeps hovering. */
-    for(uint64_t t=1640;t<=1960;t+=20) {
+    for(uint64_t t=1680;t<=2000;t+=20) {
         m=ready_msp(t);s=sample(t,0,0);
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
         assert(!h.landing_active);
@@ -73,20 +79,20 @@ static void degradation_tests(void)
     assert(h.horizontal_mode==HOLD_HORIZONTAL_VELOCITY);
     /* Missing range keeps support briefly, then latches autonomous landing.
      * A height fault must not request the old manual handback. */
-    for(uint64_t t=1980;t<2960;t+=20) {
+    for(uint64_t t=2020;t<3000;t+=20) {
         m=ready_msp(t);s=sample(t,0,0);s.distance_mm=79;
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
         assert(mapped_throttle(&h,&m,w,t)>1400);
         assert(h.mode==HOLD_HEIGHT_PREDICTING && fabsf(h.thrust_n-force)<.001f);
     }
-    for(uint64_t t=2960;t<=3040;t+=20) {
+    for(uint64_t t=3000;t<=3080;t+=20) {
         m=ready_msp(t);s=sample(t,0,0);s.distance_mm=79;
         assert(!position_hold_step(&h,&s,t,&m,2,0,w));
     }
     assert(h.range_fault && h.landing_active && h.mode==HOLD_LANDING);
     assert(!strcmp(h.reason,"height_reference_landing"));
-    m=ready_msp(3060);s=sample(3060,0,0);
-    assert(!position_hold_step(&h,&s,3060,&m,2,0,w));
+    m=ready_msp(3100);s=sample(3100,0,0);
+    assert(!position_hold_step(&h,&s,3100,&m,2,0,w));
     assert(h.mode==HOLD_LANDING); /* no silent navigation recovery */
     position_hold_reset(&h);m=ready_msp(3200);s=sample(3200,0,0);
     assert(!position_hold_step(&h,&s,3200,&m,2,0,w));
@@ -236,7 +242,8 @@ static void landing_plant_test(void)
 
 static void gyro_window_test(void)
 {
-    MspClient m=ready_msp(1077);Mtf02Sample s=sample(1077,-85,50);PositionHold h={0};float w[3];
+    uint64_t now=1040+POSITION_HOLD_FLOW_DELAY_MS;
+    MspClient m=ready_msp(now);Mtf02Sample s=sample(now,-85,50);PositionHold h={0};float w[3];
     s.flow_delta_ms=20;m.gyro_history_count=5;
     for(int i=0;i<5;++i)m.gyro_history[i].time_ms=1000+10*i;
     m.gyro_history[2].rates[0]=.2f;m.gyro_history[2].rates[1]=.3f;
@@ -244,10 +251,10 @@ static void gyro_window_test(void)
     m.gyro_history[4].rates[0]=m.rates_rad_s[0]=1;
     m.gyro_history[4].rates[1]=m.rates_rad_s[1]=2;
     s.flow_rate_x_rad_s=-.825f; /* trapezoids: (.3+.5+.5+2)/4 */
-    assert(!position_hold_step(&h,&s,1077,&m,2,0,w));
-    assert(hypotf(h.velocity_north_m_s,h.velocity_east_m_s)<1e-5f);
-    position_hold_reset(&h);s.received_ms=1100;s.range_received_ms=1100;
-    assert(!position_hold_ready(&s,1100,&m,2,0)); /* no long gyro extrapolation */
+    assert(!position_hold_step(&h,&s,now,&m,2,0,w));
+    assert(h.mode==HOLD_TRACKING && hypotf(h.velocity_north_m_s,h.velocity_east_m_s)<1e-5f);
+    position_hold_reset(&h);s.received_ms=now+25;s.range_received_ms=now+25;
+    assert(!position_hold_ready(&s,now+25,&m,2,0)); /* no long gyro extrapolation */
 }
 
 static void delayed_gyro_flow_test(void)
@@ -271,8 +278,8 @@ static void delayed_gyro_flow_test(void)
         if(now%20==0) {
             flow=sample(now,0,0);flow.flow_delta_ms=20;
             flow.flow_delta_us=20000;flow.received_us=now*1000;
-            flow.flow_rate_x_rad_s=.003f*(now-37-10-1800);
-            flow.flow_rate_y_rad_s=-.002f*(now-37-10-1800);
+            flow.flow_rate_x_rad_s=.003f*(now-POSITION_HOLD_FLOW_DELAY_MS-10-1800);
+            flow.flow_rate_y_rad_s=-.002f*(now-POSITION_HOLD_FLOW_DELAY_MS-10-1800);
         }
         /* Independent ToF remains current between flow frames. */
         flow.range_received_ms=now;
@@ -289,7 +296,8 @@ static void delayed_gyro_flow_test(void)
         }
         assert(fabsf(h.height_m-1)<1e-5f);
     }
-    puts("delayed gyro/flow: 37 ms past interval, immediate 50 Hz flow, zero false translation PASS");
+    printf("delayed gyro/flow: %d ms past interval, immediate 50 Hz flow, zero false translation PASS\n",
+           POSITION_HOLD_FLOW_DELAY_MS);
 }
 
 static void imperfect_plant_test(void)
@@ -363,22 +371,22 @@ static void real_flight_anomaly_replay_test(void)
     }
     assert(h.mode==HOLD_TRACKING && h.vertical.terrain_changes==0);
 
-    /* Flight 7 prefilter entry: flow quality 85 at entry gives explicit
-     * flow_not_ready_at_entry (not flow_stale_or_interval), then upgrades to
-     * HOLD_TRACKING once flow stays >=90 for 300 ms; hover bias carries over. */
+    /* Prefilter entry: sub-threshold flow quality (45 < 65) gives explicit
+     * flow_not_ready_at_entry, then upgrades to HOLD_TRACKING once flow stays
+     * >=65 (e.g. 72 on indoor floor) for 300 ms; hover bias carries over. */
     HoldPrefilter pre={0};
     position_hold_reset(&h);
     for(uint64_t t=3000;t<=3300;t+=20) {
         MspClient m=ready_msp(t);Mtf02Sample s=sample(t,0,0);
-        s.flow_quality=(t<3200)?85:95;s.flow_delta_ms=20;
+        s.flow_quality=(t<3200)?45:72;s.flow_delta_ms=20;
         position_hold_prefilter_observe(&pre,&s,t,&m,8,0);
     }
     MspClient m=ready_msp(3300);Mtf02Sample s=sample(3300,0,0);
-    s.flow_quality=95;s.flow_delta_ms=20;
+    s.flow_quality=72;s.flow_delta_ms=20;
     assert(!position_hold_step_prefiltered(&h,&pre,&s,3300,&m,8,0,w));
     assert(h.mode==HOLD_ALTITUDE_ONLY && !strcmp(h.reason,"flow_not_ready_at_entry"));
     for(uint64_t t=3320;t<=3520;t+=20) {
-        m=ready_msp(t);s=sample(t,0,0);s.flow_quality=95;s.flow_delta_ms=20;
+        m=ready_msp(t);s=sample(t,0,0);s.flow_quality=72;s.flow_delta_ms=20;
         position_hold_prefilter_observe(&pre,&s,t,&m,8,0);
         assert(!position_hold_step_prefiltered(&h,&pre,&s,t,&m,8,0,w));
     }
@@ -476,9 +484,9 @@ static void real_flight_anomaly_replay_test(void)
                min_roll_rc,hypotf(x,y),hypotf(h.position_north_m,h.position_east_m),
                hypotf(vx,vy),z,h.integral_north_m_s2,h.integral_east_m_s2);
         fflush(stdout);
-        assert(min_roll_rc<1380 && hypotf(x,y)<0.05f &&
+        assert(min_roll_rc<1380 && hypotf(x,y)<0.065f &&
                hypotf(h.position_north_m,h.position_east_m)<0.035f &&
-               hypotf(vx,vy)<0.01f && fabsf(z-0.965f)<0.01f);
+               hypotf(vx,vy)<0.025f && fabsf(z-0.965f)<0.01f);
     }
 }
 

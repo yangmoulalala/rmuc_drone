@@ -94,9 +94,37 @@ int main(int argc,char **argv)
     frame=malloc(512*240);nv12=malloc(320*240*3/2);CHECK(frame && nv12);
     CHECK(fread(frame,1,512*240,f)==512*240);fclose(f);
     CHECK(raw10_to_nv12(frame,512*240,512,320,240,nv12)==0);
+    /* Legacy purple-lamp capture must decode cleanly and be rejected by the
+     * red-lamp detector. */
     vision_default_config(&cfg);vision_detect_nv12(nv12,320,240,&cfg,&d);
-    CHECK(d.valid && d.lamp_pair && !d.quad_ok);
-    CHECK(d.cx>125 && d.cx<137 && d.cy>70 && d.cy<83);
-    printf("CIF packing, stride, BGGR colour, malformed frames and real lamps PASS (%.2f,%.2f)\n",d.cx,d.cy);
+    CHECK(!d.valid);
+    /* Synthesize a BGGR RAW10 black board with two vertical red-white strips
+     * and verify full raw10_to_nv12 -> vision_detect_nv12 detection. */
+    {
+        unsigned x,y;
+        memset(frame,0,512*240);
+        for(y=0;y<240;y+=2)for(x=0;x<320;x+=4) {
+            unsigned top_row[4],bot_row[4],k;
+            for(k=0;k<2;++k) {
+                int cx=(int)(x+2*k),cy=(int)y;
+                int in_board=cx>=124 && cx<=196 && cy>=76 && cy<=144;
+                int in_halo=(abs(cx-135)<=5 || abs(cx-185)<=5) && abs(cy-110)<=18;
+                int in_core=(abs(cx-135)<=2 || abs(cx-185)<=2) && abs(cy-110)<=15;
+                unsigned r=320,g=320,b=320;
+                if(in_board){r=72;g=72;b=72;}
+                if(in_halo){r=680;g=84;b=84;}
+                if(in_core){r=1023;g=1023;b=1023;}
+                top_row[2*k]=b; top_row[2*k+1]=g;
+                bot_row[2*k]=g; bot_row[2*k+1]=r;
+            }
+            pack(frame+(size_t)y*512+x*5/4,top_row);
+            pack(frame+(size_t)(y+1)*512+x*5/4,bot_row);
+        }
+        CHECK(raw10_to_nv12(frame,512*240,512,320,240,nv12)==0);
+        vision_detect_nv12(nv12,320,240,&cfg,&d);
+        CHECK(d.valid && d.lamp_pair==VISION_LAMP_PAIR && !d.quad_ok);
+        CHECK(fabsf(d.cx-160.0f)<2.0f && fabsf(d.cy-110.0f)<2.0f);
+    }
+    printf("CIF packing, stride, BGGR colour, malformed frames, legacy purple reject and red lamps PASS (%.2f,%.2f)\n",d.cx,d.cy);
     free(frame);free(nv12);return 0;
 }

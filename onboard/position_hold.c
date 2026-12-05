@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-#define POSITION_HOLD_MIN_QUALITY 90
+#define POSITION_HOLD_MIN_QUALITY POSITION_HOLD_FLOW_QUALITY_ENTER
 #define POSITION_HOLD_MIN_RANGE_MM 80
 #define POSITION_HOLD_MAX_RANGE_MM 6000
 #define POSITION_HOLD_MAX_SPEED_M_S 7.0f
@@ -14,8 +14,8 @@
 #define POSITION_HOLD_POSITION_GAIN 1.3f
 #define POSITION_HOLD_VELOCITY_GAIN 2.4f
 #define POSITION_HOLD_INTEGRAL_GAIN 0.25f
-#define POSITION_HOLD_MAX_TRIM_ACCEL_M_S2 0.60f
-#define POSITION_HOLD_ATTITUDE_GAIN 4.0f
+#define POSITION_HOLD_MAX_TRIM_ACCEL_M_S2 0.90f
+#define POSITION_HOLD_ATTITUDE_GAIN 3.5f
 #define POSITION_HOLD_BRAKE_MAX_ACCEL_M_S2 1.0f
 #define POSITION_HOLD_BRAKE_INTEGRAL_GAIN 0.60f
 #define POSITION_HOLD_BRAKE_JERK_M_S3 3.0f
@@ -117,12 +117,25 @@ static const char *range_reason(const Mtf02Sample *s, uint64_t now)
     return NULL;
 }
 
-static const char *flow_reason(const Mtf02Sample *s, uint64_t now)
+static const char *flow_reason_min(const Mtf02Sample *s, uint64_t now, unsigned min_quality)
 {
     if (!s || !s->valid || !s->received_ms || now < s->received_ms ||
         now - s->received_ms > MTF02_MAX_AGE_MS) return "flow_stale_or_interval";
-    if (s->flow_quality < POSITION_HOLD_MIN_QUALITY) return "flow_quality";
+    if (s->flow_quality < min_quality) return "flow_quality";
     return NULL;
+}
+
+static const char *flow_reason(const Mtf02Sample *s, uint64_t now)
+{
+    return flow_reason_min(s, now, POSITION_HOLD_FLOW_QUALITY_ENTER);
+}
+
+static float flow_quality_conf(unsigned q)
+{
+    if (q <= POSITION_HOLD_FLOW_QUALITY_HOLD) return 0.0f;
+    if (q >= POSITION_HOLD_FLOW_QUALITY_FULL) return 1.0f;
+    return (float)(q - POSITION_HOLD_FLOW_QUALITY_HOLD) /
+           (float)(POSITION_HOLD_FLOW_QUALITY_FULL - POSITION_HOLD_FLOW_QUALITY_HOLD);
 }
 
 /* Flow describes motion before reception. The effective 37 ms offset was
@@ -321,19 +334,20 @@ static void horizontal_rates(PositionHold *h,const MspClient *m,uint64_t now,flo
         float hf=hypotf(m->rates_rad_s[0]-h->rate_lpf_rad_s[0],
                         m->rates_rad_s[1]-h->rate_lpf_rad_s[1]);
         int ovr_any=(err_r*m->rates_rad_s[0]<-0.0005f) || (err_p*m->rates_rad_s[1]<-0.0005f);
-        float lag_raw=clip((hf-0.08f)/0.18f,0.0f,1.0f)*(ovr_any?1.0f:0.50f);
-        float alag=step_dt/(0.20f+step_dt);
+        float lag_raw=ovr_any?clip((hf-0.12f)/0.30f,0.0f,1.0f):0.0f;
+        /* Fast attack / slower release prevents quadrant pulsing at 2*f_osc. */
+        float tau_lag=(lag_raw>h->osc_lag_idx)?0.10f:0.45f;
+        float alag=step_dt/(tau_lag+step_dt);
         h->osc_lag_idx=clip(h->osc_lag_idx+alag*(lag_raw-h->osc_lag_idx),0.0f,1.0f);
     }
-    float damping=rp_gyro_damping(err_r,err_p)*(1.0f+0.35f*h->osc_lag_idx);
-    /* Asymmetric overshoot braking: boost damping when moving past target,
-     * keep nominal damping while converging toward the setpoint. */
-    float damp_r=(err_r*m->rates_rad_s[0]<-0.0003f)?damping*1.45f:damping;
-    float damp_p=(err_p*m->rates_rad_s[1]<-0.0003f)?damping*1.45f:damping;
-    float kp_eff=POSITION_HOLD_ATTITUDE_GAIN*(1.0f-0.25f*h->osc_lag_idx);
+    /* Because outer-loop gyro feedback lags ~65 ms (165 deg at ~7.1 Hz), high-
+     * frequency oscillation must REDUCE both attitude P and delayed gyro D to
+     * preserve Nyquist gain margin rather than amplifying delayed feedback. */
+    float damping=rp_gyro_damping(err_r,err_p)*(1.0f-0.85f*h->osc_lag_idx);
+    float kp_eff=POSITION_HOLD_ATTITUDE_GAIN*(1.0f-0.35f*h->osc_lag_idx);
     h->rp_gyro_damping=damping;
-    rates[0]=clip(kp_eff*err_r-damp_r*m->rates_rad_s[0],-1.2f,1.2f);
-    rates[1]=clip(kp_eff*err_p-damp_p*m->rates_rad_s[1],-1.2f,1.2f);
+    rates[0]=clip(kp_eff*err_r-damping*m->rates_rad_s[0],-1.2f,1.2f);
+    rates[1]=clip(kp_eff*err_p-damping*m->rates_rad_s[1],-1.2f,1.2f);
     h->target_tilt_rad[0]=target_roll;h->target_tilt_rad[1]=target_pitch;
     memcpy(h->requested_rates_rad_s,rates,3*sizeof(float));
 }
@@ -387,19 +401,26 @@ void position_hold_prefilter_observe(HoldPrefilter *pre, const Mtf02Sample *samp
             pre->range_initialized = 0;
     }
 
-    if (!flow_reason(sample, now_ms) && sample->received_ms != pre->last_received_flow_ms) {
+    unsigned pre_min_q = pre->flow_initialized ? POSITION_HOLD_FLOW_QUALITY_HOLD
+                                               : POSITION_HOLD_FLOW_QUALITY_ENTER;
+    if (!flow_reason_min(sample, now_ms, pre_min_q) && sample->received_ms != pre->last_received_flow_ms) {
         pre->last_received_flow_ms = sample->received_ms;
         const Mtf02Sample *flow = sample;
         float gyro[2], velocity[2];
         int coverage = flow_gyro(flow, msp, gyro);
-        if (!coverage && position_hold_ready(flow, now_ms, msp, alignment, rotation_deg) &&
+        if (!coverage && position_hold_height_ready(flow, now_ms, msp) &&
+            alignment <= 8 && isfinite(rotation_deg) && fabsf(rotation_deg) <= 360.0f &&
             !estimate_velocity(flow, msp, alignment, rotation_deg, velocity)) {
-            if (!pre->flow_ready_since_ms || now_ms < pre->flow_ready_since_ms)
-                pre->flow_ready_since_ms = now_ms;
+            if (!pre->flow_ready_since_ms || now_ms < pre->flow_ready_since_ms) {
+                if (flow->flow_quality >= POSITION_HOLD_FLOW_QUALITY_ENTER)
+                    pre->flow_ready_since_ms = now_ms;
+            }
             if (pre->flow_initialized && flow->received_ms > pre->last_flow_ms &&
                 flow->received_ms - pre->last_flow_ms <= 100) {
                 float dt = (flow->received_ms - pre->last_flow_ms) * 0.001f;
-                float alpha = dt / (0.06f + dt);
+                float q_norm = flow_quality_conf(flow->flow_quality);
+                float tau = 0.060f + 0.055f * (1.0f - q_norm);
+                float alpha = dt / (tau + dt);
                 pre->velocity_north_m_s += alpha * (velocity[0] - pre->velocity_north_m_s);
                 pre->velocity_east_m_s += alpha * (velocity[1] - pre->velocity_east_m_s);
             } else {
@@ -415,7 +436,9 @@ void position_hold_prefilter_observe(HoldPrefilter *pre, const Mtf02Sample *samp
             ++pre->flow_pair_rejected;
         }
     }
-    if (flow_reason(sample, now_ms) || !pre->flow_initialized ||
+    if (flow_reason_min(sample, now_ms, pre->flow_initialized ? POSITION_HOLD_FLOW_QUALITY_HOLD
+                                                              : POSITION_HOLD_FLOW_QUALITY_ENTER) ||
+        !pre->flow_initialized ||
         now_ms < pre->last_flow_ms || now_ms - pre->last_flow_ms > MTF02_MAX_AGE_MS) {
         pre->flow_ready_since_ms = 0;
         if (!pre->last_flow_ms || now_ms < pre->last_flow_ms || now_ms - pre->last_flow_ms > 200)
@@ -676,8 +699,12 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
         hold->horizontal_mode=HOLD_HORIZONTAL_LEVEL;
         hold->horizontal_reason="flow_not_ready_at_entry";
     } else {
-        const char *bad_flow = flow_reason(sample, now_ms);
-        if (!bad_flow) bad_flow = flow_reason(flow_sample, now_ms);
+        unsigned min_q = ((hold->horizontal_mode == HOLD_HORIZONTAL_POSITION ||
+                           hold->horizontal_mode == HOLD_HORIZONTAL_VELOCITY) &&
+                          !hold->flow_bad_since_ms) ? POSITION_HOLD_FLOW_QUALITY_HOLD
+                                                    : POSITION_HOLD_FLOW_QUALITY_ENTER;
+        const char *bad_flow = flow_reason_min(sample, now_ms, min_q);
+        if (!bad_flow) bad_flow = flow_reason_min(flow_sample, now_ms, min_q);
         if (!bad_flow && (bad_range || range_reason(flow_sample,now_ms)))
             bad_flow = "flow_range_unavailable";
         if (!bad_flow && hold->horizontal_config_fault) bad_flow="flow_alignment_unusable";
@@ -688,6 +715,7 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
             bad_flow = "flow_velocity_or_gyro_window";
         if (bad_flow) {
             hold->flow_ready_since_ms=0;
+            hold->reanchor_quiet_since_ms=0;
             if (!hold->flow_bad_since_ms) hold->flow_bad_since_ms = now_ms;
             if (now_ms - hold->flow_bad_since_ms >= POSITION_HOLD_FLOW_GRACE_MS)
                 hold->horizontal_latched = 1;
@@ -699,6 +727,7 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
             float decay=step_dt>0.0f?expf(-step_dt/.25f):1.0f;
             hold->velocity_north_m_s*=decay;hold->velocity_east_m_s*=decay;
             if (hold->horizontal_mode==HOLD_HORIZONTAL_LEVEL) {
+                hold->flow_confidence=0.0f;
                 float trim_decay=step_dt>0.0f?expf(-step_dt/.5f):1.0f;
                 hold->integral_north_m_s2*=trim_decay;hold->integral_east_m_s2*=trim_decay;
                 hold->leso_dist_m_s2[0]*=trim_decay;hold->leso_dist_m_s2[1]*=trim_decay;
@@ -712,6 +741,8 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
             }
             hold->flow_bad_since_ms = 0;
             if (!hold->flow_ready_since_ms) hold->flow_ready_since_ms=now_ms;
+            float q_norm=flow_quality_conf(flow_sample->flow_quality);
+            hold->flow_confidence=0.55f+0.45f*q_norm;
             if (flow_sample->received_ms!=hold->last_sample_ms) {
                 float dt=flow_sample->received_ms>hold->last_sample_ms?
                          (flow_sample->received_ms-hold->last_sample_ms)*.001f:0.0f;
@@ -721,8 +752,10 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
                      * integrates its unobserved interval as measured motion. */
                     if (!resumed) hold->horizontal_latched=1;
                     hold->flow_ready_since_ms=now_ms;
+                    hold->reanchor_quiet_since_ms=0;
                 }
-                float alpha=gap?1.0f:dt/(.06f+dt);
+                float v_tau=0.060f+0.055f*(1.0f-q_norm);
+                float alpha=gap?1.0f:dt/(v_tau+dt);
                 float vn=hold->velocity_north_m_s+alpha*(velocity[0]-hold->velocity_north_m_s);
                 float ve=hold->velocity_east_m_s+alpha*(velocity[1]-hold->velocity_east_m_s);
                 if (!gap && !resumed && !hold->horizontal_latched && !hold->landing_active) {
@@ -737,18 +770,20 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
                  * position error. Do not wind up while tilt/accel is limited. */
                 int brake=hold->landing_active || hold->horizontal_latched;
                 int qualified=!brake || now_ms-hold->flow_ready_since_ms>=POSITION_HOLD_READY_MS;
-                float raw_an=-POSITION_HOLD_VELOCITY_GAIN*vn;
-                float raw_ae=-POSITION_HOLD_VELOCITY_GAIN*ve;
+                float raw_an=-POSITION_HOLD_VELOCITY_GAIN*hold->flow_confidence*vn;
+                float raw_ae=-POSITION_HOLD_VELOCITY_GAIN*hold->flow_confidence*ve;
                 if (!brake) {
-                    raw_an-=POSITION_HOLD_POSITION_GAIN*hold->position_north_m;
-                    raw_ae-=POSITION_HOLD_POSITION_GAIN*hold->position_east_m;
+                    raw_an-=POSITION_HOLD_POSITION_GAIN*hold->flow_confidence*hold->position_north_m;
+                    raw_ae-=POSITION_HOLD_POSITION_GAIN*hold->flow_confidence*hold->position_east_m;
                 }
                 float limit=brake?POSITION_HOLD_BRAKE_MAX_ACCEL_M_S2:POSITION_HOLD_MAX_ACCEL_M_S2;
                 /* 2nd-order horizontal LESO estimates persistent CG/roll bias
-                 * and crosswind disturbance acceleration faster than slow I.
-                 * Filter a_tilt with the exact same 60 ms alpha as vn/ve so
-                 * input and output share identical phase response. */
-                if (!gap && qualified && (!brake || clearance_m>.20f)) {
+                 * and crosswind disturbance acceleration faster than slow I
+                 * in BOTH position hold and velocity brake modes (above 20 cm).
+                 * Gate LESO updates to quality >= ENTER so marginal flow never
+                 * corrupts learned trim; phase-match a_tilt with v_tau. */
+                if (!gap && qualified && !hold->landing_active &&
+                    flow_sample->flow_quality>=POSITION_HOLD_FLOW_QUALITY_ENTER) {
                     float r_rad=msp->roll_deg*DEG_TO_RAD;
                     float p_rad=msp->pitch_deg*DEG_TO_RAD;
                     float y_rad=msp->yaw_deg*DEG_TO_RAD;
@@ -761,8 +796,8 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
                         hold->leso_atilt_lpf[0]=a_tilt_n;
                         hold->leso_atilt_lpf[1]=a_tilt_e;
                         hold->leso_init=1;
-                    } else if (!brake) {
-                        const float wo=2.2f;
+                    } else {
+                        const float wo=1.6f+0.6f*q_norm;
                         hold->leso_atilt_lpf[0]+=alpha*(a_tilt_n-hold->leso_atilt_lpf[0]);
                         hold->leso_atilt_lpf[1]+=alpha*(a_tilt_e-hold->leso_atilt_lpf[1]);
                         float en=hold->leso_vel_m_s[0]-vn;
@@ -777,31 +812,62 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
                 } else if (gap) {
                     hold->leso_init=0;
                 }
-                /* Single unified trim state: in position mode, when LESO detects
-                 * a real disturbance mismatch (>0.03 m/s^2) it drives trim
-                 * monotonically toward -leso_dist without position-I windup;
-                 * once converged within the deadzone, gentle position-I trims
-                 * residual offset cleanly. Brake mode keeps pure velocity-I. */
+                /* Single unified trim state: during hover (both position hold and
+                 * velocity brake), when LESO detects a disturbance mismatch
+                 * (>0.03 m/s^2) it drives trim monotonically toward -leso_dist;
+                 * inside the deadzone or during landing, gentle I handles fine trim. */
                 if (!gap && qualified && (!brake || clearance_m>.20f) &&
                     hypotf(raw_an+hold->integral_north_m_s2,raw_ae+hold->integral_east_m_s2)<limit) {
                     float dn,de;
-                    if (brake || !hold->leso_init) {
+                    if (hold->landing_active || !hold->leso_init) {
                         dn=-(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*vn:
                                    POSITION_HOLD_INTEGRAL_GAIN*hold->position_north_m);
                         de=-(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*ve:
                                    POSITION_HOLD_INTEGRAL_GAIN*hold->position_east_m);
+                    } else if (flow_sample->flow_quality<POSITION_HOLD_FLOW_QUALITY_ENTER) {
+                        float qs=0.5f*hold->flow_confidence;
+                        dn=-qs*(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*vn:
+                                      POSITION_HOLD_INTEGRAL_GAIN*hold->position_north_m);
+                        de=-qs*(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*ve:
+                                      POSITION_HOLD_INTEGRAL_GAIN*hold->position_east_m);
                     } else {
-                        const float k_eso=0.90f,dz=0.03f;
+                        const float k_eso=(brake?1.20f:0.90f)*hold->flow_confidence,dz=0.025f;
+                        float fine_n=-(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*vn:
+                                             POSITION_HOLD_INTEGRAL_GAIN*hold->position_north_m);
+                        float fine_e=-(brake?POSITION_HOLD_BRAKE_INTEGRAL_GAIN*ve:
+                                             POSITION_HOLD_INTEGRAL_GAIN*hold->position_east_m);
                         float en_t=-hold->leso_dist_m_s2[0]-hold->integral_north_m_s2;
                         float ee_t=-hold->leso_dist_m_s2[1]-hold->integral_east_m_s2;
-                        dn=(fabsf(en_t)>dz)?(k_eso*en_t):(-POSITION_HOLD_INTEGRAL_GAIN*hold->position_north_m);
-                        de=(fabsf(ee_t)>dz)?(k_eso*ee_t):(-POSITION_HOLD_INTEGRAL_GAIN*hold->position_east_m);
+                        float eso_n=(fabsf(en_t)>dz)?(k_eso*(en_t-copysignf(dz,en_t))):0.0f;
+                        float eso_e=(fabsf(ee_t)>dz)?(k_eso*(ee_t-copysignf(dz,ee_t))):0.0f;
+                        dn=fine_n+eso_n;
+                        de=fine_e+eso_e;
                     }
                     hold->integral_north_m_s2=clip(hold->integral_north_m_s2+dn*dt,
                         -POSITION_HOLD_MAX_TRIM_ACCEL_M_S2,POSITION_HOLD_MAX_TRIM_ACCEL_M_S2);
                     hold->integral_east_m_s2=clip(hold->integral_east_m_s2+de*dt,
                         -POSITION_HOLD_MAX_TRIM_ACCEL_M_S2,POSITION_HOLD_MAX_TRIM_ACCEL_M_S2);
                 }
+            }
+            /* After flow outage recovery and velocity braking settles (<0.12 m/s
+             * for 500 ms with quality >= ENTER), re-anchor at the current spot
+             * instead of drifting forever in velocity-only mode (never during landing). */
+            if (hold->horizontal_latched && !hold->landing_active &&
+                now_ms-hold->flow_ready_since_ms>=POSITION_HOLD_READY_MS) {
+                if (flow_sample->flow_quality>=POSITION_HOLD_FLOW_QUALITY_ENTER &&
+                    hypotf(hold->velocity_north_m_s,hold->velocity_east_m_s)<0.12f) {
+                    if (!hold->reanchor_quiet_since_ms) hold->reanchor_quiet_since_ms=now_ms;
+                    else if (now_ms-hold->reanchor_quiet_since_ms>=500) {
+                        hold->horizontal_latched=0;
+                        hold->position_north_m=0.0f;
+                        hold->position_east_m=0.0f;
+                        hold->reanchor_quiet_since_ms=0;
+                    }
+                } else {
+                    hold->reanchor_quiet_since_ms=0;
+                }
+            } else {
+                hold->reanchor_quiet_since_ms=0;
             }
             if (!hold->horizontal_latched && !hold->landing_active) {
                 hold->horizontal_mode=HOLD_HORIZONTAL_POSITION;
@@ -883,11 +949,12 @@ static int position_hold_step_with_flow(PositionHold *hold, const Mtf02Sample *s
     hold->thrust_n = next;
 
     if (hold->horizontal_mode!=HOLD_HORIZONTAL_LEVEL && !hold->landed) {
-        acceleration_north=-POSITION_HOLD_VELOCITY_GAIN*hold->velocity_north_m_s+hold->integral_north_m_s2;
-        acceleration_east=-POSITION_HOLD_VELOCITY_GAIN*hold->velocity_east_m_s+hold->integral_east_m_s2;
+        float gain_scale=hold->flow_confidence>0.0f?hold->flow_confidence:1.0f;
+        acceleration_north=-POSITION_HOLD_VELOCITY_GAIN*gain_scale*hold->velocity_north_m_s+hold->integral_north_m_s2;
+        acceleration_east=-POSITION_HOLD_VELOCITY_GAIN*gain_scale*hold->velocity_east_m_s+hold->integral_east_m_s2;
         if (hold->horizontal_mode==HOLD_HORIZONTAL_POSITION && !hold->landing_active) {
-            acceleration_north-=POSITION_HOLD_POSITION_GAIN*hold->position_north_m;
-            acceleration_east-=POSITION_HOLD_POSITION_GAIN*hold->position_east_m;
+            acceleration_north-=POSITION_HOLD_POSITION_GAIN*gain_scale*hold->position_north_m;
+            acceleration_east-=POSITION_HOLD_POSITION_GAIN*gain_scale*hold->position_east_m;
         }
     }
     int braking=hold->horizontal_mode!=HOLD_HORIZONTAL_POSITION || hold->landing_active;

@@ -17,7 +17,11 @@ def main():
         for y in range(240):
             padded[(y+120)*640+160:(y+120)*640+480]=source[y*320:(y+1)*320]
         for y in range(120):
-            padded[640*480+(y+60)*640+160:640*480+(y+60)*640+480]=source[76800+y*320:76800+(y+1)*320]
+            row = source[76800+y*320:76800+(y+1)*320]
+            swapped = bytearray(320)
+            swapped[0::2] = row[1::2]
+            swapped[1::2] = row[0::2]
+            padded[640*480+(y+60)*640+160:640*480+(y+60)*640+480]=swapped
         frame=Path(temporary)/'fixture-640.nv12';frame.write_bytes(padded)
         command = [str(binary), '--input', str(frame), '--fx', '400', '--fy', '400',
                    '--cx', '320', '--cy', '240', '--log', '/dev/stdout', '--status', '/dev/null']

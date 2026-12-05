@@ -98,6 +98,10 @@ typedef struct {
     float world_pos_east_m;
     float hold_pos_north_m;
     float hold_pos_east_m;
+    float search_trim_fwd_m_s2;
+    float search_trim_left_m_s2;
+    float flow_confidence;
+    uint8_t last_flow_quality;
     int flow_valid;
     uint64_t flow_valid_since_ms;
     uint64_t flow_bad_since_ms;
@@ -147,10 +151,12 @@ typedef struct {
     uint64_t ground_quiet_since_ms;
     uint64_t inverted_since_ms;
     uint64_t low_height_since_ms;
+    uint64_t takeoff_tof_bad_since_ms;
     unsigned takeoff_failures;
     unsigned turtle_attempts;
     unsigned total_turtle_flips;
     int turtle_direction;
+    float turtle_entry_cos_tilt;
     uint64_t turtle_flip_started_ms;
 
     /* Filtered battery, camera fault & landing */

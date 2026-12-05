@@ -19,13 +19,14 @@ static uint64_t clock_us(void)
 static void *camera_thread(void *arg)
 {
     CameraWorker *w=arg;
-    /* Explicitly keep heavy vision processing on SCHED_OTHER nice 0 so it
-     * never inherits SCHED_FIFO from the control thread or starves UART/RC. */
+    /* Keep heavy vision processing on SCHED_OTHER so it never inherits
+     * SCHED_FIFO from the control thread or starves UART/RC, while nice -5
+     * prevents background OS tasks from stalling camera capture. */
     {
         struct sched_param sp={.sched_priority=0};
         (void)pthread_setschedparam(pthread_self(),SCHED_OTHER,&sp);
     }
-    (void)setpriority(PRIO_PROCESS,(id_t)syscall(SYS_gettid),0);
+    (void)setpriority(PRIO_PROCESS,(id_t)syscall(SYS_gettid),-5);
     unsigned number=0;
     for(;;) {
         pthread_mutex_lock(&w->mutex);
@@ -37,8 +38,10 @@ static void *camera_thread(void *arg)
         pthread_mutex_lock(&w->mutex);
         if(rc) {w->error=rc;w->error_errno=saved_errno;}
         else {
+            uint8_t *tmp=w->latest;
+            w->latest=w->scratch;
+            w->scratch=tmp;
             result.number=++number;
-            memcpy(w->latest,w->scratch,w->bytes);
             w->result=result;
         }
         stop=w->stop;
@@ -71,13 +74,14 @@ fail:
 
 int camera_worker_read(CameraWorker *w,unsigned previous,uint8_t *image,CameraResult *result)
 {
-    if(!w->started || !image || !result)return -1;
+    if(!w->started || !result)return -1;
     int rc=pthread_mutex_trylock(&w->mutex);
     if(rc==EBUSY)return 0;
     if(rc)return -1;
     if(w->error) {errno=w->error_errno;rc=-1;}
     else if(w->result.number && w->result.number!=previous) {
-        memcpy(image,w->latest,w->bytes);*result=w->result;rc=1;
+        if(image)memcpy(image,w->latest,w->bytes);
+        *result=w->result;rc=1;
     } else rc=0;
     pthread_mutex_unlock(&w->mutex);
     return rc;

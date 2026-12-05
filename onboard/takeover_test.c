@@ -122,8 +122,9 @@ static void low_quality_hover_test(void)
             assert(!handoff.released && rc[3]>1400);++sends;
         }
         assert(sends>600 && hold.horizontal_unavailable_since_ms==0);
-        assert(hold.horizontal_mode==((scenario==1 || scenario==2)?
-               HOLD_HORIZONTAL_VELOCITY:HOLD_HORIZONTAL_POSITION));
+        /* After flow recovery and >=500 ms settled velocity braking, non-landing
+         * hover safely re-anchors at the current spot in HOLD_HORIZONTAL_POSITION. */
+        assert(hold.horizontal_mode==HOLD_HORIZONTAL_POSITION);
     }
     puts("low-quality hover PASS: prolonged rejected/invalid flow keeps height/yaw/level output; qualified recovery, no descent or handback");
 }

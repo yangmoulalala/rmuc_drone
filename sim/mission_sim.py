@@ -201,12 +201,14 @@ class ScenarioConfig:
     room_y_lim: float | None = 2.40        # indoor side walls
     ceiling_z_m: float = 2.80              # inverted ToF ceiling reflection
     tof_dropout_below_m: float = 0.0       # e.g. 0.25 m to test landing ToF dropout
+    tof_dead_from_start: bool = False      # e.g. ToF dead during takeoff
     force_miss_on_first_ram: bool = False
     force_severe_crash_on_hit: int = 0
     yaw_spin_on_hit_deg: float = 0.0       # e.g. 150 deg violent yaw spin on hit 1
     camera_stall_at_s: float | None = None
     human_cut_override_at_s: float | None = None
     voltage_sag_spike_at_s: float | None = None
+    battery_poll_ms: int = 150             # real fc_link 20 Hz slow loop -> 150 ms battery cadence
     cam_noise: bool = True
     cam_dropout_prob: float = 0.03
 
@@ -427,9 +429,11 @@ class MissionSimulator:
         ahrs_err_pitch = 0.0
         ahrs_quiet_since_ms: int | None = None
 
-        # Battery model (nonlinear 1S LiPo + dynamic R_int sag)
+        # Battery model (nonlinear 1S LiPo + dynamic R_int sag + real MSP polling cadence)
         v_oc = cfg.init_voltage
         v_meas = v_oc
+        v_reported = v_oc
+        next_bat_poll_ms = 0
 
         # 1 kHz pre-LPF PT1 accelerometer filter + 120 ms latched peaks (mirrors patched imu.c!)
         acc_pt1_g = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -481,7 +485,7 @@ class MissionSimulator:
             roll_meas = roll_true + ahrs_err_roll
             pitch_meas = pitch_true + ahrs_err_pitch
             cos_tilt_true = float(R[2, 2])
-            upright = cos_tilt_true > 0.70
+            upright = cos_tilt_true >= 0.82
 
             # Mahony AHRS convergence when disarmed & quiet (<15 deg/s = 0.262 rad/s)
             if not fc_armed and float(np.linalg.norm(w)) < 0.262:
@@ -507,7 +511,7 @@ class MissionSimulator:
                     bf_flags &= ~(BF_FLAG_ARM_SWITCH | BF_FLAG_CRASH_DETECTED | BF_FLAG_CRASHFLIP)
                     fc_armed = 0
             else:
-                # Mirror patched core.c updateArmingStatus() + tryArm()
+                # Mirror patched core.c updateArmingStatus() + tryArm() faithfully
                 if fc_armed:
                     if fc_requested_mode == 2 or (fc_requested_mode == 1 and not fc_crashflip):
                         fc_armed = 0
@@ -526,20 +530,23 @@ class MissionSimulator:
                         bf_flags |= BF_FLAG_THROTTLE
                     else:
                         bf_flags &= ~BF_FLAG_THROTTLE
-                    if now_ms >= fc_dwell_until_ms:
+                    if fc_dwell_until_ms == 0 and (bf_flags & (BF_FLAG_CRASHFLIP | BF_FLAG_CRASH_DETECTED)):
+                        fc_dwell_until_ms = now_ms + 150
+                    if fc_dwell_until_ms != 0 and now_ms >= fc_dwell_until_ms:
                         bf_flags &= ~(BF_FLAG_CRASHFLIP | BF_FLAG_CRASH_DETECTED)
                     recoverable_mask = (BF_FLAG_ARM_SWITCH | BF_FLAG_ANGLE | BF_FLAG_THROTTLE |
                                         BF_FLAG_CRASHFLIP | BF_FLAG_CRASH_DETECTED)
                     clear_mask = (BF_FLAG_ARM_SWITCH | BF_FLAG_CRASHFLIP | BF_FLAG_CRASH_DETECTED)
                     ignore_companion = (bf_flags & ~recoverable_mask) == 0
-                    if fc_requested_mode != 2 and now_ms >= fc_dwell_until_ms and (bf_flags & ~clear_mask) == 0:
+                    if fc_requested_mode != 2 and (fc_dwell_until_ms == 0 or now_ms >= fc_dwell_until_ms) and (bf_flags & ~clear_mask) == 0:
                         bf_flags &= ~BF_FLAG_ARM_SWITCH
                     if bf_flags != 0 and not ignore_companion:
                         bf_flags |= BF_FLAG_ARM_SWITCH
                     # tryArm()
-                    if fc_requested_mode != 2 and now_ms >= fc_dwell_until_ms and bf_flags == 0:
+                    if fc_requested_mode != 2 and (fc_dwell_until_ms == 0 or now_ms >= fc_dwell_until_ms) and bf_flags == 0:
                         fc_crashflip = 1 if fc_requested_mode == 1 else 0
                         fc_armed = 1
+                        fc_dwell_until_ms = 0
 
             # 2. Sensor measurements
             if cam_stalled:
@@ -561,7 +568,11 @@ class MissionSimulator:
             flow_q = 0
             if now_ms >= next_mtf_ms:
                 next_mtf_ms = now_ms + 20 + int(rng.integers(-3, 4))
-                if cos_tilt_true > 0.35:
+                if cfg.tof_dead_from_start:
+                    range_mm = 0
+                    range_q = 0
+                    range_new = 1
+                elif cos_tilt_true > 0.35:
                     if cfg.tof_dropout_below_m > 0.0 and p[2] < cfg.tof_dropout_below_m:
                         range_mm = 0
                         range_q = 0
@@ -580,8 +591,8 @@ class MissionSimulator:
                     range_new = 1
 
                 if cos_tilt_true > 0.65 and p[2] >= 0.07 and range_q > 0:
-                    if len(flow_history) >= 3:
-                        fx_d, fy_d, _ = flow_history[-3]
+                    if len(flow_history) >= 2:
+                        fx_d, fy_d, _ = flow_history[-2]
                     else:
                         v_b_now = R.T @ v
                         clr = max(0.08, p[2])
@@ -598,7 +609,10 @@ class MissionSimulator:
                     flow_q = cfg.flow_quality
                     flow_new = 1
 
-            # 40 Hz (25 ms) 0x2F31 mission telemetry polling
+            # 40 Hz (25 ms) 0x2F31 mission telemetry polling + real battery poll cadence
+            if now_ms >= next_bat_poll_ms:
+                v_reported = v_meas
+                next_bat_poll_ms = now_ms + max(14, cfg.battery_poll_ms)
             mission_telem_new = 0
             if now_ms >= next_0x2f31_ms:
                 next_0x2f31_ms = now_ms + 25
@@ -615,7 +629,7 @@ class MissionSimulator:
                 roll_meas, pitch_meas, yaw_deg,
                 float(w[0]), float(w[1]), float(w[2]),
                 float(acc_pt1_g[0]), float(acc_pt1_g[1]), float(acc_pt1_g[2]),
-                float(impact_peak_g), float(fwd_decel_peak_g), float(v_meas),
+                float(impact_peak_g), float(fwd_decel_peak_g), float(v_reported),
                 range_new, range_mm, range_q,
                 flow_new, flow_rx, flow_ry, flow_q, 20,
                 vis_valid, vis_new_frame, 1 if cam_stalled else 0,

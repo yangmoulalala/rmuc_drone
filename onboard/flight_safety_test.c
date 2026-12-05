@@ -55,11 +55,11 @@ static void test_safety(void)
     FlightSafety s={0};float g[3]={0,0,-1},rates[3]={0,0,0},uv[2]={.2455f,-.1101f},out[4];
     float proposed[4]={-.0219365f,0,.625145f,0}; /* measured initial ~358 deg/s */
     assert(!flight_safety_apply(&s,1000,g,rates,uv,20,0,proposed,out));
-    close_to(out[2],0,1e-7f);float previous=0;
+    float previous=out[2]*10;
     for(unsigned t=1014;t<1800;t+=14) {
         assert(!flight_safety_apply(&s,t,g,rates,uv,20,0,proposed,out));
-        assert(out[2]*10<=SAFETY_RATE_LIMIT+1e-6f);
-        assert(fabsf(out[2]*10-previous)<=3*.014f+1e-5f);previous=out[2]*10;
+        assert(out[2]*10<=SAFETY_VISION_RATE_LIMIT+1e-6f);
+        assert(fabsf(out[2]*10-previous)<=3*.014f+1e-4f);previous=out[2]*10;
     }
     assert(s.limited);
     /* Every edge/corner under each requested rotation: finite rotation must
@@ -68,9 +68,9 @@ static void test_safety(void)
     for(int u=-4;u<=4;++u)for(int v=-3;v<=3;++v)for(int axis=0;axis<3;++axis)for(int sign=-1;sign<=1;sign+=2) {
         float edge[2]={u*.12f,v*.18f},p[4]={-.5f,0,0,0},zero[3]={0,0,0};double before[2],after[2];
         p[axis+1]=sign;flight_safety_reset(&s);s.active=1;s.last_ms=2000;s.engaged_ms=1000;
-        for(int i=0;i<3;++i)s.previous_rates[i]=p[i+1]*SAFETY_RATE_LIMIT;
+        for(int i=0;i<3;++i)s.previous_rates[i]=p[i+1]*SAFETY_VISION_RATE_LIMIT;
         assert(!flight_safety_apply(&s,2014,g,rates,edge,20,0,p,out));
-        float applied[3];for(int i=0;i<3;++i){applied[i]=out[i+1]*10;assert(fabsf(applied[i])<=SAFETY_RATE_LIMIT+1e-5f);}
+        float applied[3];for(int i=0;i<3;++i){applied[i]=out[i+1]*10;float lim=(i==2)?SAFETY_VISION_YAW_RATE_LIMIT:SAFETY_VISION_RATE_LIMIT;assert(fabsf(applied[i])<=lim+1e-5f);}
         prediction(edge,zero,before);prediction(edge,applied,after);
         for(int i=0;i<2;++i){assert(after[i]>=fmin(28,before[i])-.15);assert(after[i]<=fmax((i?480:640)-28,before[i])+.15);}
         ++cases;

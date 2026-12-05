@@ -241,37 +241,24 @@ static void attitude_guard_test(void)
     puts("attitude prediction guards PASS: malformed history, invalid time, fast rotation");
 }
 
-static void asymmetric_damping_and_leso_test(void)
+static void oscillation_guard_and_leso_test(void)
 {
-    /* 1) Asymmetric overshoot braking: same tilt error magnitude, overshooting
-     *    rate (err*rate < 0) receives strictly stronger braking than converging. */
-    PositionHold h1={0}, h2={0};
-    float w_conv[3], w_over[3];
-    MspClient m1=feedback(1000), m2=feedback(1000);
-    Mtf02Sample s=observation(1000,0,0,0,0);
-    s.flow_quality=0; /* isolate pure attitude loop (target_pitch == 0) */
-    m1.pitch_deg=3.0f; m1.rates_rad_s[1]=-0.4f; /* converging toward 0 */
-    m2.pitch_deg=3.0f; m2.rates_rad_s[1]=+0.4f; /* overshooting away from 0 */
-    assert(!position_hold_step(&h1,&s,1000,&m1,8,0,w_conv));
-    assert(!position_hold_step(&h2,&s,1000,&m2,8,0,w_over));
-    float d_conv = w_conv[1] - (4.0f * (0.0f - 3.0f*RAD));
-    float d_over = w_over[1] - (4.0f * (0.0f - 3.0f*RAD));
-    assert(fabsf(d_over) > fabsf(d_conv) * 1.35f);
-
-    /* 2) 4.3 Hz oscillation monitor (osc_lag_idx): rises under sustained 4.3 Hz
-     *    pitch limit-cycle oscillation and decays back down once quiet. */
+    /* 1) High-frequency oscillation guard (osc_lag_idx): rises under sustained
+     *    7.7 Hz roll oscillation and REDUCES delayed outer-loop damping & P
+     *    gain (preserving Nyquist margin under ~65 ms loop delay), then decays
+     *    back down once quiet. */
     PositionHold hosc={0}; float w[3];
     for(unsigned i=0;i<80;++i) {
         uint64_t t=2000+i*14;
         MspClient m=feedback(t);
-        float phase=2.0f*(float)M_PI*4.3f*(i*0.014f);
-        m.pitch_deg=1.2f*sinf(phase);
-        m.rates_rad_s[1]=0.38f*cosf(phase);
+        float phase=2.0f*(float)M_PI*7.7f*(i*0.014f);
+        m.roll_deg=1.5f*sinf(phase);
+        m.rates_rad_s[0]=0.85f*cosf(phase);
         Mtf02Sample so=observation(t,0,0,0,0); so.flow_quality=0;
         assert(!position_hold_step(&hosc,&so,t,&m,8,0,w));
     }
     float peak_lag=hosc.osc_lag_idx;
-    assert(peak_lag > 0.25f && hosc.rp_gyro_damping > POSITION_HOLD_RP_GYRO_DAMPING_MIN * 1.08f);
+    assert(peak_lag > 0.35f && hosc.rp_gyro_damping < POSITION_HOLD_RP_GYRO_DAMPING_MAX * 0.85f);
     for(unsigned i=80;i<220;++i) {
         uint64_t t=2000+i*14;
         MspClient m=feedback(t);
@@ -280,7 +267,7 @@ static void asymmetric_damping_and_leso_test(void)
     }
     assert(hosc.osc_lag_idx < 0.05f);
 
-    /* 3) Horizontal LESO rapid rejection of a sudden 0.35 m/s^2 (~2 deg) crosswind/bias. */
+    /* 2) Horizontal LESO rapid rejection of a sudden 0.35 m/s^2 (~2 deg) bias in HOLD_POSITION. */
     PositionHold hl={0};
     float x=0,y=0,vx=0,vy=0,r=0,p=0,wx=0,wy=0;
     for(unsigned i=0;i<300;++i) {
@@ -292,17 +279,46 @@ static void asymmetric_damping_and_leso_test(void)
         assert(!position_hold_step(&hl,&sl,t,&m,8,0,w));
         wx+=(w[0]-wx)*0.25f; wy+=(w[1]-wy)*0.25f;
         r+=wx*0.02f; p+=wy*0.02f;
-        /* Sudden +0.35 m/s^2 Eastward disturbance (~2 deg roll bias) at t=10.2s */
         float dist_e=(i>=10)?0.35f:0.0f;
         vx+=(9.81f*p)*0.02f; vy+=(9.81f*r+dist_e)*0.02f;
         x+=vx*0.02f; y+=vy*0.02f;
     }
-    printf("LESO 0.35m/s^2 step @ 6s: leso_e=%.3f trim_e=%.3f y=%.4fm v=%.4fm/s (osc_peak=%.3f)\n",
+    printf("LESO pos 0.35m/s^2 @ 6s: leso_e=%.3f trim_e=%.3f y=%.4fm v=%.4fm/s (osc_peak=%.3f)\n",
            hl.leso_dist_m_s2[1],hl.integral_east_m_s2,y,hypotf(vx,vy),peak_lag);
     assert(fabsf(hl.leso_dist_m_s2[1]-0.35f)<0.03f);
     assert(fabsf(hl.integral_east_m_s2+0.35f)<0.06f);
     assert(fabsf(y)<0.10f && hypotf(vx,vy)<0.03f);
-    puts("GNC2.1 hold upgrades PASS: asymmetric overshoot brake, 4.3Hz lag monitor, horizontal LESO");
+
+    /* 3) Horizontal LESO in HOLD_HORIZONTAL_VELOCITY (velocity_brake) cancels a
+     *    persistent +0.55 m/s^2 (~3.2 deg roll bias) without saturating trim,
+     *    then safely re-anchors into HOLD_HORIZONTAL_POSITION once settled! */
+    PositionHold hb={0};
+    int saw_velocity_brake=0;
+    x=y=vx=vy=r=p=wx=wy=0;
+    for(unsigned i=0;i<260;++i) {
+        uint64_t t=20000+i*20;
+        MspClient m=feedback(t);
+        m.roll_deg=r/RAD; m.pitch_deg=p/RAD;
+        m.rates_rad_s[0]=wx; m.rates_rad_s[1]=wy;
+        Mtf02Sample sb=observation(t,vx,vy,wx,wy);
+        /* Drop flow for 400 ms after entry so hold latches into velocity_brake. */
+        if (i>=5 && i<25) sb.flow_quality=0;
+        assert(!position_hold_step(&hb,&sb,t,&m,8,0,w));
+        if (hb.horizontal_mode==HOLD_HORIZONTAL_VELOCITY) saw_velocity_brake=1;
+        wx+=(w[0]-wx)*0.25f; wy+=(w[1]-wy)*0.25f;
+        r+=wx*0.02f; p+=wy*0.02f;
+        float dist_e=0.55f;
+        vx+=(9.81f*p)*0.02f; vy+=(9.81f*r+dist_e)*0.02f;
+        x+=vx*0.02f; y+=vy*0.02f;
+    }
+    printf("LESO brake+reanchor 0.55m/s^2 @ 5.2s: hmode=%d leso_e=%.3f trim_e=%.3f vy=%.4fm/s\n",
+           (int)hb.horizontal_mode,hb.leso_dist_m_s2[1],hb.integral_east_m_s2,vy);
+    assert(saw_velocity_brake);
+    assert(hb.horizontal_mode==HOLD_HORIZONTAL_POSITION);
+    assert(fabsf(hb.leso_dist_m_s2[1]-0.55f)<0.04f);
+    assert(fabsf(hb.integral_east_m_s2+0.55f)<0.06f);
+    assert(fabsf(vy)<0.04f);
+    puts("Hold oscillation guard + pos/brake LESO PASS");
 }
 
 int main(void)
@@ -313,6 +329,6 @@ int main(void)
     landing_without_initial_flow_test();
     attitude_latency_test();
     attitude_guard_test();
-    asymmetric_damping_and_leso_test();
+    oscillation_guard_and_leso_test();
     return 0;
 }

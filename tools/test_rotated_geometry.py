@@ -34,9 +34,11 @@ for perspective,shear in itertools.product([0.0,0.002],[0.0,0.35]):
         halo=(abs(abs(ox)-67.5)<8)&(abs(oy)<=31)
         core=(abs(abs(ox)-67.5)<=2.5)&(abs(oy)<=28)
         y=np.full((height,width),150,dtype=np.uint8); y[board]=25;y[halo]=70;y[core]=250
-        u=np.full((height,width),128,dtype=np.uint8);u[halo]=175;u[core]=128
+        u=np.full((height,width),128,dtype=np.uint8);u[halo]=95;u[core]=128
+        v=np.full((height,width),128,dtype=np.uint8);v[halo]=205;v[core]=128
         uv=np.full((height//2,width//2,2),128,dtype=np.uint8)
         uv[:,:,0]=u.reshape(height//2,2,width//2,2).mean(axis=(1,3)).astype(np.uint8)
+        uv[:,:,1]=v.reshape(height//2,2,width//2,2).mean(axis=(1,3)).astype(np.uint8)
         path=out/f'roll_{degrees}_persp_{perspective}_shear_{shear}.nv12'
         frame=y.tobytes()+uv.tobytes();path.write_bytes(frame)
         result=subprocess.check_output([str(binary),
@@ -62,15 +64,22 @@ for folder in [root/'onboard/fixtures']:
     good=0
     for path in paths:
         source=path.read_bytes()
-        # Original real fixtures are 320x240. Centre them at their original
-        # pixel scale to exercise the current 640 detector and stream format.
+        # Legacy fixtures are 320x240 purple-lamp captures. First verify the
+        # raw purple fixture is rejected, then map its purple chroma into red
+        # (U/V swap) to preserve real-camera tilt/roll/shear geometry coverage.
         if len(source)==320*240*3//2:
             y=np.full((height,width),150,dtype=np.uint8)
             uv=np.full((height//2,width//2,2),128,dtype=np.uint8)
             x0,y0=(width-320)//2,(height-240)//2
             y[y0:y0+240,x0:x0+320]=np.frombuffer(source[:76800],dtype=np.uint8).reshape(240,320)
-            uv[y0//2:y0//2+120,x0//2:x0//2+160]=np.frombuffer(source[76800:],dtype=np.uint8).reshape(120,160,2)
-            current=out/(path.stem+'-640.nv12');current.write_bytes(y.tobytes()+uv.tobytes())
+            src_uv=np.frombuffer(source[76800:],dtype=np.uint8).reshape(120,160,2)
+            uv[y0//2:y0//2+120,x0//2:x0//2+160]=src_uv
+            legacy=out/(path.stem+'-purple-640.nv12');legacy.write_bytes(y.tobytes()+uv.tobytes())
+            rej=subprocess.check_output([str(binary),
+                  '--input',str(legacy),'--stream-every','1','--log',str(out/'geometry-test.log')])
+            assert not parse_header(rej.split(b'\n',1)[0])['valid'],('legacy purple accepted',path)
+            uv[y0//2:y0//2+120,x0//2:x0//2+160]=src_uv[:,:,::-1]
+            current=out/(path.stem+'-red-640.nv12');current.write_bytes(y.tobytes()+uv.tobytes())
         else:
             current=path
         result=subprocess.check_output([str(binary),

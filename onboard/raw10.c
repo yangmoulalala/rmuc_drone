@@ -11,7 +11,7 @@ void raw10_init(void)
 {
     unsigned i;
     /* SC3336 black level is 64/1024. A fixed square-root display transfer
-     * preserves saturated white cores and lifts purple halos; no per-frame AE. */
+     * preserves saturated bright cores and lifts red halos; no per-frame AE. */
     for(i=0;i<256;++i)
         tone[i]=(uint8_t)lroundf(255.0f*sqrtf(i>16?(i-16)/239.0f:0.0f));
 }

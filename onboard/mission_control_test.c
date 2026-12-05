@@ -239,12 +239,122 @@ static void test_online_drag_and_terminal_fade(void)
     assert(fabsf(out_near.action[3]) < fabsf(out_far.action[3]) * 0.65f);
 }
 
+static void test_audit_p0_regressions(void)
+{
+    MissionController mc;
+    MissionConfig cfg;
+    MissionOutput out;
+    MissionVisionInput vis = {0};
+    mission_config_default(&cfg);
+
+    /* 1. Takeoff ToF dropout must abort to FAULT_DISARM (never climb blind 2.8s into ceiling) */
+    mission_reset(&mc, &cfg);
+    MspClient m = make_msp(1000, 0, 0, 0, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    Mtf02Sample s = make_mtf(1000, 35, 120);
+    assert(mission_step(&mc, 1000, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TAKEOFF);
+    for (uint64_t t = 1020; t <= 2200; t += 20) {
+        m = make_msp(t, 0, 0, 0, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 0, 0); /* ToF quality=0 blind-zone / dead laser */
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+        if (out.state == MISSION_FAULT_DISARM) break;
+    }
+    assert(out.state == MISSION_FAULT_DISARM && out.fc_mode == DRONE_FC_MODE_HOLD_DISARM);
+
+    /* 2. Retreat lateral sign: approach_yaw=0 (North), yaw=+30 deg (N30E) ->
+     *    retreat South requires moving RIGHT (v_left_des < 0 -> positive roll). */
+    mission_reset(&mc, &cfg);
+    mc.state = MISSION_RETREAT;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.approach_yaw_deg = 0.0f;
+    mc.retreat_target_dist_m = 1.35f;
+    mc.retreat_height_m = 1.0f;
+    mc.height_m = 1.0f;
+    m = make_msp(1020, 0, 0, 30.0f, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 1000, 160); /* zero velocity -> a_left must be negative -> roll > 0 */
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_RETREAT && out.action[1] > 0.02f);
+
+    /* 3. Dark-floor visual velocity under pure yaw rate w_z=+0.8 rad/s at range=2.5 m:
+     *    target sweeps right at dr_y/dt = -w_z*r_x = -2.0 m/s; Coriolis subtraction
+     *    must keep vis_vel_left near 0 instead of +2.0 m/s. */
+    mission_reset(&mc, &cfg);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.height_m = 1.0f;
+    vis.present = 1; vis.stable = 1; vis.new_frame = 1;
+    vis.uv[0] = 0.0f; vis.uv[1] = 0.0f; vis.range_m = 2.5f;
+    m = make_msp(1020, 0, 0, 0, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    m.rates_rad_s[2] = 0.8f;
+    s = make_mtf(1020, 1000, 20); /* dark floor: flow_quality < 90 */
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    /* After 20 ms at w_z=+0.8 rad/s, fixed target rotated -0.016 rad -> uv_x = +tan(0.016)/0.854 */
+    vis.uv[0] = tanf(0.016f) / 0.8540813798f;
+    m = make_msp(1040, 0, 0, -0.92f, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    m.rates_rad_s[2] = 0.8f;
+    s = make_mtf(1040, 1000, 20);
+    assert(mission_step(&mc, 1040, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(fabsf(mc.vis_vel_left_m_s) < 0.15f);
+    assert(fabsf(mc.lateral_trim_m_s2) < 1e-5f); /* gated while |w_z| >= 0.45 */
+
+    /* 4. Side-leaning turtle (roll=75 deg, cos_tilt=0.258) must NOT 0-ms cut off! */
+    mission_reset(&mc, &cfg);
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    mc.state = MISSION_TURTLE_PREP;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.turtle_attempts = 1;
+    mc.turtle_direction = -1;
+    m = make_msp(1020, 75.0f, 0, 0, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 40, 0);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TURTLE_FLIP);
+    m = make_msp(1040, 74.0f, 0, 0, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    assert(mission_step(&mc, 1040, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TURTLE_FLIP && out.use_raw_sticks && out.raw_semantic_rc[0] != 1500);
+    /* 5. MISSION_SEARCH body-frame trim + low-quality flow (q=68 -> hysteresis 56):
+     *    Under a persistent +0.35 m/s^2 (~2 deg) body-right roll bias while
+     *    sweeping yaw continuously, search_trim_left must learn ~+0.35 m/s^2
+     *    and hold_pos drift must stay bounded without dropping flow at q=56. */
+    mission_reset(&mc, &cfg);
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.height_m = 0.84f;
+    mc.search_altitude_m = 0.84f;
+    float sx_n = 0.0f, sx_e = 0.0f, sv_n = 0.0f, sv_e = 0.0f, syaw = 0.0f;
+    for (uint64_t t = 1020; t <= 8000; t += 20) {
+        int q = (t < 2000) ? 70 : ((t % 400) < 100 ? 56 : 72);
+        float cy = cosf(syaw * 0.01745329252f), sy = sinf(syaw * 0.01745329252f);
+        float vf = cy * sv_n + sy * sv_e;
+        float vl = sy * sv_n - cy * sv_e;
+        m = make_msp(t, 0, 0, syaw, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 840, q);
+        s.flow_rate_x_rad_s = vf / 0.84f;
+        s.flow_rate_y_rad_s = -vl / 0.84f;
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+        assert(out.state == MISSION_SEARCH && mc.flow_valid == 1);
+        /* Approximate plant: yaw follows search rate, body receives +0.35 m/s^2 right bias (-left) */
+        syaw = fmodf(syaw + 48.0f * 0.02f, 360.0f);
+        /* Out rates drive pitch/roll roughly proportional to target tilt */
+        float a_fwd = 0.0f, a_left = mc.search_trim_left_m_s2 - 0.35f;
+        float an = cy * a_fwd + sy * a_left - 1.2f * sx_n - 2.4f * sv_n;
+        float ae = sy * a_fwd - cy * a_left - 1.2f * sx_e - 2.4f * sv_e;
+        sv_n += an * 0.02f; sv_e += ae * 0.02f;
+        sx_n += sv_n * 0.02f; sx_e += sv_e * 0.02f;
+    }
+    assert(mc.search_trim_left_m_s2 > 0.15f && hypotf(sx_n, sx_e) < 0.25f);
+}
+
 int main(void)
 {
     test_mandatory_0x2f31_gate();
     test_takeoff_early_intercept_vibration_and_impact();
     test_auto_turtle_ahrs_settle_camera_fault_and_tof_dropout_land();
     test_online_drag_and_terminal_fade();
-    puts("Mission control hardened PASS: 0x2F31 gate, directional -X impact + vibration rejection, 850ms AHRS turtle, camera-fault & ToF-dropout landing, online drag & terminal fade");
+    test_audit_p0_regressions();
+    puts("Mission control hardened PASS: 0x2F31 gate, directional -X impact + vibration rejection, 850ms AHRS turtle, camera-fault & ToF-dropout landing, online drag, terminal fade & P0 audit fixes");
     return 0;
 }

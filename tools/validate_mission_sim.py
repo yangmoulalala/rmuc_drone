@@ -169,6 +169,25 @@ def run_scenarios() -> dict:
     a6.summary = f"hits={len(a6.impacts)}, false={a6.false_impacts}, walls={a6.wall_hits}, speeds={_speeds(a6)}"
     results.append(a6)
 
+    # A7: Severe <2.5 V 1S sag spike mid-flight (polled at 150 ms) must NOT drop RC!
+    a7 = sim.run(ScenarioConfig(
+        name="A7_sub2p5v_sag_spike_midflight_no_rc_cut",
+        seed=807, duration_s=28.0, init_voltage=3.45, discharge_rate_v_per_s=0.008,
+        voltage_sag_spike_at_s=2.0, battery_poll_ms=150,
+    ))
+    a7.passed = len(a7.impacts) >= 2 and a7.final_state != "MISSION_FAULT_DISARM"
+    a7.summary = f"hits={len(a7.impacts)}, final={a7.final_state}, speeds={_speeds(a7)}"
+    results.append(a7)
+
+    # A8: Takeoff ToF completely dead (quality=0) -> MUST abort safely below ceiling!
+    a8 = sim.run(ScenarioConfig(
+        name="A8_takeoff_tof_dead_safe_abort",
+        seed=808, duration_s=8.0, init_voltage=3.85, tof_dead_from_start=True,
+    ))
+    a8.passed = a8.final_state == "MISSION_FAULT_DISARM" and a8.final_z < 0.25 and max(a8.trace["z"]) < 1.0
+    a8.summary = f"final={a8.final_state}, max_z={max(a8.trace['z']):.3f}, final_z={a8.final_z}"
+    results.append(a8)
+
     # --- ADVERSARIAL MONTE CARLO (30 episodes with simultaneous real-world degradations) ---
     mc_rng = np.random.default_rng(20261202)
     mc_episodes = []

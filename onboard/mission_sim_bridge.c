@@ -236,8 +236,9 @@ int mission_sim_step(
     const char *mblock = control_block_reason(m, 5, now_ms, 1);
     if (!mblock) {
         const char *map_block = flight_mapping_block_reason(m, now_ms);
+        const int mission_active = h->mc.state != MISSION_IDLE;
         if (map_block && !(strcmp(map_block, "battery_invalid") == 0 &&
-                           (holding_disarm || h->mc.state == MISSION_LOW_BATTERY_LAND))) {
+                           (mission_active || holding_disarm))) {
             mblock = map_block;
         }
     }
@@ -286,8 +287,7 @@ int mission_sim_step(
         } else {
             memcpy(out->action, mo.action, sizeof(out->action));
             MspClient m_map = *m;
-            if (h->mc.state == MISSION_LOW_BATTERY_LAND &&
-                (!isfinite(m_map.battery_volts) || m_map.battery_volts < 2.65f))
+            if (!isfinite(m_map.battery_volts) || m_map.battery_volts < 2.65f)
                 m_map.battery_volts = 2.65f;
             if (flight_map_action(&m_map, mo.action, out->semantic_rc, out->applied_action) != 0) {
                 out->rc_valid = 0;

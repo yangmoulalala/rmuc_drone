@@ -15,7 +15,7 @@ static uint8_t mask_buf[PIXELS];
 static uint8_t seen_buf[PIXELS];
 static uint32_t queue_buf[PIXELS];
 /* Set while the full lamp pass reads chroma. This avoids a second connected
- * component pass on empty scenes that contain no purple candidate at all. */
+ * component pass on empty scenes that contain no red candidate at all. */
 static int point_color_hint;
 static uint8_t point_mask[PIXELS/4];
 
@@ -93,7 +93,7 @@ void vision_default_config(VisionConfig *cfg)
 
 typedef struct {
     int x0, y0, x1, y1, area;
-    float cx, cy, vx, vy, length, width, mean, purple;
+    float cx, cy, vx, vy, length, width, mean, red;
     float quad[8], ends[4];
 } Lamp;
 
@@ -134,71 +134,32 @@ static int board_geometry(const Lamp *l,const Lamp *r,const VisionConfig *cfg,
     return 1;
 }
 
-/* Bright white cores plus purple/blue halos. Chroma belongs to a 2x2 block. */
-static int purple_pixel(const uint8_t *p, int x, int y)
+/* Approximate red-channel intensity from BT.601 full-range NV12 (Y, V). */
+static inline int red_strength(int y, int v)
 {
-    int uv = PIXELS + (y / 2) * VISION_WIDTH + (x & ~1);
-    return p[y * VISION_WIDTH + x] >= 45 && p[uv] >= 145 &&
-           p[uv + 1] >= 105 && p[uv] - p[uv + 1] >= 15;
+    if (v <= 128) return y;
+    int r = y + ((359 * (v - 128) + 128) >> 8);
+    return r > 255 ? 255 : r;
 }
 
-static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDetection *out)
+/* Bright cores plus red halos. Chroma belongs to a 2x2 block. */
+static int red_pixel(const uint8_t *p, int x, int y)
+{
+    int uv = PIXELS + (y / 2) * VISION_WIDTH + (x & ~1);
+    int u = p[uv], v = p[uv + 1];
+    return p[y * VISION_WIDTH + x] >= 45 && v >= 160 &&
+           u <= 135 && v - u >= 35;
+}
+
+static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
+                                 int use_red_strength, VisionDetection *out)
 {
     Lamp lamps[32];
     int count=0, x, y, i, j;
     float best=0.0f;
-    /* NV12 chroma is shared by four pixels. Read and classify it once per
-     * cell; retain the original per-pixel luma threshold and scan order. */
-    for(y=0;y<VISION_HEIGHT;y+=2) {
-        x=0;
-#ifdef __ARM_NEON
-        for(;x+16<=VISION_WIDTH;x+=16) {
-            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
-            uint8x8x2_t chroma=vld2_u8(p+uv);
-            uint8x8_t colour=vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(122)),
-                                       vcge_u8(chroma.val[1],vdup_n_u8(108)));
-            uint8x8x2_t top=vld2_u8(p+at),bottom=vld2_u8(p+at+VISION_WIDTH);
-            uint16x8_t sum=vaddq_u16(vaddl_u8(top.val[0],top.val[1]),
-                                     vaddl_u8(bottom.val[0],bottom.val[1]));
-            uint8x8_t yy=vshrn_n_u16(sum,2);
-            uint8x8_t purple=vand_u8(vcge_u8(yy,vdup_n_u8(65)),
-                vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(145)),
-                vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(105)),
-                        vcge_u8(vqsub_u8(chroma.val[0],chroma.val[1]),vdup_n_u8(15)))));
-            uint8x8_t red=vand_u8(vcge_u8(yy,vdup_n_u8(65)),
-                vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(120)),
-                        vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(50))));
-            uint8x8_t core=vand_u8(vcge_u8(yy,vdup_n_u8(190)),
-                vand_u8(vcge_u8(chroma.val[0],vdup_n_u8(118)),
-                        vcge_u8(chroma.val[1],vdup_n_u8(108))));
-            vst1_u8(point_mask+(y/2)*(VISION_WIDTH/2)+x/2,vorr_u8(vorr_u8(purple,red),core));
-            point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(vorr_u8(purple,red)),0)!=0;
-            uint8x8x2_t repeated=vzip_u8(colour,colour);
-            uint8x16_t mask=vcombine_u8(repeated.val[0],repeated.val[1]);
-            vst1q_u8(mask_buf+at,vshrq_n_u8(vandq_u8(mask,
-                vcgeq_u8(vld1q_u8(p+at),vdupq_n_u8(190))),7));
-            vst1q_u8(mask_buf+at+VISION_WIDTH,vshrq_n_u8(vandq_u8(mask,
-                vcgeq_u8(vld1q_u8(p+at+VISION_WIDTH),vdupq_n_u8(190))),7));
-        }
-#endif
-        for(;x<VISION_WIDTH;x+=2) {
-            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
-            int colour=p[uv]>=122 && p[uv+1]>=108;
-            int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
-            int purple=yy>=65 && p[uv]>=145 && p[uv+1]>=105 && p[uv]-p[uv+1]>=15;
-            int red=yy>=65 && p[uv]<=120 && p[uv+1]-p[uv]>=50;
-            int core=yy>=190 && p[uv]>=118 && p[uv+1]>=108;
-            point_mask[(y/2)*(VISION_WIDTH/2)+x/2]=purple || red || core;
-            point_color_hint |= purple || red;
-            mask_buf[at] = colour && p[at]>=190;
-            mask_buf[at+1] = colour && p[at+1]>=190;
-            mask_buf[at+VISION_WIDTH] = colour && p[at+VISION_WIDTH]>=190;
-            mask_buf[at+VISION_WIDTH+1] = colour && p[at+VISION_WIDTH+1]>=190;
-        }
-    }
     for(y=1;y<VISION_HEIGHT-1;++y) for(x=1;x<VISION_WIDTH-1;++x) {
         int start=y*VISION_WIDTH+x, hot=0, n=0;
-        /* Most of the image is not a white core. Skip empty runs before
+        /* Most of the image is not a lamp core. Skip empty runs before
          * setting up component accumulators, without discarding any pixel. */
         if(x+4<=VISION_WIDTH-1) {
             uint32_t four;
@@ -209,17 +170,22 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         int x0=x,x1=x,y0=y,y1=y;
         unsigned head=0,tail=0;
         float sx=0,sy=0,sxx=0,syy=0,sxy=0,sw=0,sum=0;
-        float cx,cy,a,b,c,angle,major,minor,length,width,purple=0;
+        float cx,cy,a,b,c,angle,major,minor,length,width,red=0;
         float t0=1e9f,t1=-1e9f,w0=1e9f,w1=-1e9f,vx,vy;
         Lamp lamp;
         mask_buf[start]=0; queue_buf[tail++]=(uint32_t)start;
         while(head<tail) {
             int q=(int)queue_buf[head++],px=q%VISION_WIDTH,py=q/VISION_WIDTH,k;
             int neighbors[4]={q-1,q+1,q-VISION_WIDTH,q+VISION_WIDTH};
-            float wt=1.0f+fmaxf(0.0f,(float)p[q]-180.0f);
+            int val=p[q];
+            if(use_red_strength) {
+                int uv=PIXELS+(py/2)*VISION_WIDTH+(px&~1);
+                val=red_strength(val,p[uv+1]);
+            }
+            float wt=1.0f+fmaxf(0.0f,(float)val-180.0f);
             ++n; sw+=wt; sx+=wt*px; sy+=wt*py;
             sxx+=wt*px*px; syy+=wt*py*py; sxy+=wt*px*py;
-            sum+=p[q]; hot+=p[q]>=235;
+            sum+=val; hot+=val>=235;
             if(px<x0)x0=px;
             if(px>x1)x1=px;
             if(py<y0)y0=py;
@@ -235,9 +201,9 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         }
         if(n<8 || n>2500 || x0<2 || y0<2 || x1>VISION_WIDTH-3 || y1>VISION_HEIGHT-3)
             continue;
-        /* Keep a near-white core requirement, but do not make saturation a
+        /* Keep a bright core requirement, but do not make saturation a
          * fraction of component area: distant lamps occupy only a few cells. */
-        if(sum/n<205.0f || hot<2 || sw<=0.0f) continue;
+        if(sum/n<(use_red_strength?215.0f:205.0f) || hot<2 || sw<=0.0f) continue;
         cx=sx/sw; cy=sy/sw;
         a=fmaxf(0.0f,sxx/sw-cx*cx); c=fmaxf(0.0f,syy/sw-cy*cy); b=sxy/sw-cx*cy;
         major=(a+c+sqrtf((a-c)*(a-c)+4*b*b))*0.5f;
@@ -247,8 +213,8 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             continue;
         for(i=clamp_i(y0-4,0,VISION_HEIGHT-1);i<=clamp_i(y1+4,0,VISION_HEIGHT-1);++i)
             for(j=clamp_i(x0-4,0,VISION_WIDTH-1);j<=clamp_i(x1+4,0,VISION_WIDTH-1);++j)
-                purple+=purple_pixel(p,j,i);
-        if(purple/length<0.8f) continue;
+                red+=red_pixel(p,j,i);
+        if(red/length<0.8f) continue;
         angle=0.5f*atan2f(2*b,a-c);
         vx=cosf(angle);vy=sinf(angle);
         if(vy<0 || (fabsf(vy)<0.001f && vx<0)){vx=-vx;vy=-vy;}
@@ -265,15 +231,15 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         }
         t0-=0.5f;t1+=0.5f;w0-=0.5f;w1+=0.5f;
         length=t1-t0;width=w1-w0;
-        lamp=(Lamp){x0,y0,x1,y1,n,cx,cy,vx,vy,length,width,sum/n,purple/length,{0},{0}};
+        lamp=(Lamp){x0,y0,x1,y1,n,cx,cy,vx,vy,length,width,sum/n,red/length,{0},{0}};
         for(i=0;i<4;++i){
             float t=(i==0||i==3)?t0:t1,w=i<2?w0:w1;
             lamp.quad[2*i]=cx+t*vx-w*vy;
             lamp.quad[2*i+1]=cy+t*vy+w*vx;
         }
         for(i=0;i<2;++i){
-            /* Center lamp endpoints on the luma-weighted subpixel centerline (w=0)
-             * rather than the integer midpoint of the binary mask boundaries. */
+            /* Center lamp endpoints on the intensity-weighted subpixel centerline
+             * (w=0) rather than the integer midpoint of the binary mask boundaries. */
             float t=i?t1:t0;
             lamp.ends[2*i]=cx+t*vx;
             lamp.ends[2*i+1]=cy+t*vy;
@@ -349,9 +315,113 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
     return out->valid;
 }
 
-/* Small purple components can locate a distant board without resolving lamp
+static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDetection *out)
+{
+    int x, y;
+    /* NV12 chroma is shared by four pixels. Read and classify it once per
+     * cell; retain the per-pixel luma threshold and scan order. */
+    for(y=0;y<VISION_HEIGHT;y+=2) {
+        x=0;
+#ifdef __ARM_NEON
+        for(;x+16<=VISION_WIDTH;x+=16) {
+            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
+            uint8x8x2_t chroma=vld2_u8(p+uv);
+            uint8x8_t colour=vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(136)),
+                                     vcge_u8(chroma.val[1],vdup_n_u8(120)));
+            uint8x8x2_t top=vld2_u8(p+at),bottom=vld2_u8(p+at+VISION_WIDTH);
+            uint16x8_t sum=vaddq_u16(vaddl_u8(top.val[0],top.val[1]),
+                                     vaddl_u8(bottom.val[0],bottom.val[1]));
+            uint8x8_t yy=vshrn_n_u16(sum,2);
+            uint8x8_t red=vand_u8(vcge_u8(yy,vdup_n_u8(50)),
+                vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(130)),
+                vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(160)),
+                        vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(40)))));
+            uint8x8_t core=vand_u8(vcge_u8(yy,vdup_n_u8(190)),colour);
+            vst1_u8(point_mask+(y/2)*(VISION_WIDTH/2)+x/2,vorr_u8(red,core));
+            point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(red),0)!=0;
+            uint8x8x2_t repeated=vzip_u8(colour,colour);
+            uint8x16_t mask=vcombine_u8(repeated.val[0],repeated.val[1]);
+            vst1q_u8(mask_buf+at,vshrq_n_u8(vandq_u8(mask,
+                vcgeq_u8(vld1q_u8(p+at),vdupq_n_u8(190))),7));
+            vst1q_u8(mask_buf+at+VISION_WIDTH,vshrq_n_u8(vandq_u8(mask,
+                vcgeq_u8(vld1q_u8(p+at+VISION_WIDTH),vdupq_n_u8(190))),7));
+        }
+#endif
+        for(;x<VISION_WIDTH;x+=2) {
+            int at=y*VISION_WIDTH+x,uv=PIXELS+(y/2)*VISION_WIDTH+x;
+            int u=p[uv],v=p[uv+1];
+            int colour=u<=136 && v>=120;
+            int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
+            int red=yy>=50 && u<=130 && v>=160 && v-u>=40;
+            int core=yy>=190 && colour;
+            point_mask[(y/2)*(VISION_WIDTH/2)+x/2]=(uint8_t)(red || core);
+            point_color_hint |= red;
+            mask_buf[at] = (uint8_t)(colour && p[at]>=190);
+            mask_buf[at+1] = (uint8_t)(colour && p[at+1]>=190);
+            mask_buf[at+VISION_WIDTH] = (uint8_t)(colour && p[at+VISION_WIDTH]>=190);
+            mask_buf[at+VISION_WIDTH+1] = (uint8_t)(colour && p[at+VISION_WIDTH+1]>=190);
+        }
+    }
+    if(match_lamp_components(p,cfg,0,out)) return 1;
+    /* Fallback for pure red strips whose G/B channels do not saturate to white
+     * luma (Y stays near 77..185 while red channel R_est is saturated). */
+    if(point_color_hint) {
+        int any_pure_red=0;
+        memset(mask_buf,0,PIXELS);
+        for(y=0;y<VISION_HEIGHT;y+=2) {
+            int uv_row=PIXELS+(y/2)*VISION_WIDTH;
+            x=0;
+#ifdef __ARM_NEON
+            for(;x+16<=VISION_WIDTH;x+=16) {
+                uint8x8x2_t chroma=vld2_u8(p+uv_row+x);
+                uint8x8_t cand=vand_u8(
+                    vcle_u8(chroma.val[0],vdup_n_u8(115)),
+                    vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(175)),
+                            vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(65))));
+                if(vget_lane_u64(vreinterpret_u64_u8(cand),0)==0) continue;
+                for(int k=0;k<16;k+=2) {
+                    int px=x+k,at=y*VISION_WIDTH+px,uv=uv_row+px;
+                    int u=p[uv],v=p[uv+1];
+                    if(u<=115 && v>=175 && v-u>=65) {
+                        int y00=p[at],y01=p[at+1];
+                        int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
+                        uint8_t m00=(uint8_t)(y00>=60 && red_strength(y00,v)>=205);
+                        uint8_t m01=(uint8_t)(y01>=60 && red_strength(y01,v)>=205);
+                        uint8_t m10=(uint8_t)(y10>=60 && red_strength(y10,v)>=205);
+                        uint8_t m11=(uint8_t)(y11>=60 && red_strength(y11,v)>=205);
+                        mask_buf[at]=m00; mask_buf[at+1]=m01;
+                        mask_buf[at+VISION_WIDTH]=m10; mask_buf[at+VISION_WIDTH+1]=m11;
+                        any_pure_red |= m00 | m01 | m10 | m11;
+                    }
+                }
+            }
+#endif
+            for(;x<VISION_WIDTH;x+=2) {
+                int at=y*VISION_WIDTH+x,uv=uv_row+x;
+                int u=p[uv],v=p[uv+1];
+                if(u<=115 && v>=175 && v-u>=65) {
+                    int y00=p[at],y01=p[at+1];
+                    int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
+                    uint8_t m00=(uint8_t)(y00>=60 && red_strength(y00,v)>=205);
+                    uint8_t m01=(uint8_t)(y01>=60 && red_strength(y01,v)>=205);
+                    uint8_t m10=(uint8_t)(y10>=60 && red_strength(y10,v)>=205);
+                    uint8_t m11=(uint8_t)(y11>=60 && red_strength(y11,v)>=205);
+                    mask_buf[at]=m00;
+                    mask_buf[at+1]=m01;
+                    mask_buf[at+VISION_WIDTH]=m10;
+                    mask_buf[at+VISION_WIDTH+1]=m11;
+                    any_pure_red |= m00 | m01 | m10 | m11;
+                }
+            }
+        }
+        if(any_pure_red && match_lamp_components(p,cfg,1,out)) return 1;
+    }
+    return 0;
+}
+
+/* Small red components can locate a distant board without resolving lamp
  * axes/endpoints. Work on NV12 cells, so a duplicated RAW 2x2 pixel is counted
- * once. Join white cores to their purple fringe; distant chroma is often only
+ * once. Join white/pink cores to their red fringe; distant chroma is often only
  * in dim edge cells. Require two blobs and a dark patch with an exterior edge;
  * a lone dot or two lights against an entirely dark background is ambiguous. */
 static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDetection *out)
@@ -371,7 +441,7 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
         }
         if(!point_mask[start])continue;
         unsigned head=0,tail=0;
-        int x0=CW,y0=CH,x1=0,y1=0,peak=0,purple=0,hot=0;
+        int x0=CW,y0=CH,x1=0,y1=0,peak=0,red_cells=0,hot=0;
         float sx=0,sy=0,sw=0,sum=0;
         point_mask[start]=0;queue_buf[tail++]=(uint32_t)start;
         while(head<tail) {
@@ -380,19 +450,22 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
             int y00=p[at],y01=p[at+1],y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
             int yy=(y00+y01+y10+y11)/4;
             int uv=PIXELS+y*VISION_WIDTH+2*x;
-            purple+=yy>=65 && ((p[uv]>=145 && p[uv+1]>=105 && p[uv]-p[uv+1]>=15) ||
-                               (p[uv]<=120 && p[uv+1]-p[uv]>=50));
-            hot+=yy>=235;
-            /* Full-resolution luma-weighted subpixel centroid inside the 2x2 cell
-             * reduces quantization jitter and fringe asymmetry on distant blobs. */
-            float w00=fmaxf(1.0f,(float)y00-55.0f),w01=fmaxf(1.0f,(float)y01-55.0f);
-            float w10=fmaxf(1.0f,(float)y10-55.0f),w11=fmaxf(1.0f,(float)y11-55.0f);
+            int u=p[uv],v=p[uv+1];
+            int sig=red_strength(yy,v);
+            red_cells+=yy>=50 && u<=130 && v>=160 && v-u>=40;
+            hot+=sig>=235;
+            /* Full-resolution intensity-weighted subpixel centroid inside the
+             * 2x2 cell reduces quantization jitter and fringe asymmetry. */
+            int s00=red_strength(y00,v),s01=red_strength(y01,v);
+            int s10=red_strength(y10,v),s11=red_strength(y11,v);
+            float w00=fmaxf(1.0f,(float)s00-55.0f),w01=fmaxf(1.0f,(float)s01-55.0f);
+            float w10=fmaxf(1.0f,(float)s10-55.0f),w11=fmaxf(1.0f,(float)s11-55.0f);
             float cw=w00+w01+w10+w11;
             sw+=cw;
             sx+=(w00+w10)*(2*x)+(w01+w11)*(2*x+1);
             sy+=(w00+w01)*(2*y)+(w10+w11)*(2*y+1);
-            sum+=yy;
-            if(yy>peak)peak=yy;
+            sum+=sig;
+            if(sig>peak)peak=sig;
             if(x<x0)x0=x;
             if(x>x1)x1=x;
             if(y<y0)y0=y;
@@ -404,11 +477,17 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
                 if(point_mask[nq]) {point_mask[nq]=0;queue_buf[tail++]=(uint32_t)nq;}
             }
         }
-        if(tail<2 || tail>32 || purple<1 || (purple<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
-           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<100 || sw<=0.0f)continue;
-        /* Overflow is ambiguous, rather than silently losing a competing pair. */
-        if(count==32)return 0;
-        blobs[count++]=(Blob){sx/sw,sy/sw,sum/tail,(int)tail};
+        if(tail<2 || tail>32 || red_cells<1 || (red_cells<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
+           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<140 || sw<=0.0f)continue;
+        Blob cand=(Blob){sx/sw,sy/sw,sum/tail,(int)tail};
+        if(count<32) {
+            blobs[count++]=cand;
+        } else {
+            int weakest=0;
+            for(int wi=1;wi<32;++wi)
+                if(blobs[wi].mean<blobs[weakest].mean) weakest=wi;
+            if(cand.mean>blobs[weakest].mean) blobs[weakest]=cand;
+        }
     }
     for(int i=0;i<count;++i)for(int j=i+1;j<count;++j) {
         Blob *a=&blobs[i],*b=&blobs[j];

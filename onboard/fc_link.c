@@ -48,7 +48,8 @@ static void *fc_worker(void *arg)
             const uint16_t *table=bf?bf_requests:requests;
             uint16_t cmd=s->client.box_count?table[turn++%12]:119;
             if(msp_send_request(&s->client,cmd))++s->stats.tx_errors;
-            slow+=(1+(now-slow)/100000)*100000;
+            /* 20 Hz slow loop -> 150 ms status/battery cadence instead of 300 ms. */
+            slow+=(1+(now-slow)/50000)*50000;
         }
         if(now>=accel) {
             unsigned period_us = msp_is_betaflight(&s->client) ? 25000 : 20000;
@@ -101,8 +102,17 @@ void fc_link_set_mission_mode(FcLink *s, int enabled, uint8_t mode)
 {
     if (!s || !s->started) return;
     pthread_mutex_lock(&s->mutex);
+    int prev_enabled = s->mission_enabled;
+    uint8_t prev_mode = s->mission_mode;
     s->mission_enabled = !!enabled;
     if (mode <= DRONE_FC_MODE_HOLD_DISARM) s->mission_mode = mode;
+    /* Transmit immediately on mode transitions (e.g. HOLD_DISARM / CRASHFLIP)
+     * rather than waiting up to 25 ms for the next 40 Hz polling slot. */
+    if (!s->stop && s->mission_enabled && msp_is_betaflight(&s->client) &&
+        (!prev_enabled || s->mission_mode != prev_mode)) {
+        if (msp_send_mission_ctrl(&s->client, s->mission_mode))
+            ++s->stats.tx_errors;
+    }
     pthread_mutex_unlock(&s->mutex);
 }
 void fc_link_stop(FcLink *s,MspClient *final)

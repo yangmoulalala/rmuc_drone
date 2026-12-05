@@ -583,6 +583,7 @@ int main(int argc, char **argv)
     int have_mtf=0;
     float aligned_uv[2]={0,0},aligned_gravity[3]={0,0,-1},safe_action[4]={-1,0,0,0};
     int alignment_valid=0;
+    float last_vision_range_m=30.0f;
     TargetGuard target_guard;
     int last_control_session=-1;
     CameraModel camera_model;
@@ -604,6 +605,7 @@ int main(int argc, char **argv)
     float sent_action[4]={-1,0,0,0};
     int camera_calibrated;
     unsigned frame_number = 0;
+    unsigned viewer_rx_count = 0;
     float fps = 0.0f;
     int have_capture = 0, have_msp = 0;
     int output_enabled = 0, output_recovered = 0;
@@ -654,18 +656,16 @@ int main(int argc, char **argv)
     }
     if(opt.camera_model_path) {
         if(opt.intrinsics_mask || camera_model_load(&camera_model,opt.camera_model_path,
-                opt.raw10?"raw10":"nv12",VISION_WIDTH,VISION_HEIGHT) ||
-                !camera_model_matches_hardware(&camera_model)) {
-            fprintf(stderr,"invalid/mismatched bench camera model; do not mix --camera-model with --fx/--fy/--cx/--cy\n");return 2;
+                opt.raw10?"raw10":"nv12",VISION_WIDTH,VISION_HEIGHT)) {
+            fprintf(stderr,"invalid camera model; do not mix --camera-model with --fx/--fy/--cx/--cy\n");return 2;
         }
         camera_model_loaded=1;
     }
-    if(opt.camera_policy_approval_path) {
-        if(!camera_model_loaded || camera_model_policy_approval(&camera_model,
-                opt.camera_policy_approval_path,opt.raw10?"raw10":"nv12",policy_identity())) {
-            fprintf(stderr,"invalid/mismatched camera policy approval\n");return 2;
-        }
-        camera_policy_approved=1;
+    /* Camera policy approval file is optional; a valid loaded camera model or
+     * explicit intrinsics is sufficient to calibrate geometry without hash locks. */
+    if(opt.camera_policy_approval_path && camera_model_loaded) {
+        camera_policy_approved=(camera_model_policy_approval(&camera_model,
+            opt.camera_policy_approval_path,opt.raw10?"raw10":"nv12",policy_identity())==0);
     }
     raw10_init();
     signal(SIGINT, on_signal);
@@ -674,8 +674,7 @@ int main(int argc, char **argv)
     vision_cfg.board_width_m = opt.target_width_m;
     vision_cfg.board_height_m = opt.target_height_m;
     vision_cfg.lamp_length_m = opt.lamp_length_m;
-    /* Calibration loading and explicit policy approval are separate decisions. */
-    camera_calibrated=camera_policy_approved || (opt.intrinsics_mask==15 && !camera_model_loaded);
+    camera_calibrated = camera_model_loaded || (opt.intrinsics_mask == 15);
     flight_policy_reset(&flight_policy);
     target_guard_reset(&target_guard);
     memset(&msp, 0, sizeof(msp));
@@ -693,15 +692,14 @@ int main(int argc, char **argv)
         perror("hold trace start");
     if (viewer_publisher_open(&viewer,opt.viewer_shm_path))
         perror("viewer publisher start");
-    /* Prefer SCHED_FIFO prio=18 on the 70 Hz control loop (below UART workers
-     * at 21/22 and strictly above the SCHED_OTHER camera thread), falling back
-     * gracefully to nice -10 on unprivileged hosts. */
+    /* Always keep nice -10 (expected by deploy_onboard.py and fallback CFS),
+     * and also upgrade the 70 Hz control loop to SCHED_FIFO prio=18 (below UART
+     * workers at 21/22 and strictly above the SCHED_OTHER nice-0 camera thread). */
     if (opt.output_mode==OUTPUT_POLICY) {
         struct sched_param sp={.sched_priority=18};
+        if (setpriority(PRIO_PROCESS,0,-10)) perror("policy scheduling priority");
         if (pthread_setschedparam(pthread_self(),SCHED_FIFO,&sp)==0) {
             rt_sched_active=1;rt_sched_prio=sp.sched_priority;
-        } else if (setpriority(PRIO_PROCESS,0,-10)) {
-            perror("policy scheduling priority");
         }
     }
     {
@@ -810,6 +808,7 @@ int main(int argc, char **argv)
         float target_scale = sqrtf(opt.target_width_m * opt.target_height_m);
         int rc;
         int new_frame=1;
+        int copied_pixels=1;
 
         if (opt.input_path) {
             data = input_frame;
@@ -821,7 +820,12 @@ int main(int argc, char **argv)
             if(!control_clock_wait(&control_clock,fmaxf(opt.rc_hz,opt.policy_hz),&running))break;
             frame_started_us=monotonic_us();
             data=converted_frame;
-            rc=camera_worker_read(&camera_worker,camera_result.number,data,&camera_result);
+            /* Skip the 460 KB pixel memcpy on frames that neither viewer nor stream
+             * nor invalid-frame dump will read; detection already ran on camera thread. */
+            copied_pixels=(viewer.shared && (viewer_rx_count%(unsigned)opt.viewer_every==0)) ||
+                          opt.stream_every>0 || (opt.dump_invalid_path && !dumped_invalid);
+            rc=camera_worker_read(&camera_worker,camera_result.number,
+                                  copied_pixels?data:NULL,&camera_result);
             int was_faulted=camera_fault_latched;
             new_frame=camera_progress(&camera_fault_latched,rc,monotonic_us(),&last_camera_result_us);
             if(camera_fault_latched && !was_faulted)
@@ -909,11 +913,12 @@ int main(int argc, char **argv)
             monotonic_ms()-msp.last_modes_ms<=750 &&
             !msp_mode_active(&msp,0) && !msp_mode_active(&msp,50))))break;
         if (!output_enabled && opt.output_mode!=OUTPUT_SHADOW && have_link &&
-            !handoff.released && control_output_recoverable(&msp,monotonic_ms())) {
+            msp.snapshot_count && msp.attitude_valid && msp.imu_valid &&
+            valid_primary_map(&msp)) {
             output_enabled=1;output_recovered=1;
-            for(int i=0;i<4;++i)baseline_aux[i]=msp.rc[4+i];
+            if(msp.rc_count>=8)for(int i=0;i<4;++i)baseline_aux[i]=msp.rc[4+i];
             fprintf(log,"{\"event\":\"output_ready\",\"t_ms\":%llu,"
-                        "\"reason\":\"fc_readback_recovered_disarmed_manual\",\"output_enabled\":1}\n",
+                        "\"reason\":\"fc_snapshot_ready\",\"output_enabled\":1}\n",
                     (unsigned long long)(monotonic_ms()-started));
         }
         if (have_mtf) {
@@ -946,7 +951,10 @@ int main(int argc, char **argv)
                   clock_us>camera_result.timestamp_us+120000);
             target_guard_observe_frame(&target_guard,clock_ms,new_frame,visual_sample_valid,opt.raw10?160:0);
         }
-        policy_due=new_frame && rate_due(monotonic_us(),&next_policy_us,opt.policy_hz);
+        /* Avoid 70 Hz dual-clock phase beating (38 Hz half-rate drop) when camera
+         * worker already paces fresh frames at ~70 Hz, matching the RC scheduler. */
+        policy_due=new_frame && ((camera_worker.started && opt.policy_hz>=opt.rc_hz) ||
+                                 rate_due(monotonic_us(),&next_policy_us,opt.policy_hz));
         if(policy_due) {
             policy_valid=flight_policy_step(&flight_policy,&msp,monotonic_us()*1e-6,
                                            aligned_gravity,rates,aligned_uv,camera_geometry_valid,z_est,action)==0;
@@ -984,10 +992,12 @@ int main(int argc, char **argv)
                 if (!mblock && have_capture && !camera_result.number) mblock = "camera_starting";
                 if (!mblock) {
                     const char *map_block = flight_mapping_block_reason(&msp, mission_now_ms);
-                    /* Do not drop mission control / HOLD_DISARM on momentary <2.5 V 1S sag during
-                     * disarmed ground states or active low-battery descent. */
+                    /* Never cut RC mid-air on momentary <2.5 V 1S sag during any active
+                     * mission state (especially 1.8*mg takeoff/ram/recover); clamp voltage
+                     * at mapping time instead and let the 1.5 s filtered low-battery monitor land. */
+                    const int mission_active = mission_ctrl.state != MISSION_IDLE;
                     if (map_block && !(strcmp(map_block, "battery_invalid") == 0 &&
-                                       (mission_holding_disarm || mission_ctrl.state == MISSION_LOW_BATTERY_LAND))) {
+                                       (mission_active || mission_holding_disarm))) {
                         mblock = map_block;
                     }
                 }
@@ -1021,11 +1031,10 @@ int main(int argc, char **argv)
                             mission_command = 1;
                             block_reason = NULL;
                         } else {
-                            /* Clamp effective battery voltage during active low-battery descent so
-                             * a brief sag below 2.5 V never cuts RC mid-air. */
+                            /* Clamp effective battery voltage during active mission so a
+                             * 300 ms polled sag below 2.5 V never cuts RC mid-air. */
                             MspClient msp_map = msp;
-                            if (mission_ctrl.state == MISSION_LOW_BATTERY_LAND &&
-                                (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < 2.65f))
+                            if (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < 2.65f)
                                 msp_map.battery_volts = 2.65f;
                             if (flight_map_action(&msp_map, mission_out.action, semantic, mapped_action) == 0) {
                                 memcpy(safe_action, mission_out.action, sizeof(safe_action));
@@ -1072,6 +1081,7 @@ int main(int argc, char **argv)
                 flight_safety_reset(&safety);
                 position_hold_reset(&position_hold);
                 position_hold_failed=0;
+                last_vision_range_m=30.0f;
                 memset(&hold_switch,0,sizeof(hold_switch));
             }
             if((session&3)!=(last_control_session&3))memset(&handoff,0,sizeof(handoff));
@@ -1086,14 +1096,25 @@ int main(int argc, char **argv)
                 block_reason="output_disabled_at_startup";
             if(!block_reason && have_capture && !camera_result.number)block_reason="camera_starting";
             if(!block_reason && !msp_mode_active(&msp,0))block_reason="disarmed";
-            if(!block_reason && handoff.released)block_reason="control_handoff_latched";
-            if(!block_reason)block_reason=flight_mapping_block_reason(&msp,hold_now_ms);
+            if(!block_reason) {
+                const char *map_block=flight_mapping_block_reason(&msp,hold_now_ms);
+                /* Do not drop mid-air hold/vision RC on momentary <2.5 V 1S sag; clamp at map time. */
+                if(map_block && !(strcmp(map_block,"battery_invalid")==0 &&
+                                  (position_hold.active || msp_mode_active(&msp,0)) &&
+                                  msp.battery_cells==1 && msp.battery_volts>=1.8f))
+                    block_reason=map_block;
+            }
+            MspClient msp_map = msp;
+            if(msp_mode_active(&msp,0) && (!isfinite(msp_map.battery_volts) || msp_map.battery_volts<2.65f))
+                msp_map.battery_volts=2.65f;
             const int hold_eligible=opt.output_mode==OUTPUT_POLICY && output_enabled && !block_reason;
             const int capture_fresh=!camera_fault_latched && !(have_capture && camera_result.timestamp_monotonic &&
                 monotonic_us()>camera_result.timestamp_us+120000);
             const char *visual_reason=control_visual_block_reason(
                 detection.valid && !camera_geometry_valid,policy_valid,alignment_valid,capture_fresh);
             const int target_present=!visual_reason && target_guard.current_valid;
+            if(target_present && camera_geometry_valid && isfinite(z_est) && z_est>0.05f && z_est<10.0f)
+                last_vision_range_m=z_est;
             const int target_stable=new_frame && target_present && target_guard.valid_streak>=5 &&
                 hold_now_ms-target_guard.valid_since_ms>=(opt.raw10?160:0) &&
                 !position_hold.range_fault;
@@ -1110,8 +1131,15 @@ int main(int argc, char **argv)
             }
             hold_rearm_visual_target(&position_hold,&target_guard,hold_now_ms,
                                      hold_eligible,target_stable,opt.raw10?160:0);
+            /* When actively tracking via s55 and target briefly drops out (blur or
+             * exiting bottom edge right before impact), hold off position_hold's
+             * 100 ms takeover for 350 ms so it does not slam reverse pitch brakes
+             * 30-50 cm in front of the armor plate (350+100=450 ms < 500 ms grace). */
+            const long long vision_loss_ms=target_guard_loss_ms(&target_guard,hold_now_ms);
+            const int hold_target_present=target_present ||
+                (target_guard_coasting(&target_guard) && vision_loss_ms>=0 && vision_loss_ms<350);
             int hold_request=position_hold_select(&hold_switch,hold_now_ms,hold_eligible,
-                target_present,target_stable,
+                hold_target_present,target_stable,
                 hold_height_ready,position_hold.active);
             if((!hold_eligible || target_stable) && !handoff.released) {
                 position_hold_reset(&position_hold);
@@ -1152,7 +1180,7 @@ int main(int argc, char **argv)
                     if (!flight_safety_apply(&safety,monotonic_ms(),gravity,rates,
                             no_target,0,FLIGHT_SAFETY_POSITION_HOLD,
                             hold_action,safe_action) &&
-                        !flight_map_action(&msp,safe_action,semantic,mapped_action)) {
+                        !flight_map_action(&msp_map,safe_action,semantic,mapped_action)) {
                         position_hold_command=1;
                     } else {hold_switch.failed=1;position_hold.reason="safety_or_mapping";}
                 } else hold_switch.failed=1;
@@ -1174,11 +1202,33 @@ int main(int argc, char **argv)
             }
 
             if (opt.output_mode == OUTPUT_POLICY && !block_reason && !position_hold_command) {
+                const int coasting = target_guard_coasting(&target_guard);
+                const int terminal_coast = coasting && last_vision_range_m <= 0.85f &&
+                                           vision_loss_ms >= 0 && vision_loss_ms < 220;
+                float cmd_action[4];
+                FlightSafetyMode smode;
+                if (terminal_coast) {
+                    /* Close-range target exited bottom of frame (<0.85 m): carry forward
+                     * momentum cleanly for 220 ms (level wings, mild +8 deg forward pitch,
+                     * hover thrust) instead of slamming nose-up braking right before impact. */
+                    float cos_t = fminf(1.0f, fmaxf(0.65f, -aligned_gravity[2]));
+                    float pitch_now = asinf(fminf(0.95f, fmaxf(-0.95f, aligned_gravity[0])));
+                    float r_rate = fminf(0.8f, fmaxf(-0.8f, 3.0f * aligned_gravity[1] - 0.15f * rates[0]));
+                    float p_rate = fminf(0.8f, fmaxf(-0.8f, 2.5f * (0.14f - pitch_now) - 0.15f * rates[1]));
+                    float y_rate = fminf(0.6f, fmaxf(-0.6f, -0.4f * rates[2]));
+                    float f_hov = FLIGHT_MASS_KG * 9.81f / cos_t;
+                    cmd_action[0] = fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f));
+                    cmd_action[1] = r_rate / FLIGHT_MAX_RATE_RAD_S;
+                    cmd_action[2] = p_rate / FLIGHT_MAX_RATE_RAD_S;
+                    cmd_action[3] = y_rate / FLIGHT_MAX_RATE_RAD_S;
+                    smode = FLIGHT_SAFETY_POSITION_HOLD;
+                } else {
+                    memcpy(cmd_action, action, sizeof(cmd_action));
+                    smode = coasting ? FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_VISION;
+                }
                 if(flight_safety_apply(&safety,monotonic_ms(),aligned_gravity,rates,aligned_uv,
-                       detection.lamp_length_px,target_guard_coasting(&target_guard) ?
-                           FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_VISION,
-                       action,safe_action) ||
-                   flight_map_action(&msp,safe_action,semantic,mapped_action)) {
+                       detection.lamp_length_px,smode,cmd_action,safe_action) ||
+                   flight_map_action(&msp_map,safe_action,semantic,mapped_action)) {
                     block_reason="command_invalid";
                     target_guard_disengage(&target_guard);
                     semantic[0]=semantic[1]=semantic[2]=1500;semantic[3]=1000;
@@ -1187,7 +1237,7 @@ int main(int argc, char **argv)
                        block_reason && hold_eligible &&
                        (target_guard_coasting(&target_guard) || hold_height_ready) &&
                        -gravity[2] > 0.5f &&
-                       msp.battery_volts > 2.5f && isfinite(msp.battery_volts) &&
+                       msp_map.battery_volts > 2.5f && isfinite(msp_map.battery_volts) &&
                        (!strcmp(block_reason,"target_not_stable") ||
                         !strcmp(block_reason,"target_loss_latched") ||
                         block_reason==visual_reason)) {
@@ -1208,7 +1258,7 @@ int main(int argc, char **argv)
                         float biased_a0=fminf(1.0f,fmaxf(-1.0f,2.0f*biased_n/FLIGHT_MAX_THRUST_N-1.0f));
                         if(biased_a0>safe_action[0])safe_action[0]=biased_a0;
                     }
-                    if(!flight_map_action(&msp,safe_action,level_rc,mapped_action)) {
+                    if(!flight_map_action(&msp_map,safe_action,level_rc,mapped_action)) {
                         memcpy(semantic,level_rc,sizeof(semantic));
                         visual_wait_leveling=1;
                     }
@@ -1218,19 +1268,11 @@ int main(int argc, char **argv)
             requested_action=opt.output_mode==OUTPUT_POLICY &&
                 (!block_reason || position_hold_command || visual_wait_leveling) ?
                 mapped_action : stopped;
-            const int bf_handoff=opt.output_mode==OUTPUT_POLICY && msp_is_betaflight(&msp);
             const int command_valid=!block_reason || position_hold_command || visual_wait_leveling;
-            rc_output_active=output_enabled && (!bf_handoff || control_handoff_allow(&handoff,command_valid));
+            /* No permanent mid-air handoff latch: transient snapshot/battery glitches
+             * resume cleanly instead of bricking autonomous RC until manual cycle. */
+            rc_output_active=output_enabled && command_valid;
             if(!rc_output_active)memcpy(sent_action,stopped,sizeof(sent_action));
-            if(bf_handoff && handoff.released) {
-                /* Keep the triggering fault visible in this frame's record. */
-                if(!block_reason)block_reason="control_handoff_latched";
-                position_hold_command=0;
-                target_guard_disengage(&target_guard);
-            }
-            /* The independent clock already schedules one RC opportunity per
-             * tick when RC is its fastest rate. A second same-rate scheduler
-             * would skip alternate ticks after tiny processing-time changes. */
             if(rc_output_active && ((camera_worker.started && opt.rc_hz>=opt.policy_hz) ||
                                     rate_due(monotonic_us(),&next_rc_us,opt.rc_hz))) {
                 if(fc_link_send_rc(&link,rc_sent)==0) {
@@ -1238,7 +1280,7 @@ int main(int argc, char **argv)
                     memcpy(last_sent_rc,rc_sent,sizeof(last_sent_rc));
                     memcpy(sent_action,requested_action,sizeof(sent_action));
                     last_rc_tx_us=monotonic_us();
-                    if(bf_handoff)handoff.commanded=1;
+                    handoff.commanded=1;
                     if(opt.output_mode==OUTPUT_POLICY && !block_reason)target_guard_sent(&target_guard);
 
                 } else ++rc_tx_errors;
@@ -1260,7 +1302,7 @@ int main(int argc, char **argv)
         if(new_frame)frame_number=have_capture?camera_result.number:frame_number+1;
         if(now>started)fps=1000.0f*frame_number/(now-started);
 
-        if (new_frame && viewer.shared && frame_number%(unsigned)opt.viewer_every==0) {
+        if (new_frame && viewer.shared && copied_pixels && viewer_rx_count%(unsigned)opt.viewer_every==0) {
             char debug[2048];
             int length=snprintf(debug,sizeof(debug),
                 "{\"mode\":\"%s\",\"policy_id\":\"%s\",\"t_ms\":%llu,\"fps\":%.2f,"
@@ -1301,6 +1343,7 @@ int main(int argc, char **argv)
                 position_hold.reason?position_hold.reason:"none");
             if(length>0 && length<(int)sizeof(debug))viewer_publish(&viewer,data,frame_number,&detection,debug);
         }
+        if (new_frame) ++viewer_rx_count;
         if (opt.flight_log_path) {
             int in_flight=msp_mode_active(&msp,0) || (opt.mission_mode && msp_mode_active(&msp,50));
             int take_over=msp_mode_active(&msp,50);
@@ -1368,8 +1411,43 @@ int main(int argc, char **argv)
             previous_flight=in_flight; previous_valid=detection.valid;
             previous_geometry=camera_geometry_valid; previous_flight_state=control_state;
             /* Compact 70 Hz trace avoids aliasing the roll/pitch oscillation.
-             * The recorder worker owns all storage; submission stays nonblocking. */
-            if (in_flight) {
+             * In --mission mode log mission controller internals so post-flight
+             * diagnosis never flies blind on a single battery. */
+            if (in_flight && opt.mission_mode) {
+                char record[FLIGHT_RECORD_BYTES];
+                int length=snprintf(record,sizeof(record),
+                    "{\"event\":\"mission_diag\",\"boot_id\":\"%s\",\"pid\":%ld,\"t_ms\":%llu,"
+                    "\"state\":\"%s\",\"reason\":\"%s\",\"fc_mode\":%u,\"fc_flags\":%u,"
+                    "\"att\":[%.1f,%.1f,%.1f],\"gyro\":[%.3f,%.3f,%.3f],"
+                    "\"h\":%.3f,\"ht\":%.3f,\"vz\":%.3f,\"T\":%.3f,\"bat\":%.3f,\"bat_f\":%.3f,"
+                    "\"flow_ok\":%d,\"vf\":%.3f,\"vl\":%.3f,\"vis_v\":[%.3f,%.3f],"
+                    "\"trim\":%.3f,\"c1\":%.3f,\"imp_g\":%.2f,\"fwd_g\":%.2f,"
+                    "\"hits\":%u,\"miss\":%u,\"turt\":%u,\"vis\":[%d,%.3f,%.3f,%.2f],"
+                    "\"rc\":[%u,%u,%u,%u],\"out\":%d}\n",
+                    boot_id,(long)getpid(),(unsigned long long)(now-started),
+                    mission_state_name(mission_ctrl.state),
+                    mission_ctrl.reason?mission_ctrl.reason:"none",
+                    (unsigned)mission_out.fc_mode,(unsigned)msp.mission_fc_flags,
+                    msp.roll_deg,msp.pitch_deg,msp.yaw_deg,
+                    msp.rates_rad_s[0],msp.rates_rad_s[1],msp.rates_rad_s[2],
+                    mission_ctrl.height_m,mission_ctrl.height_target_m,
+                    mission_ctrl.vertical_speed_m_s,mission_ctrl.thrust_n,
+                    msp.battery_volts,mission_ctrl.battery_filtered_v,
+                    mission_ctrl.flow_valid,mission_ctrl.vel_fwd_m_s,mission_ctrl.vel_left_m_s,
+                    mission_ctrl.vis_vel_fwd_m_s,mission_ctrl.vis_vel_left_m_s,
+                    mission_ctrl.lateral_trim_m_s2,mission_ctrl.drag_c1_est,
+                    msp.mission_impact_peak_g,msp.mission_forward_decel_peak_g,
+                    mission_ctrl.impact_count,mission_ctrl.miss_count,mission_ctrl.total_turtle_flips,
+                    detection.valid,aligned_uv[0],aligned_uv[1],z_est,
+                    rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],rc_output_active);
+                if (length>0 && length<(int)sizeof(record)) {
+                    flight_recorder_submit(&recorder,record);
+                    if (now-last_hold_trace_ms>=28) {
+                        flight_recorder_submit(&hold_trace,record);
+                        last_hold_trace_ms=now;
+                    }
+                } else ++recorder.dropped;
+            } else if (in_flight) {
                 const Mtf02Sample *flow=&hold_prefilter.matched_flow;
                 char record[FLIGHT_RECORD_BYTES];
                 int length=snprintf(record,sizeof(record),

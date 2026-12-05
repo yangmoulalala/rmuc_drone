@@ -45,8 +45,24 @@ def render(distance=5, angle=0, center=(320, 240), fault=None):
     for side in (-1, 1):
         if fault == 'single' and side == 1: continue
         spot = (x-side*span/2)**2+y*y < radius**2
-        luma[spot] = 135 if fault != 'dim' else 60
-        chroma[spot, 0] = 170 if fault != 'white' else 128
+        if fault == 'dim':
+            luma[spot] = 55
+            chroma[spot] = [110, 165]
+        elif fault == 'white':
+            luma[spot] = 135
+            chroma[spot] = [128, 128]
+        elif fault == 'purple':
+            luma[spot] = 135
+            chroma[spot] = [170, 128]
+        elif fault == 'yellow':
+            luma[spot] = 135
+            chroma[spot] = [50, 150]
+        elif fault == 'pure_red':
+            luma[spot] = 75
+            chroma[spot] = [85, 235]
+        else:
+            luma[spot] = 135
+            chroma[spot] = [95, 205]
     return luma.repeat(2, 0).repeat(2, 1).tobytes()+chroma.tobytes()
 
 
@@ -78,9 +94,11 @@ def main():
                 assert math.hypot(d.cx-center[0], d.cy-center[1]) < 1.5
                 assert not d.quad_ok and not d.lamp_length_px and not any(d.lamp_quads) and not any(d.board_quad)
                 count += 1
-    for fault in ('no_board', 'dark_background', 'single', 'dim', 'white', 'merged'):
+    for fault in ('no_board', 'dark_background', 'single', 'dim', 'white', 'purple', 'yellow', 'merged'):
         assert not detect(render(fault=fault)).valid, fault
-    # Distant white cores with just one dim purple fringe cell per lamp.
+    pure_red = detect(render(fault='pure_red'))
+    assert pure_red.valid and pure_red.lamp_pair == 2, 'pure red distant pair'
+    # Distant white cores with just one dim red fringe cell per lamp.
     # Only the upper board boundary is visible against dark furniture.
     def fringe_frame(fault=None):
         y=np.full((240,320),30,np.uint8)
@@ -94,8 +112,9 @@ def main():
             if fault=='single' and x==164:continue
             y[118:122,x]=245 if fault!='no_core' else 60
             y[120,x+1]=85
-            uv[120,x+1]=([100,180] if fault == 'red_fringe' else
-                          [150,125] if fault!='white' else [128,128])
+            uv[120,x+1]=([150,125] if fault == 'purple_fringe' else
+                          [50,150] if fault == 'yellow_fringe' else
+                          [128,128] if fault == 'white' else [100,180])
         return y.repeat(2,0).repeat(2,1).tobytes()+uv.tobytes()
     for turns in range(4):
         frame=fringe_frame()
@@ -105,10 +124,9 @@ def main():
         if turns&1:y=y[::-1];uv=uv[::-1]
         if turns&2:y=y[:,::-1];uv=uv[:,::-1]
         d=detect(y.tobytes()+uv.tobytes())
-        assert d.valid and d.lamp_pair==2, ('dim fringe with one visible edge',turns)
-    for fault in ('no_edge','single_bright_sample','single','no_core','white'):
+        assert d.valid and d.lamp_pair==2, ('dim red fringe with one visible edge',turns)
+    for fault in ('no_edge','single_bright_sample','single','no_core','white','purple_fringe','yellow_fringe'):
         assert not detect(fringe_frame(fault)).valid, ('fringe rejection',fault)
-    assert detect(fringe_frame('red_fringe')).valid, 'saturated red fringe'
     # Two equally supported targets must not cause an arbitrary target jump.
     first = np.frombuffer(render(center=(200, 200)), np.uint8).copy()
     second = np.frombuffer(render(center=(440, 300)), np.uint8)
@@ -165,8 +183,10 @@ def main():
             if rotation: x, y = 639-x, 479-y
             red, green, blue = map(int, image[y, x])
             assert green > red+40 and green > blue+40
-            roi = image[180:260, 340:420].astype(int) if not rotation else image[219:299, 219:299].astype(int)
-            assert not ((roi[..., 0]>roi[..., 1]+80)&(roi[..., 0]>roi[..., 2]+80)).any()
+            # Verify no red board outline is drawn above/below the red spot row.
+            for band in (image[y-24:y-7, x-30:x+30], image[y+8:y+25, x-30:x+30]):
+                roi = band.astype(int)
+                assert not ((roi[..., 0]>roi[..., 1]+80)&(roi[..., 0]>roi[..., 2]+80)).any()
     print(f'Point targets PASS: {count} raster poses, clutter/ambiguity rejection, K/D range, runtime uv and point-only viewer')
 
 

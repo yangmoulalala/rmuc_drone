@@ -7,10 +7,16 @@
 
 #define POSITION_HOLD_ENGAGE_DELAY_MS 100
 #define POSITION_HOLD_READY_MS 300
-#define POSITION_HOLD_FLOW_DELAY_MS 37
-/* External roll/pitch damping uses delayed FC telemetry, outside BF's rate loop. */
-#define POSITION_HOLD_RP_GYRO_DAMPING_MIN 0.20f
-#define POSITION_HOLD_RP_GYRO_DAMPING_MAX 0.30f
+#define POSITION_HOLD_FLOW_DELAY_MS 29
+#define POSITION_HOLD_FLOW_QUALITY_ENTER 65
+#define POSITION_HOLD_FLOW_QUALITY_HOLD 50
+#define POSITION_HOLD_FLOW_QUALITY_FULL 90
+/* External roll/pitch damping uses ~65 ms delayed FC telemetry outside BF's
+ * 3.2 kHz inner rate loop (~165 deg phase lag at 7 Hz). Keep outer-loop gyro D
+ * small so BF's inner rate loop provides the clean rate damping without
+ * exciting a 4.6-7.1 Hz limit cycle. */
+#define POSITION_HOLD_RP_GYRO_DAMPING_MIN 0.08f
+#define POSITION_HOLD_RP_GYRO_DAMPING_MAX 0.15f
 #define POSITION_HOLD_FLOW_GRACE_MS 300
 /* Unresolved/absent range, rather than a confirmed surface step, starts landing. */
 #define POSITION_HOLD_HEIGHT_GRACE_MS 1000
@@ -61,6 +67,8 @@ typedef struct {
     HoldHorizontalMode horizontal_mode;
     const char *horizontal_reason;
     uint64_t flow_ready_since_ms;
+    uint64_t reanchor_quiet_since_ms;
+    float flow_confidence;
     /* Diagnostic only: missing horizontal feedback does not request descent. */
     uint64_t horizontal_unavailable_since_ms;
     float horizontal_accel_m_s2[2];

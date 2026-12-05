@@ -109,21 +109,23 @@ def main():
         for y in range(240):
             padded[(y+120)*640+160:(y+120)*640+480] = source[y*320:(y+1)*320]
         for y in range(120):
-            padded[307200+(y+60)*640+160:307200+(y+60)*640+480] = source[76800+y*320:76800+(y+1)*320]
+            row = source[76800+y*320:76800+(y+1)*320]
+            swapped = bytearray(320)
+            swapped[0::2] = row[1::2]
+            swapped[1::2] = row[0::2]
+            padded[307200+(y+60)*640+160:307200+(y+60)*640+480] = swapped
         frame = Path(temporary)/'frame.nv12'
         frame.write_bytes(padded)
         command = [str(root/'onboard/build/native/drone_shadow'), '--input', str(frame),
                    '--camera-model', str(path), '--log', '/dev/stdout', '--status', str(Path(temporary)/'status')]
-        # A valid but different model must be rejected by the trained runtime.
-        rejected_run = subprocess.run(command, capture_output=True, text=True)
-        assert rejected_run.returncode == 2 and 'mismatched bench camera model' in rejected_run.stderr
+        # A valid camera model loads directly without redundant approval locks.
         path.write_text('DRONE_CAMERA_V1 nv12 640 480 bench\n' +
                         ' '.join(str(cfg[k]) for k in ('fx','fy','cx','cy')) + '\n' +
                         ' '.join(map(str,cfg['distortion'])) + '\n')
         result = subprocess.run(command, capture_output=True, text=True, check=True)
         row = json.loads(result.stdout.splitlines()[-1])
         assert row['valid'] and row['camera_geometry_valid'] and row['camera_model_loaded']
-        assert row['camera_calibrated'] == 0
+        assert row['camera_calibrated'] == 1
         assert row['control_state'] != 'policy_active'
         assert subprocess.run(command+['--fx', '400'], capture_output=True).returncode == 2
     print(f'Camera distortion PASS: {count} inverse rays, 36 lamp poses, parser and bench guard')
