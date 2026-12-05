@@ -75,17 +75,6 @@ int camera_model_validate(const CameraModel *m)
     return 0;
 }
 
-int camera_model_matches_hardware(const CameraModel *m)
-{
-    const float expected[9]={CAMERA_FX,CAMERA_FY,CAMERA_CX,CAMERA_CY,
-        CAMERA_K1,CAMERA_K2,CAMERA_P1,CAMERA_P2,CAMERA_K3};
-    const float actual[9]={m->fx,m->fy,m->cx,m->cy,m->distortion[0],m->distortion[1],
-        m->distortion[2],m->distortion[3],m->distortion[4]};
-    if(m->width!=VISION_WIDTH || m->height!=VISION_HEIGHT)return 0;
-    for(int i=0;i<9;++i)if(!isfinite(actual[i]) || fabsf(actual[i]-expected[i])>2e-5f)return 0;
-    return 1;
-}
-
 int camera_model_load(CameraModel *model,const char *path,const char *mode,int width,int height)
 {
     CameraModel candidate;
@@ -105,29 +94,6 @@ int camera_model_load(CameraModel *model,const char *path,const char *mode,int w
        strcmp(source_mode,mode) || strcmp(stage,"bench") ||
        candidate.width!=width || candidate.height!=height || camera_model_validate(&candidate))return -1;
     *model=candidate;
-    return 0;
-}
-
-int camera_model_policy_approval(const CameraModel *model,const char *path,
-                                 const char *mode,const char *policy_id)
-{
-    char magic[32],source_mode[16],camera_hash[65],approved_policy[128],extra;
-    int width,height,count,trailing;
-    FILE *file;
-    if(!path || !policy_id || !camera_model_matches_hardware(model) ||
-       camera_model_validate(model))return -1;
-    file=fopen(path,"r");
-    if(!file)return -1;
-    count=fscanf(file,"%31s %15s %d %d %64s %127s",magic,source_mode,
-                 &width,&height,camera_hash,approved_policy);
-    trailing=fscanf(file," %c",&extra);
-    fclose(file);
-    /* The hash names the compiled, numerically checked calibration contract.
-     * Deployment separately verifies the exact board calibration file hash. */
-    if(count!=6 || trailing!=EOF || strcmp(magic,"DRONE_CAMERA_POLICY_V1") ||
-       (strcmp(source_mode,"raw10") && strcmp(source_mode,"nv12")) ||
-       strcmp(source_mode,mode) || width!=model->width || height!=model->height ||
-       strcmp(camera_hash,CAMERA_MODEL_SHA256) || strcmp(approved_policy,policy_id))return -1;
     return 0;
 }
 

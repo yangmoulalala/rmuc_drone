@@ -19,8 +19,8 @@ import paramiko
 from PIL import Image, ImageDraw, ImageFont
 
 
-WIDTH = 640
-HEIGHT = 480
+WIDTH = 800
+HEIGHT = 424
 FRAME_BYTES = WIDTH * HEIGHT * 3 // 2
 
 
@@ -70,7 +70,11 @@ def parse_header(line):
         raise ValueError("invalid frame header")
     frame_bytes = int(fields[13])
     dimensions = {320 * 240 * 3 // 2: (320, 240),
-                  640 * 480 * 3 // 2: (640, 480)}
+                  640 * 480 * 3 // 2: (640, 480),
+                  400 * 212 * 3 // 2: (400, 212),
+                  800 * 424 * 3 // 2: (800, 424),
+                  576 * 160 * 3 // 2: (576, 160),
+                  1152 * 320 * 3 // 2: (1152, 320)}
     if frame_bytes not in dimensions:
         raise ValueError("unsupported frame dimensions")
     width, height = dimensions[frame_bytes]
@@ -455,7 +459,7 @@ def main():
     parser.add_argument("--mode", choices=('viewer', 'shadow'), default='viewer',
                         help='viewer attaches without stopping policy; shadow pauses policy for isolated camera work')
     parser.add_argument('--full-resolution', action='store_true',
-                        help='transfer full 640x480 in viewer mode (higher board/SSH load); shadow is always full size')
+                        help='transfer full 800x424 in viewer mode (higher board/SSH load); shadow is always full size')
     parser.add_argument('--rotation', type=int, choices=(0, 180), default=0,
                         help='initial display rotation only (default: 0; webpage button toggles 180 degrees)')
     args = parser.parse_args()

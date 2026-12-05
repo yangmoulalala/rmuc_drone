@@ -1,8 +1,9 @@
 CC ?= gcc
 CFLAGS ?= -O2 -std=gnu99 -Wall -Wextra -Werror
 LDLIBS = -lm
-# Keep original 320 fixtures as regression coverage while the app defaults to VGA.
-FIXTURE_CFLAGS = -DVISION_WIDTH=320 -DVISION_HEIGHT=240
+# Keep original 320 fixtures as regression coverage while the app defaults to wide-FOV 1152x320.
+FIXTURE_CFLAGS = -DVISION_WIDTH=320 -DVISION_HEIGHT=240 -DVISION_Y_SCALE=1.0f
+SIM_VISION_CFLAGS ?= -DVISION_WIDTH=640 -DVISION_HEIGHT=480 -DVISION_Y_SCALE=1.0f
 ARM_CC ?= ../.toolchains/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc
 NATIVE = build/native
 ARM = build/arm
@@ -65,7 +66,7 @@ $(NATIVE)/libmission_sim.so: mission_sim_bridge.c mission_control.c vertical_est
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ mission_sim_bridge.c mission_control.c vertical_estimator.c flight_control.c control_guard.c msp.c $(LDLIBS)
 
 $(NATIVE)/libfull_sim.so: full_sim_bridge.c mission_control.c position_hold.c vertical_estimator.c flight_control.c flight_policy.c flight_safety.c control_guard.c msp.c obs.c temporal_obs.c policy_runtime.c vision.c camera_model.c $(HEADERS) | $(NATIVE)
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ full_sim_bridge.c mission_control.c position_hold.c vertical_estimator.c flight_control.c flight_policy.c flight_safety.c control_guard.c msp.c obs.c temporal_obs.c policy_runtime.c vision.c camera_model.c $(LDLIBS)
+	$(CC) $(CFLAGS) $(SIM_VISION_CFLAGS) -fPIC -shared -o $@ full_sim_bridge.c mission_control.c position_hold.c vertical_estimator.c flight_control.c flight_policy.c flight_safety.c control_guard.c msp.c obs.c temporal_obs.c policy_runtime.c vision.c camera_model.c $(LDLIBS)
 
 $(NATIVE)/libarena_geom.so: ../sim/arena_geom.c | $(NATIVE)
 	$(CC) -O3 -std=gnu99 -Wall -Wextra -Werror -fPIC -shared -o $@ ../sim/arena_geom.c $(LDLIBS)

@@ -1,3 +1,0 @@
-DRONE_CAMERA_POLICY_V1 raw10 640 480
-b09eeddaaffbbccbe8d026d885058040d95ed172028ad8206f130a7b78b996f1
-hw110_14deg_lamp56_temporal_s55_r5

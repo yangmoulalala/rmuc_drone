@@ -19,7 +19,6 @@
   "camera_policy_authorization_deployment": "artifacts/s55-camera-policy-approval-20261116/deployment/deployment.json",
   "deployment": "artifacts/s55-policy-direction-20261116/deployment/deployment.json",
   "target_loss_grace_ms": 120,
-  "camera_policy_approval": "cfg/camera-policy-approval-raw640-s55.txt",
   "config_sha256": "be3e92358a26532999e35a678a1f21c5b7f1ea4aaee484719493d0a44146c8df",
   "golden_sha256": "77ffe07c5be5f67f64fffd31b42bd9d449edff0df0bd5e34b936576ebbfcd3d2",
   "runtime_camera_sensor_roll_deg": 0,

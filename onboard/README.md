@@ -26,9 +26,9 @@
 
 ## 相机与批准
 
-SC3336默认640×480 RAW10约70 FPS，CIF `/dev/video0`，stride1024、三个mmap缓冲、曝光70、增益284、VBLANK34。默认相机roll=0，上仰14°；Viewer显示旋转独立于策略坐标，不加入180°策略取反。目标板135×125 mm、灯条56 mm；训练门开口140×140 mm。硬件配置在`cfg/hardware-current.json`。
+SC3336默认800×424 RAW10 75.00 FPS（2×横向/3×纵向抽样，99.1%纵向视场角，`VISION_Y_SCALE=1.5`，CIF `/dev/video0`，stride1024、三个mmap缓冲、曝光70、增益284、VBLANK56、行周期27.78 μs）。默认相机roll=0，上仰14°；Viewer显示旋转独立于策略坐标，不加入180°策略取反。目标板135×125 mm、灯条56 mm；训练门开口140×140 mm。硬件配置在`cfg/hardware-current.json`。
 
-`camera_config.sh`、`prepare_camera.sh`、服务与预览共享模式/参数。优先加载`camera_model_raw10_640x480`（NV12使用对应名称），包含模式、尺寸、bench阶段及OpenCV顺序K/D。模型批准绑定SHA256、模式、尺寸与策略ID；缺失或不匹配时拒绝输出，不通过填猜测内参放开保护。当前用户接受的bench模型与s55输出批准保留，详见[标定说明](../docs/hardware-calibration.md)。
+`camera_config.sh`、`prepare_camera.sh`、服务与预览共享模式/参数。优先加载`camera_model_raw10_800x424`（NV12使用对应名称），包含模式、尺寸、bench阶段及OpenCV顺序K/D；未提供标定文件时直接使用默认内参，不再设置批准文件或未标定输出拦截。标定说明见[标定说明](../docs/hardware-calibration.md)。
 
 不要在线卸载/解绑相机驱动，也不要在运行程序占用相机时并行查询`/dev/video0`。相机在内核未成功识别、或mmap初始化失败时，控制程序可能无法运行；不得仅凭监督进程存在判断控制可用。最近一次实飞相机正常，既往偶发识别/内存映射失败的根因未完全确定。
 

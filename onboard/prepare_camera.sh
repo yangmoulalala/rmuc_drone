@@ -16,8 +16,8 @@ if pidof rkipc >/dev/null 2>&1; then
 fi
 /oem/drone/camera_reset "$CAMERA_DEVICE"
 if [ "$CAMERA_MODE" = raw10 ]; then
-    media-ctl -d /dev/media0 -V '"m00_b_sc3336 4-0030":0[fmt:SBGGR10_1X10/640x480]'
-    v4l2-ctl -d /dev/v4l-subdev2 --set-ctrl=exposure=70,vertical_blanking=34,analogue_gain=284,test_pattern=0
+    media-ctl -d /dev/media0 -V '"m00_b_sc3336 4-0030":0[fmt:SBGGR10_1X10/800x424]'
+    v4l2-ctl -d /dev/v4l-subdev2 --set-ctrl=exposure=70,vertical_blanking=56,analogue_gain=284,test_pattern=0
 else
     media-ctl -d /dev/media0 -V '"m00_b_sc3336 4-0030":0[fmt:SBGGR10_1X10/2304x1296]'
     v4l2-ctl -d /dev/v4l-subdev2 --set-ctrl=exposure=408,vertical_blanking=336,analogue_gain=543,test_pattern=0

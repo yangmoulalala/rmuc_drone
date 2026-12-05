@@ -8,7 +8,7 @@
 - 飞控：Betaflight 2026.6.2 / API 1.48 / BETAFPVG473（STM32G474），反馈使用 `0x2F30` 快照 v2（100 Hz）与 `0x2F31` 任务遥测；控制及 RC 输出 70 Hz。接管开关 AUX2（模式 ID 50），四主通道掩码 15，`msp_override_failsafe=OFF`。
 - MTF02P 接 UART3 `/dev/ttyS3`，飞控接 UART4 `/dev/ttyS4`，均 115200/8N1。光流 scale=4、alignment=8、37 ms 陀螺窗口补偿、60 ms 速度滤波；垂直为 ToF 运动学估计。
 - RV1103 实时调度分层：UART4 FC 线程 `SCHED_FIFO prio=22`、UART3 MTF 线程 `SCHED_FIFO prio=21`、70 Hz 控制主循环 `SCHED_FIFO prio=18`（`nice -10`）、视觉采集检测线程 `SCHED_OTHER prio=0`（`nice 0`）。
-- 硬件参数（`cfg/hardware-current.json`）：110 g、90 mm 轴距、45 mm 桨、65 mm 厚、110 mm 碰撞方盒；SC3336 RAW10 640×480@70 FPS 上仰 14°、光心前 25/左 0/上 20 mm，roll=0（Viewer 显示旋转独立）。门开口 140×140 mm，识别板 135×125 mm，灯条 56 mm。
+- 硬件参数（`cfg/hardware-current.json`）：110 g、90 mm 轴距、45 mm 桨、65 mm 厚、110 mm 碰撞方盒；SC3336 RAW10 800×424@75 FPS（3× 纵向抽样 99.1% 纵向视场 / 2× 横向抽样 69.4% 横向视场）上仰 14°、光心前 25/左 0/上 20 mm，roll=0（Viewer 显示旋转独立）。门开口 140×140 mm，识别板 135×125 mm，灯条 56 mm。
 - 策略 uv 右正/上正，机体系 FLU 前/左/上。42 维观测编码为 142 维、网络 2×192 tanh。
 - 日志与存储：`/tmp/drone-hold.jsonl` 及 `.1` 各 1 MiB（35 Hz）；`/userdata` 仅 916 KiB，`/userdata/drone-flight.jsonl` 及 `.1` 各 384 KiB。日志按 `boot_id`/`pid` 分组。
 - 台架调试（含连板、刷写飞控固件、部署、解锁与测试）均可直接按需执行。
@@ -30,3 +30,4 @@
 - 分支及未提交修改不重置；未收到明确指示时不自动提交 commit。
 
 保持文件结构整洁简单，仿真的时候用户只在webui进行交互。真机的交互是遥控器。
+完成任务后，记得更新文件文档

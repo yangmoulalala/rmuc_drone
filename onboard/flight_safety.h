@@ -8,8 +8,8 @@
 #define SAFETY_VISION_TILT_LIMIT 0.34906585f
 #define SAFETY_STARTUP_MS 600
 #define ALIGNMENT_HISTORY MSP_GYRO_HISTORY
-/* SC3336 RAW10 VGA70 (VTS=514 @ 70.039 Hz) & 320x240 (VTS=300 @ 120 Hz)
- * share the same 27.7778 us/row line period; prepare_camera.sh sets exposure=70. */
+/* SC3336 RAW10 wide-VFOV 800x424 (HTS=1250, VTS=480 @ 75.000 Hz with VBLANK=56)
+ * has a 27.7778 us/row line period (1250 / 45 MHz); prepare_camera.sh sets exposure=70. */
 #define CAMERA_RAW10_ROW_PERIOD_US 27.777778
 #define CAMERA_RAW10_EXPOSURE_LINES 70.0
 

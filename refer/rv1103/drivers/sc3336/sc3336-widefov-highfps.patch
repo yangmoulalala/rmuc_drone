@@ -1,0 +1,261 @@
+--- a/sysdrv/source/kernel/drivers/media/i2c/sc3336.c
++++ b/sysdrv/source/kernel/drivers/media/i2c/sc3336.c
+@@ -125,6 +125,7 @@
+ 	u32 vts_def;
+ 	u32 exp_def;
+ 	const struct regval *reg_list;
++	const struct regval *patch_list;
+ 	u32 hdr_mode;
+ 	u32 xvclk_freq;
+ 	u32 link_freq_idx;
+@@ -634,6 +635,122 @@
+ 	{REG_NULL, 0x00},
+ };
+ 
++/* Wide-FOV high-FPS register patches layered on top of 320x240@120fps base.
++ * Derived from Xiaowuya666/RM_Dart_RV1103 sdk_changes/sc3336/sc3336.c using
++ * vertical subsampling (0x3215) with Y_SPAN = (H + 4) * K, plus:
++ * - 800x424 (3x V-skip 0x51, 99.1% V / 69.4% H FOV, 75.00 fps at HTS=1250 VTS=480)
++ * - 1152x320 (4x V-skip 0x71, 100% H/V FOV, max 92.59 fps; 75.075 fps at VBLANK=124)
++ */
++static const struct regval sc3336_800x424_75fps_patch[] = {
++	{0x3202, 0x00}, /* Y_START = 10 */
++	{0x3203, 0x0a},
++	{0x3206, 0x05}, /* Y_END = 1293, Y_SPAN = 1284 = (424 + 4) * 3 */
++	{0x3207, 0x0d},
++	{0x3208, 0x03}, /* output width = 800 (69.4% H FOV at 2x H-skip) */
++	{0x3209, 0x20},
++	{0x320a, 0x01}, /* output height = 424 (99.1% V FOV at 3x V-skip) */
++	{0x320b, 0xa8},
++	{0x320c, 0x04}, /* HTS = 1250 */
++	{0x320d, 0xe2},
++	{0x320e, 0x01}, /* VTS = 480 (75.000 fps, VBLANK = 56) */
++	{0x320f, 0xe0},
++	{0x3210, 0x00}, /* X_OFF = 178 */
++	{0x3211, 0xb2},
++	{0x3215, 0x51}, /* 3x vertical subsampling */
++	{REG_NULL, 0x00},
++};
++
++static const struct regval sc3336_1152x320_92fps_patch[] = {
++	{0x3202, 0x00}, /* Y_START = 4 */
++	{0x3203, 0x04},
++	{0x3206, 0x05}, /* Y_END = 1299, Y_SPAN = 1296 = (320 + 4) * 4 */
++	{0x3207, 0x13},
++	{0x3208, 0x04}, /* output width = 1152 (100% H FOV at 2x H-skip) */
++	{0x3209, 0x80},
++	{0x320a, 0x01}, /* output height = 320 (100% V FOV at 4x V-skip) */
++	{0x320b, 0x40},
++	{0x320c, 0x05}, /* HTS = 1350 (proven zero-error for W=1152 on 2-lane 225 Mbps) */
++	{0x320d, 0x46},
++	{0x320e, 0x01}, /* VTS = 360 (max 92.59 fps; VBLANK=124 -> VTS=444 -> 75.075 fps) */
++	{0x320f, 0x68},
++	{0x3210, 0x00}, /* X_OFF = 2 */
++	{0x3211, 0x02},
++	{0x3215, 0x71}, /* 4x vertical subsampling */
++	{REG_NULL, 0x00},
++};
++
++static const struct regval sc3336_1024x240_120fps_patch[] = {
++	{0x3202, 0x00},
++	{0x3203, 0x2e},
++	{0x3206, 0x04},
++	{0x3207, 0xf1},
++	{0x3208, 0x04},
++	{0x3209, 0x00},
++	{0x320a, 0x00},
++	{0x320b, 0xf0},
++	{0x320e, 0x01},
++	{0x320f, 0x2c},
++	{0x3210, 0x00},
++	{0x3211, 0x42},
++	{0x3215, 0x91},
++	{REG_NULL, 0x00},
++};
++
++static const struct regval sc3336_1152x240_111fps_patch[] = {
++	{0x3202, 0x00},
++	{0x3203, 0x2e},
++	{0x3206, 0x04},
++	{0x3207, 0xf1},
++	{0x3208, 0x04},
++	{0x3209, 0x80},
++	{0x320a, 0x00},
++	{0x320b, 0xf0},
++	{0x320c, 0x05},
++	{0x320d, 0x46},
++	{0x320e, 0x01},
++	{0x320f, 0x2c},
++	{0x3210, 0x00},
++	{0x3211, 0x02},
++	{0x3215, 0x91},
++	{REG_NULL, 0x00},
++};
++
++static const struct regval sc3336_960x300_100fps_patch[] = {
++	{0x3202, 0x00},
++	{0x3203, 0x30},
++	{0x3206, 0x04},
++	{0x3207, 0xef},
++	{0x3208, 0x03},
++	{0x3209, 0xc0},
++	{0x320a, 0x01},
++	{0x320b, 0x2c},
++	{0x320e, 0x01},
++	{0x320f, 0x68},
++	{0x3210, 0x00},
++	{0x3211, 0x62},
++	{0x3215, 0x71},
++	{REG_NULL, 0x00},
++};
++
++static const struct regval sc3336_640x480_75fps_patch[] = {
++	{0x3202, 0x00},
++	{0x3203, 0xa8},
++	{0x3206, 0x04},
++	{0x3207, 0x6f},
++	{0x3208, 0x02},
++	{0x3209, 0x80},
++	{0x320a, 0x01},
++	{0x320b, 0xe0},
++	{0x320c, 0x04},
++	{0x320d, 0xb0},
++	{0x320e, 0x01},
++	{0x320f, 0xf4},
++	{0x3210, 0x01},
++	{0x3211, 0x02},
++	{0x3215, 0x31},
++	{REG_NULL, 0x00},
++};
++
+ static const struct sc3336_mode supported_modes[] = {
+ 	{
+ 		.width = 2304,
+@@ -686,6 +803,114 @@
+ 		/* RV1106 MCU SC3336 profile advertises 112.5 MHz for this mode. */
+ 		.link_freq_idx = 0,
+ 		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 800,
++		.height = 424,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 750000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x04e2,
++		.vts_def = 0x01e0,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_800x424_75fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 1152,
++		.height = 320,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 925926,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x0546,
++		.vts_def = 0x0168,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_1152x320_92fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 1024,
++		.height = 240,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 1200000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x04e2,
++		.vts_def = 0x012c,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_1024x240_120fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 1152,
++		.height = 240,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 1110000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x0546,
++		.vts_def = 0x012c,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_1152x240_111fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 960,
++		.height = 300,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 1000000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x04e2,
++		.vts_def = 0x0168,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_960x300_100fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
++	},
++	{
++		.width = 640,
++		.height = 480,
++		.max_fps = {
++			.numerator = 10000,
++			.denominator = 750000,
++		},
++		.exp_def = 0x0046,
++		.hts_def = 0x04b0,
++		.vts_def = 0x01f4,
++		.bus_fmt = MEDIA_BUS_FMT_SBGGR10_1X10,
++		.reg_list = sc3336_linear_10_320x240_120fps_regs,
++		.patch_list = sc3336_640x480_75fps_patch,
++		.hdr_mode = NO_HDR,
++		.xvclk_freq = 27000000,
++		.link_freq_idx = 0,
++		.vc[PAD0] = V4L2_MBUS_CSI2_CHANNEL_0,
+ 	}
+ 
+ };
+@@ -1208,6 +1433,12 @@
+ 		ret = sc3336_write_array(sc3336->client, sc3336->cur_mode->reg_list);
+ 		if (ret)
+ 			return ret;
++		if (sc3336->cur_mode->patch_list) {
++			ret = sc3336_write_array(sc3336->client,
++						 sc3336->cur_mode->patch_list);
++			if (ret)
++				return ret;
++		}
+ 		/* In case these controls are set before streaming */
+ 		ret = __v4l2_ctrl_handler_setup(&sc3336->ctrl_handler);
+ 		if (ret)

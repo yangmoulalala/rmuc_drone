@@ -16,14 +16,9 @@ typedef struct {
     float range_m;              /* Lamp-length or coarse board-width proxy. */
 } CameraMeasurement;
 
-/* Loading V1 calibration alone never grants policy output. */
 int camera_model_load(CameraModel *model, const char *path, const char *mode,
                       int width, int height);
-/* Separate user approval is bound to the compiled camera contract and policy. */
-int camera_model_policy_approval(const CameraModel *model, const char *path,
-                                 const char *mode, const char *policy_id);
 int camera_model_validate(const CameraModel *model);
-int camera_model_matches_hardware(const CameraModel *model);
 int camera_unproject(const CameraModel *model, float px, float py, float xy[2]);
 /* Sensor virtual uv -> upright policy uv, after inverse distortion. In-place OK. */
 void camera_sensor_to_policy_uv(const float sensor_uv[2], float policy_uv[2]);

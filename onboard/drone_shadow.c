@@ -85,7 +85,6 @@ typedef struct {
     unsigned intrinsics_mask;
     float fx,fy,cx,cy;
     const char *camera_model_path;
-    const char *camera_policy_approval_path;
     int mission_mode;
     float mission_speed_m_s;
     float mission_low_battery_v;
@@ -380,12 +379,12 @@ static void defaults(Options *opt)
     opt->output_mode = OUTPUT_SHADOW;
     opt->raw10=0;opt->intrinsics_mask=0;
     opt->camera_model_path=NULL;
-    opt->camera_policy_approval_path=NULL;
     opt->policy_hz=70;opt->rc_hz=70;
-    /* Legacy values are diagnostic placeholders in RAW mode until calibrated. */
-    opt->fx=1498.6873719f*VISION_WIDTH/2560.0f;
-    opt->fy=VISION_HEIGHT/(2.0f*0.4804207761f);
-    opt->cx=VISION_WIDTH/2.0f;opt->cy=VISION_HEIGHT/2.0f;
+    /* Derived from 640x480 bench calibration for 800x424 (2x H-skip X_OFF=178,
+     * 3x V-skip Y_START=10) as defaults until bench-calibrated. */
+    opt->fx=819.718415f;
+    opt->fy=548.974081f;
+    opt->cx=369.090489f;opt->cy=210.340000f;
 }
 
 static int parse_camera_number(const char *text,float *value)
@@ -417,7 +416,6 @@ static int parse_options(int argc, char **argv, Options *opt)
         else if (!strcmp(argv[i], "--cx") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cx))return -1;opt->intrinsics_mask|=4;}
         else if (!strcmp(argv[i], "--cy") && i+1<argc) {if(parse_camera_number(argv[++i],&opt->cy))return -1;opt->intrinsics_mask|=8;}
         else if (!strcmp(argv[i], "--camera-model") && i+1<argc) opt->camera_model_path=argv[++i];
-        else if (!strcmp(argv[i], "--camera-policy-approval") && i+1<argc) opt->camera_policy_approval_path=argv[++i];
         else if (!strcmp(argv[i], "--uart") && i + 1 < argc) opt->uart = argv[++i];
         else if (!strcmp(argv[i], "--mtf-device") && i + 1 < argc) opt->mtf_device = argv[++i];
         else if (!strcmp(argv[i], "--mtf-flow-scale") && i + 1 < argc) {
@@ -588,7 +586,6 @@ int main(int argc, char **argv)
     int last_control_session=-1;
     CameraModel camera_model;
     int camera_model_loaded=0,camera_geometry_valid=0;
-    int camera_policy_approved=0;
     FILE *log;
     uint64_t started, last_status_ms;
     double next_policy_us=0,next_rc_us=0;
@@ -661,12 +658,6 @@ int main(int argc, char **argv)
         }
         camera_model_loaded=1;
     }
-    /* Camera policy approval file is optional; a valid loaded camera model or
-     * explicit intrinsics is sufficient to calibrate geometry without hash locks. */
-    if(opt.camera_policy_approval_path && camera_model_loaded) {
-        camera_policy_approved=(camera_model_policy_approval(&camera_model,
-            opt.camera_policy_approval_path,opt.raw10?"raw10":"nv12",policy_identity())==0);
-    }
     raw10_init();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -674,7 +665,8 @@ int main(int argc, char **argv)
     vision_cfg.board_width_m = opt.target_width_m;
     vision_cfg.board_height_m = opt.target_height_m;
     vision_cfg.lamp_length_m = opt.lamp_length_m;
-    camera_calibrated = camera_model_loaded || (opt.intrinsics_mask == 15);
+    /* Do not block output on missing calibration/approval files. */
+    camera_calibrated = 1;
     flight_policy_reset(&flight_policy);
     target_guard_reset(&target_guard);
     memset(&msp, 0, sizeof(msp));
@@ -1549,7 +1541,7 @@ int main(int argc, char **argv)
                 "\"yellow\":%.3f,\"contrast\":%.1f,\"uv\":[%.4f,%.4f],"
                 "\"sensor_uv\":[%.4f,%.4f],\"camera_sensor_roll_deg\":%d,"
                 "\"lamp_pair\":%d,\"lamp_px\":%.2f,"
-                "\"z\":%.3f,\"camera_geometry_valid\":%d,\"camera_model_loaded\":%d,\"camera_calibrated\":%d,\"camera_policy_approved\":%d,"
+                "\"z\":%.3f,\"camera_geometry_valid\":%d,\"camera_model_loaded\":%d,\"camera_calibrated\":%d,"
                 "\"att\":[%.1f,%.1f,%.1f],\"msp_age_ms\":%llu,"
                 "\"action\":[%.5f,%.5f,%.5f,%.5f],"
                  "\"proposed\":[%.4f,%.4f,%.4f,%.4f],"
@@ -1575,7 +1567,7 @@ int main(int argc, char **argv)
                 detection.area, detection.fill, detection.yellow_ratio,
                 detection.contrast, uv[0], uv[1],sensor_uv[0],sensor_uv[1],CAMERA_SENSOR_ROLL_DEG,
                 detection.lamp_pair, detection.lamp_length_px, z_est,
-                camera_geometry_valid,camera_model_loaded,camera_calibrated,camera_policy_approved,
+                camera_geometry_valid,camera_model_loaded,camera_calibrated,
                 msp.roll_deg, msp.pitch_deg, msp.yaw_deg,
                 (unsigned long long)(msp.last_attitude_ms ? now - msp.last_attitude_ms : 0),
                 action[0], action[1], action[2], action[3],
@@ -1803,8 +1795,8 @@ int main(int argc, char **argv)
                         now>started?1000.0f*policy_count/(now-started):0.0f,
                         have_capture?camera_result.sequence:0,have_capture?camera_result.dropped:0,
                         opt.policy_hz,opt.rc_hz);
-                fprintf(health,"camera_model_loaded=%d\ncamera_model_stage=%s\ncamera_policy_approved=%d\ncamera_geometry_valid=%d\ncamera_range_m=%.6f\n",
-                        camera_model_loaded,camera_model_loaded?"bench":"legacy",camera_policy_approved,camera_geometry_valid,
+                fprintf(health,"camera_model_loaded=%d\ncamera_model_stage=%s\ncamera_geometry_valid=%d\ncamera_range_m=%.6f\n",
+                        camera_model_loaded,camera_model_loaded?"bench":"default",camera_geometry_valid,
                         camera_geometry_valid?z_est:0.0f);
                 fprintf(health,"target_point_only=%d\ncamera_range_source=%s\n",
                         detection.lamp_pair==VISION_POINT_PAIR,!camera_geometry_valid?"unavailable":

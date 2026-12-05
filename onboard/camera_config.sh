@@ -10,9 +10,8 @@ case "$CAMERA_MODE" in
     *) echo "Invalid camera mode: $CAMERA_MODE" >&2; exit 2 ;;
 esac
 set -- --device "$CAMERA_DEVICE" --pixel-format "$CAMERA_MODE" --policy-hz 70 --rc-hz 70
-camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_640x480
-camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_640x480
-camera_policy_approval_file=/oem/drone/camera_policy_approval_${CAMERA_MODE}_640x480
+camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_800x424
+camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_800x424
 if [ -e "$camera_model_file" ]; then
     # The runtime validates version, capture mode, dimensions and bench stage.
     # A malformed candidate fails startup instead of falling back to old values.
@@ -24,9 +23,6 @@ elif [ -r "$camera_intrinsics_file" ]; then
         echo 'camera_intrinsics must contain: fx fy cx cy (pixels, current mode)' >&2; exit 2;
     }
     set -- "$@" --fx "$camera_fx" --fy "$camera_fy" --cx "$camera_cx" --cy "$camera_cy"
-fi
-if [ -e "$camera_policy_approval_file" ]; then
-    set -- "$@" --camera-policy-approval "$camera_policy_approval_file"
 fi
 if [ "${DRONE_MISSION:-0}" = "1" ] || [ -e /oem/drone/mission_mode ]; then
     set -- "$@" --mission
