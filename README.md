@@ -51,8 +51,10 @@ make -C onboard all test
 .venv/bin/python -m tools.build_report
 python3 tools/board_ssh.py /oem/drone/status_policy.sh
 python3 tools/live_preview.py --port 8765 --every 8
+.venv/bin/python -m tools.rmuc2027_sim_server --port 8770
+.venv/bin/python -m tools.validate_rmuc2027_sim
 ```
 
-训练见[docs/training.md](docs/training.md)，工具见[tools/README.md](tools/README.md)，机载状态/保护见[onboard/README.md](onboard/README.md)，观测/动作见[docs/policy-design.md](docs/policy-design.md)，标定见[docs/hardware-calibration.md](docs/hardware-calibration.md)。
+训练见[docs/training.md](docs/training.md)，RMUC2027三维闭环仿真见[docs/rmuc2027-sim.md](docs/rmuc2027-sim.md)，工具见[tools/README.md](tools/README.md)，机载状态/保护见[onboard/README.md](onboard/README.md)，观测/动作见[docs/policy-design.md](docs/policy-design.md)，标定见[docs/hardware-calibration.md](docs/hardware-calibration.md)。
 
 旧训练、重复checkpoint、废弃脚本和旧文档已项目外归档，位置及恢复方法见[docs/cleanup.md](docs/cleanup.md)。

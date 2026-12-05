@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RMUC 2027 无人机全流程 3D 仿真平台</title>
+<style>
+  :root {
+    --bg: #0b1017;
+    --panel: #121923;
+    --panel2: #182230;
+    --border: #263447;
+    --text: #e6eef8;
+    --muted: #8ca0b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --red: #ef4444;
+    --amber: #f59e0b;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+  }
+  #app {
+    display: grid;
+    grid-template-columns: 1fr 430px;
+    grid-template-rows: 48px 1fr;
+    height: 100vh; width: 100vw;
+  }
+  header {
+    grid-column: 1 / 3;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; gap: 12px;
+  }
+  header .title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; display: flex; align-items: center; gap: 10px; }
+  .pill {
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: #1d2b3d; border: 1px solid var(--border); color: var(--accent);
+  }
+  .pill.green { color: #86efac; border-color: #166534; background: #0f291a; }
+  .pill.amber { color: #fde68a; border-color: #92400e; background: #2c1e0b; }
+  .pill.red { color: #fca5a5; border-color: #991b1b; background: #2e1010; }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, select {
+    background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); background: #1e2c3e; }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #0369a1; }
+  button.danger { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
+  button.danger:hover { background: #991b1b; }
+  button.active { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
+
+  #viewport-wrap {
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #162130 0%, #090e15 100%);
+  }
+  #gl-canvas { width: 100%; height: 100%; display: block; }
+  #hud-overlay {
+    position: absolute; top: 10px; left: 10px;
+    display: flex; flex-direction: column; gap: 6px; pointer-events: none;
+  }
+  .hud-card {
+    background: rgba(11, 16, 23, 0.80); backdrop-filter: blur(6px);
+    border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px;
+    padding: 8px 11px; font-size: 12px; line-height: 1.45;
+  }
+  #cam-btns {
+    position: absolute; bottom: 12px; left: 12px;
+    display: flex; gap: 6px;
+  }
+  #loading-banner {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    background: rgba(15, 23, 35, 0.92); border: 1px solid var(--accent);
+    border-radius: 10px; padding: 14px 20px; font-size: 13px; color: var(--accent);
+  }
+
+  aside {
+    background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow-y: auto; padding: 10px; gap: 10px;
+  }
+  .section {
+    background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 10px;
+  }
+  .section h3 {
+    margin: 0 0 7px 0; font-size: 12px; text-transform: uppercase;
+    letter-spacing: 0.5px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+  #fpv-box { position: relative; width: 100%; background: #000; border-radius: 6px; overflow: hidden; border: 1px solid #263447; }
+  #fpv-img { width: 100%; display: block; aspect-ratio: 4 / 3; object-fit: contain; }
+  .kv-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; font-size: 12px;
+  }
+  .kv { display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 2px; }
+  .kv span:first-child { color: var(--muted); }
+  .kv span:last-child { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+  .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  .row label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .row select { flex: 1; min-width: 0; }
+  #events-log {
+    max-height: 120px; overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: #cbd5e1; background: #0d131c;
+    border-radius: 5px; padding: 6px; line-height: 1.4;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="title">
+      <span>RMUC 2027 全流程 3D 物理与机载 C 闭环仿真平台</span>
+      <span id="badge-state" class="pill">LOADING</span>
+      <span id="badge-mode" class="pill amber">MISSION</span>
+    </div>
+    <div class="toolbar">
+      <button id="btn-play" class="primary">暂停</button>
+      <button id="btn-step">单步</button>
+      <button id="btn-reset">重置</button>
+      <select id="sel-speed" title="仿真倍速">
+        <option value="0.25">0.25x</option>
+        <option value="0.5">0.5x</option>
+        <option value="1.0" selected>1.0x 实时</option>
+        <option value="2.0">2.0x</option>
+      </select>
+      <button id="btn-arm" class="active">AUX1 ARM</button>
+      <button id="btn-ovr" class="active">AUX2 OVERRIDE</button>
+    </div>
+  </header>
+
+  <div id="viewport-wrap">
+    <canvas id="gl-canvas"></canvas>
+    <div id="loading-banner">正在加载 RMUC2027 三维地图 (.glb) ...</div>
+    <div id="hud-overlay">
+      <div class="hud-card" id="hud-main">
+        <div>时间: <b id="h-time">0.00s</b> | 速度: <b id="h-spd">0.00 m/s</b> | 距基地: <b id="h-dist">--</b></div>
+        <div>位置: <b id="h-pos">(0, 0, 0)</b> | ToF: <b id="h-tof">0.00m</b> (<span id="h-surf">-</span>)</div>
+        <div>姿态 R/P/Y: <b id="h-rpy">0 / 0 / 0°</b> | 电池: <b id="h-bat">4.10V</b></div>
+        <div>基地命中: <b id="h-hits" style="color:#22c55e">0</b> | 障碍碰撞: <b id="h-obs" style="color:#f59e0b">0</b> | 反乌龟: <b id="h-turt">0</b></div>
+      </div>
+      <div class="hud-card" style="font-size:11px; color:var(--muted);">
+        鼠标左键旋转视角 · 右键平移 · 滚轮缩放 · 绿色高亮=起飞降落点 · 红色高亮=基地目标装甲
+      </div>
+    </div>
+    <div id="cam-btns">
+      <button id="cam-orbit" class="primary">自由轨道视角</button>
+      <button id="cam-chase">跟随无人机</button>
+      <button id="cam-top">俯视全场</button>
+      <button id="cam-base">基地视角</button>
+    </div>
+  </div>
+
+  <aside>
+    <div class="section">
+      <h3>
+        <span>SC3336 640×480 FPV + 机载 C 视觉</span>
+        <span id="vis-badge" style="color:var(--muted)">NO_TARGET</span>
+      </h3>
+      <div id="fpv-box">
+        <img id="fpv-img" src="/mjpeg" alt="SC3336 FPV Stream" />
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>场景与机载模式配置</h3>
+      <div class="row">
+        <select id="sel-preset"></select>
+      </div>
+      <div class="row">
+        <select id="sel-mode">
+          <option value="mission">--mission 全自主任务状态机</option>
+          <option value="s55_hold">position_hold + s55 视觉策略</option>
+        </select>
+        <button id="btn-apply" class="primary">应用并重启</button>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="chk-pilot" checked /> 跨场引导绕塔后自动移交 AUX2</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="chk-board" checked /> 基地标准135×125mm靶板</label>
+        <label><input type="checkbox" id="chk-s55m" /> mission内启用s55</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="chk-rand" checked /> 硬件与安装随机化 (cfg/drone-sim-profile.json)</label>
+      </div>
+      <div class="row">
+        <button id="btn-rerand">随机重采样硬件/安装</button>
+        <button id="btn-reload-cfg">热重载 Config</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>1S 550mAh 电池与实机随机化参数</h3>
+      <div class="kv-grid">
+        <div class="kv"><span>负载/开路电压</span><span id="b-volt">-</span></div>
+        <div class="kv"><span>电流 / 功率</span><span id="b-curr">-</span></div>
+        <div class="kv"><span>电量 SoC</span><span id="b-soc">-</span></div>
+        <div class="kv"><span>已耗 / 剩续航</span><span id="b-rem">-</span></div>
+        <div class="kv"><span>质量 / 推力比</span><span id="hw-mass">-</span></div>
+        <div class="kv"><span>配平偏置 R/P</span><span id="hw-trim">-</span></div>
+        <div class="kv"><span>相机安装 R/P/Y</span><span id="hw-cam">-</span></div>
+        <div class="kv"><span>MTF安装 / 比例</span><span id="hw-mtf">-</span></div>
+        <div class="kv"><span>IMU安装误差</span><span id="hw-imu">-</span></div>
+        <div class="kv"><span>风速 / 内阻</span><span id="hw-wind">-</span></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>实时飞控与视觉遥测</h3>
+      <div class="kv-grid">
+        <div class="kv"><span>控制原因</span><span id="t-reason">-</span></div>
+        <div class="kv"><span>视觉模式</span><span id="t-vpair">-</span></div>
+        <div class="kv"><span>视觉测距</span><span id="t-vrange">-</span></div>
+        <div class="kv"><span>灯条像素</span><span id="t-vlpx">-</span></div>
+        <div class="kv"><span>RC R/P/Y/T</span><span id="t-rc">-</span></div>
+        <div class="kv"><span>光流状态</span><span id="t-flow">-</span></div>
+        <div class="kv"><span>冲击峰值</span><span id="t-impg">-</span></div>
+        <div class="kv"><span>高度估计</span><span id="t-hest">-</span></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>故障注入与接管测试</h3>
+      <div class="row">
+        <button id="f-invert" class="danger">翻机/反乌龟</button>
+        <button id="f-cam">相机卡死/恢复</button>
+        <button id="f-lowbat">触发低电降落</button>
+        <button id="f-wind">侧风扰动</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>状态转移与碰撞事件日志</h3>
+      <div id="events-log">等待仿真数据...</div>
+    </div>
+  </aside>
+</div>
+
+<script src="/vendor/three.min.js"></script>
+<script>
+// Minimal zero-dependency binary GLB loader for our material-merged RMUC2027 arena
+async function loadMergedGlb(url) {
+  const resp = await fetch(url);
+  const buf = await resp.arrayBuffer();
+  const dv = new DataView(buf);
+  const jsonLen = dv.getUint32(12, true);
+  const jsonStr = new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen));
+  const gltf = JSON.parse(jsonStr);
+  const binOff = 20 + jsonLen + 8;
+
+  function readAccessor(idx) {
+    const acc = gltf.accessors[idx];
+    const bv = gltf.bufferViews[acc.bufferView];
+    const off = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    const ncomp = acc.type === "VEC3" ? 3 : acc.type === "VEC2" ? 2 : 1;
+    return new Float32Array(buf, off, acc.count * ncomp);
+  }
+
+  const group = new THREE.Group();
+  const meshDef = gltf.meshes[0];
+  for (const prim of meshDef.primitives) {
+    const geo = new THREE.BufferGeometry();
+    const pos = readAccessor(prim.attributes.POSITION);
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    if (prim.attributes.NORMAL !== undefined) {
+      geo.setAttribute("normal", new THREE.BufferAttribute(readAccessor(prim.attributes.NORMAL), 3));
+    } else {
+      geo.computeVertexNormals();
+    }
+    const mdef = gltf.materials[prim.material] || {};
+    const pbr = mdef.pbrMetallicRoughness || {};
+    const c = pbr.baseColorFactor || [0.6, 0.6, 0.6, 1.0];
+    const em = mdef.emissiveFactor || [0, 0, 0];
+    const mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(c[0], c[1], c[2]),
+      emissive: new THREE.Color(em[0], em[1], em[2]),
+      emissiveIntensity: (em[0] > 0.1) ? 1.8 : 0.0,
+      roughness: 0.72,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    group.add(new THREE.Mesh(geo, mat));
+  }
+  return group;
+}
+
+// Arena Z-up (x, y, z) -> Three.js Y-up (x, z, -y)
+function arenaToThree(x, y, z) { return new THREE.Vector3(x, z, -y); }
+
+const canvas = document.getElementById("gl-canvas");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b111b);
+scene.fog = new THREE.Fog(0x0b111b, 35, 85);
+
+const camera = new THREE.PerspectiveCamera(52, 1, 0.05, 160);
+scene.add(new THREE.AmbientLight(0xdbeafe, 0.68));
+const dir1 = new THREE.DirectionalLight(0xffffff, 0.85);
+dir1.position.set(10, 22, 8);
+scene.add(dir1);
+const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.45);
+dir2.position.set(-12, 15, -10);
+scene.add(dir2);
+
+// Grid & coordinate helpers
+const grid = new THREE.GridHelper(32, 32, 0x263447, 0x182230);
+grid.position.y = -0.01;
+scene.add(grid);
+
+// Build 3D Drone model (110mm whoop + camera cone + downward ToF laser)
+const droneGroup = new THREE.Group();
+const frameMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35, metalness: 0.4 });
+const armGeo = new THREE.BoxGeometry(0.11, 0.018, 0.11);
+const bodyMesh = new THREE.Mesh(armGeo, frameMat);
+droneGroup.add(bodyMesh);
+
+const propMatF = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 0.6 });
+const propMatR = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.5 });
+const rotorGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.006, 16);
+[[0.045, 0.014, -0.045, propMatF], [0.045, 0.014, 0.045, propMatF],
+ [-0.045, 0.014, -0.045, propMatR], [-0.045, 0.014, 0.045, propMatR]].forEach(([x, y, z, m]) => {
+  const r = new THREE.Mesh(rotorGeo, m);
+  r.position.set(x, y, z);
+  droneGroup.add(r);
+});
+// Forward nose arrow (+X in Three.js)
+const noseCone = new THREE.Mesh(
+  new THREE.ConeGeometry(0.022, 0.08, 12),
+  new THREE.MeshBasicMaterial({ color: 0xfef08a })
+);
+noseCone.rotation.z = -Math.PI / 2;
+noseCone.position.set(0.095, 0.01, 0);
+droneGroup.add(noseCone);
+// Visibility halo ring so the 110mm micro drone is easy to spot across a 28m arena
+const haloRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.13, 0.16, 24),
+  new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+);
+haloRing.rotation.x = -Math.PI / 2;
+droneGroup.add(haloRing);
+scene.add(droneGroup);
+
+// Downward ToF laser beam
+const tofLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, -1, 0)]);
+const tofLine = new THREE.Line(tofLineGeo, new THREE.LineBasicMaterial({ color: 0xfacc15 }));
+scene.add(tofLine);
+
+// Flight trajectory line
+const MAX_TRAJ = 2000;
+const trajPos = new Float32Array(MAX_TRAJ * 3);
+const trajGeo = new THREE.BufferGeometry();
+trajGeo.setAttribute("position", new THREE.BufferAttribute(trajPos, 3));
+trajGeo.setDrawRange(0, 0);
+const trajLine = new THREE.Line(trajGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
+scene.add(trajLine);
+
+// Target Base beacon highlight
+const targetBeacon = new THREE.Mesh(
+  new THREE.SphereGeometry(0.14, 16, 16),
+  new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true })
+);
+scene.add(targetBeacon);
+
+// Simple smooth orbit camera controls (zero external scripts!)
+let camMode = "orbit";
+let orbitTarget = new THREE.Vector3(4.5, 1.0, 0.0);
+let orbitRadius = 17.5;
+let orbitTheta = -0.65;
+let orbitPhi = 0.95;
+let dragging = 0; // 1=rotate, 2=pan
+let lastMX = 0, lastMY = 0;
+
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("mousedown", e => { dragging = (e.button === 2) ? 2 : 1; lastMX = e.clientX; lastMY = e.clientY; });
+window.addEventListener("mouseup", () => { dragging = 0; });
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastMX, dy = e.clientY - lastMY;
+  lastMX = e.clientX; lastMY = e.clientY;
+  if (dragging === 1) {
+    orbitTheta -= dx * 0.006;
+    orbitPhi = Math.max(0.08, Math.min(Math.PI * 0.48, orbitPhi - dy * 0.006));
+  } else {
+    const panScale = orbitRadius * 0.0014;
+    const fwd = new THREE.Vector3(-Math.sin(orbitTheta), 0, -Math.cos(orbitTheta));
+    const right = new THREE.Vector3(Math.cos(orbitTheta), 0, -Math.sin(orbitTheta));
+    orbitTarget.addScaledVector(right, -dx * panScale);
+    orbitTarget.addScaledVector(fwd, dy * panScale);
+  }
+});
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  orbitRadius = Math.max(1.2, Math.min(45.0, orbitRadius * (1 + e.deltaY * 0.001)));
+}, { passive: false });
+
+function setCamMode(m) {
+  camMode = m;
+  ["orbit", "chase", "top", "base"].forEach(k => {
+    document.getElementById("cam-" + k).classList.toggle("primary", k === m);
+  });
+  if (m === "top") { orbitTarget.set(0, 0, 0); orbitRadius = 26; orbitPhi = 0.09; orbitTheta = 0; }
+  if (m === "base") { orbitTarget.set(11.4, 1.0, 0); orbitRadius = 5.5; orbitTheta = -1.9; orbitPhi = 1.15; }
+}
+["orbit", "chase", "top", "base"].forEach(k => document.getElementById("cam-" + k).onclick = () => setCamMode(k));
+
+function resize() {
+  const wrap = document.getElementById("viewport-wrap");
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+resize();
+
+// Load RMUC2027 3D Arena + Pad/Base highlights
+async function initScene() {
+  const meta = await (await fetch("/api/meta")).json();
+  const selPreset = document.getElementById("sel-preset");
+  selPreset.innerHTML = "";
+  for (const [k, v] of Object.entries(meta.presets)) {
+    const opt = document.createElement("option");
+    opt.value = k;
+    opt.textContent = v.label;
+    if (k === meta.default_preset) opt.selected = true;
+    selPreset.appendChild(opt);
+  }
+  // Highlight takeoff pads in bright green wireframe boxes
+  for (const pad of Object.values(meta.takeoff_pads)) {
+    const sz = pad.size, c = pad.center;
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(sz[0] + 0.04, sz[2] + 0.04, sz[1] + 0.04),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, wireframe: true })
+    );
+    box.position.copy(arenaToThree(c[0], c[1], c[2]));
+    scene.add(box);
+  }
+  try {
+    const arena = await loadMergedGlb("/assets/rmuc2027_arena_web.glb");
+    scene.add(arena);
+    document.getElementById("loading-banner").style.display = "none";
+  } catch (err) {
+    document.getElementById("loading-banner").textContent = "加载地图失败: " + err;
+  }
+}
+initScene();
+
+// State & Control API
+let latestState = null;
+let playing = true;
+
+async function postCtrl(payload) {
+  const res = await fetch("/api/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+document.getElementById("btn-play").onclick = async () => {
+  playing = !playing;
+  document.getElementById("btn-play").textContent = playing ? "暂停" : "运行";
+  await postCtrl({ action: playing ? "play" : "pause" });
+};
+document.getElementById("btn-step").onclick = async () => {
+  playing = false;
+  document.getElementById("btn-play").textContent = "运行";
+  await postCtrl({ action: "step" });
+};
+document.getElementById("btn-reset").onclick = async () => { await postCtrl({ action: "reset" }); };
+document.getElementById("sel-speed").onchange = async (e) => { await postCtrl({ sim_speed: parseFloat(e.target.value) }); };
+document.getElementById("btn-arm").onclick = async () => {
+  const next = !(latestState && latestState.human_arm);
+  await postCtrl({ human_arm: next });
+};
+document.getElementById("btn-ovr").onclick = async () => {
+  const next = !(latestState && latestState.human_override);
+  await postCtrl({ human_override: next });
+};
+document.getElementById("btn-apply").onclick = async () => {
+  await postCtrl({
+    action: "reconfigure",
+    preset: document.getElementById("sel-preset").value,
+    control_mode: document.getElementById("sel-mode").value,
+    use_pilot_transit: document.getElementById("chk-pilot").checked,
+    add_vertical_boards: document.getElementById("chk-board").checked,
+    use_s55_in_mission: document.getElementById("chk-s55m").checked,
+    randomize: document.getElementById("chk-rand").checked,
+  });
+};
+document.getElementById("btn-rerand").onclick = () => postCtrl({ action: "rerandomize" });
+document.getElementById("btn-reload-cfg").onclick = () => postCtrl({ action: "reload_profile" });
+document.getElementById("f-invert").onclick = () => postCtrl({ fault: "invert" });
+document.getElementById("f-cam").onclick = () => postCtrl({ fault: "toggle_camera_stall" });
+document.getElementById("f-lowbat").onclick = () => postCtrl({ fault: "low_battery" });
+document.getElementById("f-wind").onclick = () => postCtrl({ fault: "toggle_wind" });
+
+// Poll telemetry + trajectory cleanly at 20 Hz
+async function pollState() {
+  try {
+    const st = await (await fetch("/api/state")).json();
+    latestState = st;
+    playing = !!st.running;
+    document.getElementById("btn-play").textContent = playing ? "暂停" : "运行";
+
+    const [px, py, pz] = st.pos;
+    const dpos = arenaToThree(px, py, pz);
+    droneGroup.position.copy(dpos);
+
+    // Arena quaternion (w, x, y, z) in Z-up -> Three.js Y-up: q_three = (x, z, -y, w)
+    const [qw, qx, qy, qz] = st.quat_wxyz;
+    droneGroup.quaternion.set(qx, qz, -qy, qw);
+
+    // Update ToF beam down along drone -Y (which is body -Z in Three.js)
+    const downDir = new THREE.Vector3(0, -1, 0).applyQuaternion(droneGroup.quaternion);
+    const tofEnd = dpos.clone().addScaledVector(downDir, Math.min(6.0, st.tof_m));
+    const tArr = tofLineGeo.attributes.position.array;
+    tArr[0] = dpos.x; tArr[1] = dpos.y; tArr[2] = dpos.z;
+    tArr[3] = tofEnd.x; tArr[4] = tofEnd.y; tArr[5] = tofEnd.z;
+    tofLineGeo.attributes.position.needsUpdate = true;
+
+    const [tx, ty, tz] = st.target_pos;
+    targetBeacon.position.copy(arenaToThree(tx, ty, tz));
+
+    // HUD updates
+    document.getElementById("h-time").textContent = st.t_s.toFixed(2) + "s";
+    document.getElementById("h-spd").textContent = st.speed_m_s.toFixed(2) + " m/s";
+    document.getElementById("h-dist").textContent = st.dist_to_target_m.toFixed(2) + " m";
+    document.getElementById("h-pos").textContent = `(${px.toFixed(2)}, ${py.toFixed(2)}, ${pz.toFixed(2)})`;
+    document.getElementById("h-tof").textContent = st.tof_m.toFixed(2) + "m";
+    document.getElementById("h-surf").textContent = st.tof_surface;
+    document.getElementById("h-rpy").textContent = `${st.euler_deg[0].toFixed(1)} / ${st.euler_deg[1].toFixed(1)} / ${st.euler_deg[2].toFixed(1)}°`;
+    document.getElementById("h-bat").textContent = st.voltage_v.toFixed(2) + "V";
+    document.getElementById("h-hits").textContent = st.base_hits_count;
+    document.getElementById("h-obs").textContent = st.obstacle_hits_count;
+    document.getElementById("h-turt").textContent = st.turtle_flips;
+
+    const bs = document.getElementById("badge-state");
+    bs.textContent = st.state;
+    bs.className = "pill " + (st.state.includes("FAULT") ? "red" : (st.state.includes("APPROACH") || st.state.includes("RAM") ? "green" : "amber"));
+    document.getElementById("badge-mode").textContent = st.control_mode.toUpperCase() + (st.pilot_waypoints_remaining > 0 ? " (PILOT TRANSIT)" : "");
+
+    document.getElementById("btn-arm").classList.toggle("active", st.human_arm);
+    document.getElementById("btn-ovr").classList.toggle("active", st.human_override);
+
+    const v = st.vision;
+    const pairTxt = v.lamp_pair === 1 ? "LAMP_PAIR" : (v.lamp_pair === 2 ? "POINT_PAIR" : "NONE");
+    const vb = document.getElementById("vis-badge");
+    vb.textContent = v.valid ? `${pairTxt} ${v.range_m.toFixed(2)}m` : "NO_TARGET";
+    vb.style.color = v.valid ? "#22c55e" : "#8ca0b8";
+
+    document.getElementById("t-reason").textContent = st.reason;
+    document.getElementById("t-vpair").textContent = pairTxt;
+    document.getElementById("t-vrange").textContent = v.valid ? v.range_m.toFixed(2) + " m" : "--";
+    document.getElementById("t-vlpx").textContent = v.lamp_px.toFixed(1) + " px";
+    document.getElementById("t-rc").textContent = st.rc.join("/");
+    document.getElementById("t-flow").textContent = (st.flow_valid ? "OK" : "LOW") + ` (q=${st.flow_quality})`;
+    document.getElementById("t-impg").textContent = st.impact_peak_g.toFixed(2) + " g";
+    document.getElementById("t-hest").textContent = st.height_est_m.toFixed(2) + " m";
+
+    if (st.battery) {
+      const b = st.battery;
+      document.getElementById("b-volt").textContent = `${st.voltage_v.toFixed(2)}V / ${st.voltage_oc_v.toFixed(2)}V`;
+      document.getElementById("b-curr").textContent = `${b.current_a.toFixed(1)}A / ${b.power_w.toFixed(1)}W`;
+      document.getElementById("b-soc").textContent = `${b.soc_pct.toFixed(1)}% (${b.capacity_mah}mAh)`;
+      document.getElementById("b-rem").textContent = `${b.used_mah.toFixed(0)}mAh / ~${b.est_rem_s}s`;
+    }
+    if (st.hardware) {
+      const h = st.hardware;
+      document.getElementById("hw-mass").textContent = `${h.mass_g}g / ×${h.thrust_scale}`;
+      document.getElementById("hw-trim").textContent = `${h.trim_rp_deg[0]}° / ${h.trim_rp_deg[1]}°`;
+      document.getElementById("hw-cam").textContent = h.cam_mount_deg.map(x => x.toFixed(1)).join("/") + "°";
+      document.getElementById("hw-mtf").textContent = `${h.mtf_mount_deg[0].toFixed(1)}/${h.mtf_mount_deg[1].toFixed(1)}° ×${h.mtf_scale}`;
+      document.getElementById("hw-imu").textContent = h.imu_mount_deg.map(x => x.toFixed(1)).join("/") + "°";
+      document.getElementById("hw-wind").textContent = `(${h.wind_xy_m_s[0]},${h.wind_xy_m_s[1]}) / ${st.battery ? st.battery.r_int_mohm : h.bat_r_int_mohm}mΩ`;
+    }
+
+    const evBox = document.getElementById("events-log");
+    evBox.innerHTML = (st.events || []).slice().reverse().map(e =>
+      `<div>[${e.t_s.toFixed(2)}s] <b>${e.event}</b> ${e.reason || (e.speed ? e.speed + " m/s" : "")}</div>`
+    ).join("") || "无事件";
+  } catch (_) {}
+  setTimeout(pollState, 50);
+}
+pollState();
+
+async function pollTraj() {
+  try {
+    const tr = await (await fetch("/api/trajectory")).json();
+    const pts = tr.points || [];
+    const n = Math.min(MAX_TRAJ, pts.length);
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      trajPos[i * 3] = p[0];
+      trajPos[i * 3 + 1] = p[2];
+      trajPos[i * 3 + 2] = -p[1];
+    }
+    trajGeo.setDrawRange(0, n);
+    trajGeo.attributes.position.needsUpdate = true;
+  } catch (_) {}
+  setTimeout(pollTraj, 250);
+}
+pollTraj();
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (camMode === "chase" && latestState) {
+    const [px, py, pz] = latestState.pos;
+    const dp = arenaToThree(px, py, pz);
+    const yawRad = -latestState.euler_deg[2] * Math.PI / 180.0;
+    const back = new THREE.Vector3(-Math.cos(yawRad) * 2.4, 1.05, Math.sin(yawRad) * 2.4);
+    camera.position.lerp(dp.clone().add(back), 0.14);
+    camera.lookAt(dp.clone().add(new THREE.Vector3(Math.cos(yawRad) * 1.5, 0.0, -Math.sin(yawRad) * 1.5)));
+  } else {
+    const x = orbitTarget.x + orbitRadius * Math.sin(orbitPhi) * Math.sin(orbitTheta);
+    const y = orbitTarget.y + orbitRadius * Math.cos(orbitPhi);
+    const z = orbitTarget.z + orbitRadius * Math.sin(orbitPhi) * Math.cos(orbitTheta);
+    camera.position.set(x, y, z);
+    camera.lookAt(orbitTarget);
+  }
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
