@@ -162,7 +162,7 @@
     letter-spacing: 0.5px; color: var(--muted); display: flex; justify-content: space-between;
   }
   #fpv-box { position: relative; width: 100%; background: #000; border-radius: 6px; overflow: hidden; border: 1px solid #263447; }
-  #fpv-img { width: 100%; display: block; aspect-ratio: 4 / 3; object-fit: contain; }
+  #fpv-img { width: 100%; display: block; aspect-ratio: 800 / 424; object-fit: contain; }
   .kv-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; font-size: 12px;
   }
@@ -172,6 +172,49 @@
   .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
   .row label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .row select { flex: 1; min-width: 0; }
+  .param-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-bottom: 7px;
+  }
+  .param-item {
+    display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted);
+  }
+  .param-item input { width: 100%; }
+  .param-hint { font-size: 10px; color: var(--muted); opacity: 0.85; line-height: 1.35; margin: -2px 0 7px 0; }
+  /* Unified Program Params Page */
+  #params-page {
+    grid-column: 1 / 3;
+    height: 100%; overflow-y: auto; padding: 18px 24px 32px;
+    background: radial-gradient(circle at 50% 15%, #141e2c 0%, #090e15 100%);
+  }
+  .params-wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .params-header {
+    display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 10px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .params-header h2 { margin: 0; font-size: 17px; font-weight: 700; }
+  .params-header .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .params-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { .params-cards { grid-template-columns: 1fr; } }
+  .p-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .p-card h3 {
+    margin: 0; font-size: 13px; color: var(--accent); letter-spacing: 0.3px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .p-field { display: flex; flex-direction: column; gap: 4px; }
+  .p-field-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .p-field-top label { font-size: 12px; font-weight: 600; color: var(--text); }
+  .p-field-top .unit { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+  .p-field input[type="number"], .p-field select { width: 100%; padding: 6px 9px; font-size: 13px; }
+  .p-field .desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .p-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; padding: 3px 0; }
+  .p-actions {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .p-sync-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 12px; }
   #events-log {
     max-height: 120px; overflow-y: auto;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -187,6 +230,7 @@
       <div class="tab-group">
         <button id="tab-real" class="tab-btn active"><span id="real-dot" class="dot"></span>真机操作台</button>
         <button id="tab-sim" class="tab-btn"><span id="sim-dot" class="dot"></span>3D 仿真平台</button>
+        <button id="tab-params" class="tab-btn">程序参数</button>
       </div>
       <span id="hdr-sim-badges" class="hidden" style="display:flex;align-items:center;gap:8px;">
         <span id="badge-state" class="pill">STOPPED</span>
@@ -196,6 +240,11 @@
         <span id="real-badge-conn" class="pill red">未连接</span>
         <span id="real-badge-ctrl" class="pill">--</span>
         <span id="real-badge-res" class="pill">--</span>
+      </span>
+      <span id="hdr-params-badges" class="hidden" style="display:flex;align-items:center;gap:8px;">
+        <span class="pill">真机 & 仿真统一参数</span>
+        <span id="params-badge-sim" class="pill amber">仿真未启动</span>
+        <span id="params-badge-real" class="pill red">真机未连接</span>
       </span>
     </div>
     <div id="toolbar-sim" class="toolbar hidden">
@@ -216,6 +265,11 @@
       <button id="r-btn-rotate">画面旋转 180°</button>
       <button id="r-btn-snap">保存快照</button>
       <button id="r-btn-refresh">刷新板端状态</button>
+    </div>
+    <div id="toolbar-params" class="toolbar hidden">
+      <button id="p-top-save" class="primary">保存并应用</button>
+      <button id="p-top-pull">从真机读取</button>
+      <button id="p-top-reset">恢复默认</button>
     </div>
   </header>
 
@@ -248,7 +302,7 @@
   <aside id="sim-aside" class="hidden">
     <div class="section">
       <h3>
-        <span>SC3336 640×480 FPV + 机载 C 视觉</span>
+        <span>SC3336 800×424 FPV + 机载 C 视觉</span>
         <span id="vis-badge" style="color:var(--muted)">NO_TARGET</span>
       </h3>
       <div id="fpv-box">
@@ -277,7 +331,6 @@
       </div>
       <div class="row">
         <label><input type="checkbox" id="chk-board" checked /> 基地标准135×125mm靶板</label>
-        <label><input type="checkbox" id="chk-s55m" /> mission内启用s55</label>
       </div>
       <div class="row">
         <label><input type="checkbox" id="chk-rand" checked /> 硬件与安装随机化 (cfg/drone-sim-profile.json)</label>
@@ -468,38 +521,142 @@
     </div>
 
     <div class="section">
-      <h3><span>4. 机载运行参数配置</span><span style="font-size:10px;color:var(--muted)">/oem/drone</span></h3>
-      <div class="row">
-        <label style="min-width:66px">相机模式</label>
-        <select id="cfg-cam-mode">
-          <option value="raw10">raw10 (800×424 @ 75fps)</option>
-          <option value="nv12">nv12 (/dev/video12)</option>
-        </select>
-      </div>
-      <div class="row">
-        <label><input id="cfg-mission-en" type="checkbox" /> 启用 --mission 全自主任务</label>
-      </div>
-      <div class="row">
-        <label>巡航速度 m/s <input id="cfg-mspeed" type="number" step="0.1" placeholder="默认" style="width:66px" /></label>
-        <label>低电 V <input id="cfg-mlowbat" type="number" step="0.05" placeholder="默认" style="width:66px" /></label>
-      </div>
-      <div class="row">
-        <button id="cfg-save" class="primary" style="flex:1">保存配置</button>
-        <button id="cfg-save-restart" style="flex:1">保存并重启策略</button>
-      </div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">当前板端相机模型 (camera_model_raw10_800x424):</div>
-      <div id="cfg-cur-model" class="mono-box">未读取</div>
-    </div>
-
-    <div class="section">
-      <h3><span>5. 实机灯条测距校验 & 操作日志</span></h3>
+      <h3><span>4. 实机灯条测距校验 & 操作日志</span></h3>
       <div class="row">
         <label>实测真值 (cm) <input id="rng-gt-cm" type="number" value="50" step="1" min="5" max="1500" style="width:68px" /></label>
         <span id="rng-err-out" style="font-family:ui-monospace,monospace;font-size:12px;color:var(--accent)">误差: --</span>
       </div>
-      <div id="real-logs" class="mono-box" style="max-height:130px;overflow-y:auto;">等待真机操作...</div>
+      <div id="real-logs" class="mono-box" style="max-height:160px;overflow-y:auto;">等待真机操作...</div>
     </div>
   </aside>
+
+  <!-- ═══ Unified Program Parameters Page ═══ -->
+  <div id="params-page" class="hidden">
+    <div class="params-wrap">
+      <div class="params-header">
+        <div>
+          <h2>统一程序参数配置</h2>
+          <div class="sub">真机与 3D 仿真共用同一套参数（本地持久化至 <code>cfg/runtime-params.json</code>，真机同步至 <code>/oem/drone/runtime_params</code>）</div>
+        </div>
+      </div>
+
+      <div class="params-cards">
+        <div class="p-card">
+          <h3><span>悬停与目标丢失行为</span><span class="pill green">高频常用</span></h3>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-hold-alt">丢失目标后悬停高度</label>
+              <span class="unit">0 = 自动 | 0.25 ~ 3.00 m</span>
+            </div>
+            <input id="u-hold-alt" type="number" step="0.05" min="0" max="3.0" value="0" />
+            <div class="desc">填 0 表示自动（<code>s55_hold</code> 定点模式保持丢目标瞬间高度；<code>--mission</code> 默认 0.84 m）。填入具体数值后，两种模式丢目标均悬停至该高度。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-yaw">丢目标偏航搜索速度</label>
+              <span class="unit">0 ~ 120 °/s</span>
+            </div>
+            <input id="u-yaw" type="number" step="5" min="0" max="120" value="50" />
+            <div class="desc">丢失目标后原地旋转搜索的角速度；设为 <code>0</code> 表示原地悬停不旋转。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-tkf-alt">起飞 / 任务基准高度</label>
+              <span class="unit">0.35 ~ 3.00 m</span>
+            </div>
+            <input id="u-tkf-alt" type="number" step="0.05" min="0.35" max="3.0" value="1.00" />
+            <div class="desc"><code>--mission</code> 模式起飞目标高度以及默认巡航/撤退基准高度。</div>
+          </div>
+        </div>
+
+        <div class="p-card">
+          <h3><span>接近、撞击与撤退</span><span class="pill">任务控制</span></h3>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-speed">接近 / 撞击速度</label>
+              <span class="unit">0.80 ~ 2.50 m/s</span>
+            </div>
+            <input id="u-speed" type="number" step="0.05" min="0.8" max="2.5" value="1.55" />
+            <div class="desc">锁定目标后的接近速度与末端冲撞速度。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-ret-dist">命中后撤退距离</label>
+              <span class="unit">0.50 ~ 3.50 m</span>
+            </div>
+            <input id="u-ret-dist" type="number" step="0.05" min="0.5" max="3.5" value="1.35" />
+            <div class="desc">检测到撞击命中后自动后撤的距离，用于重新拉出视野发起下一次攻击。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-ret-spd">撤退速度</label>
+              <span class="unit">0.30 ~ 1.80 m/s</span>
+            </div>
+            <input id="u-ret-spd" type="number" step="0.05" min="0.3" max="1.8" value="0.80" />
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-impg">撞击判定前向减速度</label>
+              <span class="unit">0.80 ~ 8.00 g</span>
+            </div>
+            <input id="u-impg" type="number" step="0.1" min="0.8" max="8.0" value="2.00" />
+            <div class="desc">1 kHz pre-LPF IMU 检测到大于该阈值的前向减速时判定撞击命中。</div>
+          </div>
+        </div>
+
+        <div class="p-card">
+          <h3><span>安全保护与翻机恢复</span><span class="pill amber">安全</span></h3>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-lowbat">低电自主降落电压</label>
+              <span class="unit">2.80 ~ 4.20 V (1S)</span>
+            </div>
+            <input id="u-lowbat" type="number" step="0.05" min="2.8" max="4.2" value="3.25" />
+            <div class="desc">滤波电池电压持续低于该阈值 1.5 s 后触发自主安全降落。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-turtle">最大自动反乌龟次数</label>
+              <span class="unit">0 ~ 6 次 (0 = 禁用)</span>
+            </div>
+            <input id="u-turtle" type="number" step="1" min="0" max="6" value="3" />
+            <div class="desc">翻机着地静置 850 ms 后允许自动 CrashFlip 翻身的最大尝试次数。</div>
+          </div>
+        </div>
+
+        <div class="p-card">
+          <h3><span>运行模式与采集配置</span><span class="pill">通用</span></h3>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-cam-mode">真机相机采集模式</label>
+              <span class="unit">/oem/drone/camera_mode</span>
+            </div>
+            <select id="u-cam-mode">
+              <option value="raw10">raw10 (SC3336 800×424 @ 75fps，推荐)</option>
+              <option value="nv12">nv12 (/dev/video12)</option>
+            </select>
+          </div>
+          <label class="p-check"><input id="u-mission-en" type="checkbox" checked /> 真机启用 <code>--mission</code> 全自主任务状态机</label>
+          <label class="p-check"><input id="u-use-s55" type="checkbox" /> <code>--mission</code> 接近阶段启用 s55 神经网络策略</label>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px;">当前板端相机模型 (只读)：</div>
+          <div id="u-cur-model" class="mono-box">未连接真机 / 未读取</div>
+        </div>
+      </div>
+
+      <div class="p-actions">
+        <div class="p-sync-bar">
+          <span style="color:var(--muted)">同步选项：</span>
+          <label class="p-check" style="padding:0"><input id="u-sync-board" type="checkbox" checked /> 若真机已连接，保存时同步写入 <code>/oem/drone</code></label>
+        </div>
+        <div class="row" style="margin-bottom:0">
+          <button id="p-btn-save" class="primary" style="flex:1.4;padding:8px 14px;font-size:13px;">保存并应用（本地 + 仿真 / 真机）</button>
+          <button id="p-btn-save-restart" style="flex:1;padding:8px 14px;font-size:13px;">保存并重启真机策略</button>
+          <button id="p-btn-pull" style="padding:8px 12px;">从真机读取</button>
+          <button id="p-btn-reset" style="padding:8px 12px;">恢复默认</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 <div id="real-toast"></div>
 
@@ -703,14 +860,86 @@ function detachSimFpv() {
   simFpvAttached = false;
 }
 
+const DEFAULT_RUNTIME_PARAMS = {
+  hold_altitude: 0.0,
+  takeoff_altitude: 1.00,
+  approach_speed: 1.55,
+  search_yaw_rate: 50.0,
+  retreat_dist: 1.35,
+  retreat_speed: 0.80,
+  low_battery: 3.25,
+  impact_g: 2.00,
+  max_turtle: 3,
+  use_s55_approach: false,
+};
+
+function readUnifiedParamsForm() {
+  const num = (id, fb) => {
+    const v = parseFloat(document.getElementById("u-" + id).value);
+    return Number.isFinite(v) ? v : fb;
+  };
+  return {
+    camera_mode: document.getElementById("u-cam-mode").value,
+    mission_enabled: document.getElementById("u-mission-en").checked,
+    runtime_params: {
+      hold_altitude: num("hold-alt", DEFAULT_RUNTIME_PARAMS.hold_altitude),
+      takeoff_altitude: num("tkf-alt", DEFAULT_RUNTIME_PARAMS.takeoff_altitude),
+      approach_speed: num("speed", DEFAULT_RUNTIME_PARAMS.approach_speed),
+      search_yaw_rate: num("yaw", DEFAULT_RUNTIME_PARAMS.search_yaw_rate),
+      retreat_dist: num("ret-dist", DEFAULT_RUNTIME_PARAMS.retreat_dist),
+      retreat_speed: num("ret-spd", DEFAULT_RUNTIME_PARAMS.retreat_speed),
+      low_battery: num("lowbat", DEFAULT_RUNTIME_PARAMS.low_battery),
+      impact_g: num("impg", DEFAULT_RUNTIME_PARAMS.impact_g),
+      max_turtle: Math.round(num("turtle", DEFAULT_RUNTIME_PARAMS.max_turtle)),
+      use_s55_approach: document.getElementById("u-use-s55").checked,
+    },
+  };
+}
+
+function writeUnifiedParamsForm(data) {
+  if (!data) return;
+  if (data.camera_mode) document.getElementById("u-cam-mode").value = data.camera_mode;
+  if (data.mission_enabled !== undefined) document.getElementById("u-mission-en").checked = !!data.mission_enabled;
+  const d = Object.assign({}, DEFAULT_RUNTIME_PARAMS, data.runtime_params || {});
+  document.getElementById("u-hold-alt").value = d.hold_altitude;
+  document.getElementById("u-tkf-alt").value = d.takeoff_altitude;
+  document.getElementById("u-speed").value = d.approach_speed;
+  document.getElementById("u-yaw").value = d.search_yaw_rate;
+  document.getElementById("u-ret-dist").value = d.retreat_dist;
+  document.getElementById("u-ret-spd").value = d.retreat_speed;
+  document.getElementById("u-lowbat").value = d.low_battery;
+  document.getElementById("u-impg").value = d.impact_g;
+  document.getElementById("u-turtle").value = d.max_turtle;
+  document.getElementById("u-use-s55").checked = !!d.use_s55_approach;
+  if (data.camera_model !== undefined) {
+    document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
+  }
+  updateParamsBadges(data.sim_running, data.real_connected);
+}
+
+let lastRealConnected = false;
+function updateParamsBadges(simRunning, realConnected) {
+  if (realConnected !== undefined) lastRealConnected = !!realConnected;
+  const sb = document.getElementById("params-badge-sim");
+  if (simRunning !== undefined) {
+    sb.textContent = simRunning ? "3D仿真运行中（热生效）" : "3D仿真未启动（启动时生效）";
+    sb.className = "pill " + (simRunning ? "green" : "amber");
+  }
+  const rb = document.getElementById("params-badge-real");
+  rb.textContent = lastRealConnected ? "真机已连接" : "真机未连接";
+  rb.className = "pill " + (lastRealConnected ? "green" : "red");
+}
+
 function getSimConfigPayload() {
+  const unified = readUnifiedParamsForm();
   return {
     preset: document.getElementById("sel-preset").value,
     control_mode: document.getElementById("sel-mode").value,
     use_pilot_transit: document.getElementById("chk-pilot").checked,
     add_vertical_boards: document.getElementById("chk-board").checked,
-    use_s55_in_mission: document.getElementById("chk-s55m").checked,
+    use_s55_in_mission: !!unified.runtime_params.use_s55_approach,
     randomize: document.getElementById("chk-rand").checked,
+    runtime_params: unified.runtime_params,
   };
 }
 
@@ -762,6 +991,7 @@ function updateSimBanner(errMsg = "") {
   const powerBtn = document.getElementById("btn-sim-power");
   const applyBtn = document.getElementById("btn-apply");
   document.getElementById("sim-dot").classList.toggle("on", simStatus === "running");
+  updateParamsBadges(simStatus === "running", undefined);
 
   if (simStatus === "running") {
     powerBtn.textContent = "停止仿真";
@@ -1056,29 +1286,40 @@ function showToast(msg, isErr = false) {
 function switchTab(tab) {
   activeTab = tab;
   const isSim = tab === "sim";
+  const isReal = tab === "real";
+  const isParams = tab === "params";
   document.getElementById("tab-sim").classList.toggle("active", isSim);
-  document.getElementById("tab-real").classList.toggle("active", !isSim);
+  document.getElementById("tab-real").classList.toggle("active", isReal);
+  document.getElementById("tab-params").classList.toggle("active", isParams);
   document.getElementById("hdr-sim-badges").classList.toggle("hidden", !isSim);
-  document.getElementById("hdr-real-badges").classList.toggle("hidden", isSim);
+  document.getElementById("hdr-real-badges").classList.toggle("hidden", !isReal);
+  document.getElementById("hdr-params-badges").classList.toggle("hidden", !isParams);
   document.getElementById("toolbar-sim").classList.toggle("hidden", !isSim);
-  document.getElementById("toolbar-real").classList.toggle("hidden", isSim);
+  document.getElementById("toolbar-real").classList.toggle("hidden", !isReal);
+  document.getElementById("toolbar-params").classList.toggle("hidden", !isParams);
   document.getElementById("viewport-wrap").classList.toggle("hidden", !isSim);
   document.getElementById("sim-aside").classList.toggle("hidden", !isSim);
-  document.getElementById("real-main").classList.toggle("hidden", isSim);
-  document.getElementById("real-aside").classList.toggle("hidden", isSim);
+  document.getElementById("real-main").classList.toggle("hidden", !isReal);
+  document.getElementById("real-aside").classList.toggle("hidden", !isReal);
+  document.getElementById("params-page").classList.toggle("hidden", !isParams);
   if (isSim) {
     resize();
     detachRealStream();
     pollSimStatus(true);
     if (simStatus === "running") attachSimFpv();
-  } else {
+  } else if (isReal) {
     detachSimFpv();
     refreshCalibUI();
     pollRealStatus(true);
+  } else {
+    detachSimFpv();
+    detachRealStream();
+    loadUnifiedParams();
   }
 }
 document.getElementById("tab-sim").onclick = () => switchTab("sim");
 document.getElementById("tab-real").onclick = () => switchTab("real");
+document.getElementById("tab-params").onclick = () => switchTab("params");
 
 function attachRealStream() {
   if (realStreamAttached) return;
@@ -1136,14 +1377,9 @@ function syncBoardInputs(data) {
     document.getElementById("v4l-vb-r").value = Math.min(1200, v.vertical_blanking);
   }
   const bc = data.board_config || {};
-  if (bc.camera_mode) document.getElementById("cfg-cam-mode").value = bc.camera_mode;
-  if (bc.mission_mode) {
-    document.getElementById("cfg-mission-en").checked = !!bc.mission_mode.enabled;
-    document.getElementById("cfg-mspeed").value = bc.mission_mode.speed != null ? bc.mission_mode.speed : "";
-    document.getElementById("cfg-mlowbat").value = bc.mission_mode.low_battery != null ? bc.mission_mode.low_battery : "";
-  }
   const modelTxt = bc.camera_model_raw10_800x424 || bc.camera_model_nv12_800x424 || "（板端尚未部署标定模型，使用固件默认内参）";
-  document.getElementById("cfg-cur-model").textContent = modelTxt;
+  const mEl = document.getElementById("u-cur-model");
+  if (mEl) mEl.textContent = modelTxt;
 }
 
 // Connection & Service Controls
@@ -1251,22 +1487,59 @@ document.getElementById("v4l-default").onclick = async () => {
   } catch (err) { showToast(err.message, true); }
 };
 
-// Board Config Controls
-async function saveBoardCfg(restart) {
+// Unified Program Params Controls
+async function loadUnifiedParams() {
   try {
-    const info = await postReal("/api/real/board_config", {
-      camera_mode: document.getElementById("cfg-cam-mode").value,
-      mission_enabled: document.getElementById("cfg-mission-en").checked,
-      mission_speed: document.getElementById("cfg-mspeed").value,
-      mission_low_battery: document.getElementById("cfg-mlowbat").value,
-      restart_policy: restart,
-    });
-    syncBoardInputs(info);
-    showToast(restart ? "板端配置已保存并重启策略" : "板端配置已保存");
-  } catch (err) { showToast(err.message, true); }
+    const res = await fetch("/api/params");
+    const data = await res.json();
+    writeUnifiedParamsForm(data);
+  } catch (_) {}
 }
-document.getElementById("cfg-save").onclick = () => saveBoardCfg(false);
-document.getElementById("cfg-save-restart").onclick = () => saveBoardCfg(true);
+
+async function saveUnifiedParams(forceSyncBoard, restartPolicy) {
+  try {
+    const payload = readUnifiedParamsForm();
+    const wantBoard = forceSyncBoard || (document.getElementById("u-sync-board").checked && lastRealConnected);
+    payload.sync_board = !!wantBoard;
+    payload.restart_policy = !!restartPolicy;
+    const res = await postReal("/api/params", payload);
+    writeUnifiedParamsForm(res);
+    const parts = ["本地配置已保存"];
+    parts.push(res.sim_applied ? "3D仿真已实时生效" : "3D仿真启动时生效");
+    if (res.board_synced) parts.push(restartPolicy ? "真机已同步并重启策略" : "真机已同步");
+    showToast(parts.join(" · "));
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function pullBoardParams() {
+  try {
+    const res = await postReal("/api/params/pull_board", {});
+    writeUnifiedParamsForm(res);
+    showToast("已从真机读取参数并同步至本地与仿真");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function resetUnifiedDefaults() {
+  writeUnifiedParamsForm({
+    camera_mode: "raw10",
+    mission_enabled: true,
+    runtime_params: DEFAULT_RUNTIME_PARAMS,
+  });
+  showToast("已填充默认值（点击「保存并应用」生效）");
+}
+
+document.getElementById("p-btn-save").onclick = () => saveUnifiedParams(false, false);
+document.getElementById("p-top-save").onclick = () => saveUnifiedParams(false, false);
+document.getElementById("p-btn-save-restart").onclick = () => saveUnifiedParams(true, true);
+document.getElementById("p-btn-pull").onclick = pullBoardParams;
+document.getElementById("p-top-pull").onclick = pullBoardParams;
+document.getElementById("p-btn-reset").onclick = resetUnifiedDefaults;
+document.getElementById("p-top-reset").onclick = resetUnifiedDefaults;
+loadUnifiedParams();
 
 // Calibration Controls & Rendering
 function renderCalibState(cs) {
@@ -1382,6 +1655,7 @@ async function pollRealStatus(once = false) {
     const conn = !!st.connected;
     const s = st.stream || {};
     document.getElementById("real-dot").classList.toggle("on", conn && s.running);
+    updateParamsBadges(undefined, conn);
 
     if (activeTab === "real") {
       const bc = document.getElementById("real-badge-conn");

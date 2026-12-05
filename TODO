@@ -7,6 +7,6 @@
 - [ ] 用实际目标灯条（50 cm / 100 cm）验证 `800×424` 下的 `VISION_Y_SCALE=1.5` 检测准确率、像素中心精度与测距误差。
 
 ## 2. 宽视场角策略与仿真同步
-- [ ] 更新仿真相机参数（`cfg/hardware-current.json` `width=800, height=424, hfov_deg≈52.0°, vfov_deg≈42.2°`）以匹配实机。
+- [x] 更新仿真相机参数（`cfg/hardware-current.json`、`cfg/drone-sim-profile.json`、`onboard/Makefile` `SIM_VISION_CFLAGS`、`sim/rmuc2027_renderer.py` `width=800, height=424, hfov_deg≈52.0°, vfov_deg≈42.2°, VISION_Y_SCALE=1.5`）以匹配实机。
 - [ ] 在 WebUI 仿真中验证现有 `s55` 策略在新视场角下的表现，必要时重训/微调策略权重 `onboard/policy.h`。
 - [ ] 若未来仍需突破当前镜头横装 42.5° 物理纵向视场角上限，可考虑将摄像头物理旋转 90° 竖装（纵向可得 70.2°）或更换更短焦距 M12 广角镜头。

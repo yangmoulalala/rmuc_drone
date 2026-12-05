@@ -27,6 +27,7 @@ typedef enum {
 
 typedef struct {
     float takeoff_altitude_m;
+    float search_altitude_m;          /* 0 = auto; >0 = hover altitude after losing target */
     float min_attack_height_m;
     float approach_speed_m_s;
     float ram_speed_m_s;

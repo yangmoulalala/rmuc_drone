@@ -141,6 +141,13 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint, ctypes.c_int
     ]
     lib.full_sim_ctrl_create.restype = ctypes.c_void_p
+    lib.full_sim_ctrl_set_params.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int, ctypes.c_int,
+    ]
+    lib.full_sim_ctrl_set_params.restype = None
     lib.full_sim_ctrl_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_ctrl_destroy.restype = None
     lib.full_sim_ctrl_step.argtypes = [
@@ -318,7 +325,15 @@ class RMUC2027SimConfig:
     start_soc_override: float | None = None
     spawn_pos: tuple[float, float, float] | None = None
     spawn_euler_deg: tuple[float, float, float] | None = None
+    hold_altitude_m: float = 0.0           # 0 = auto; >0 = hover altitude after losing target
+    takeoff_altitude_m: float = 1.00
     approach_speed_m_s: float = 1.55
+    search_yaw_rate_deg_s: float = 50.0
+    retreat_dist_m: float = 1.35
+    retreat_speed_m_s: float = 0.80
+    low_battery_volts: float | None = None  # None -> profile default (3.25 V)
+    impact_fwd_decel_g: float = 2.00
+    max_turtle_attempts: int = 3
     human_arm: bool = True
     human_override: bool = True
     pilot_waypoints: list[tuple[float, float, float]] = field(default_factory=list)
@@ -340,6 +355,28 @@ class RMUC2027Session:
         if self.ctrl_handle:
             self.world.lib_ctrl.full_sim_ctrl_destroy(self.ctrl_handle)
             self.ctrl_handle = None
+
+    def apply_runtime_params(self) -> None:
+        if not self.ctrl_handle:
+            return
+        low_bat_v = (
+            float(self.cfg.low_battery_volts)
+            if self.cfg.low_battery_volts is not None
+            else (float(self.hw_real.bat_low_land_v) if self.hw_real is not None else 3.25)
+        )
+        self.world.lib_ctrl.full_sim_ctrl_set_params(
+            self.ctrl_handle,
+            float(self.cfg.hold_altitude_m),
+            float(self.cfg.takeoff_altitude_m),
+            float(self.cfg.approach_speed_m_s),
+            float(self.cfg.search_yaw_rate_deg_s),
+            float(self.cfg.retreat_dist_m),
+            float(self.cfg.retreat_speed_m_s),
+            low_bat_v,
+            float(self.cfg.impact_fwd_decel_g),
+            int(self.cfg.max_turtle_attempts),
+            1 if self.cfg.use_s55_in_mission else 0,
+        )
 
     def close(self) -> None:
         self._destroy_ctrl()
@@ -391,16 +428,18 @@ class RMUC2027Session:
         spawn_e = self.cfg.spawn_euler_deg if self.cfg.spawn_euler_deg is not None else (0.0, 0.0, float(preset_info["spawn_yaw_deg"]))
 
         mode_int = 1 if self.cfg.control_mode == "s55_hold" else 0
+        low_bat_v = float(self.cfg.low_battery_volts) if self.cfg.low_battery_volts is not None else float(hw.bat_low_land_v)
         self.ctrl_handle = self.world.lib_ctrl.full_sim_ctrl_create(
             mode_int,
             float(self.cfg.approach_speed_m_s),
-            float(hw.bat_low_land_v),
-            2.00,
-            3,
+            low_bat_v,
+            float(self.cfg.impact_fwd_decel_g),
+            int(max(0, min(6, self.cfg.max_turtle_attempts))),
             1 if self.cfg.use_s55_in_mission else 0,
         )
         if not self.ctrl_handle:
             raise RuntimeError("full_sim_ctrl_create failed")
+        self.apply_runtime_params()
 
         # Rigid body state (Arena Z-up meters, body FLU)
         self.p = np.array(spawn_p, dtype=np.float64)
@@ -1146,12 +1185,14 @@ class RMUC2027Session:
         }
 
     def render_annotated_fpv_bgr(self) -> np.ndarray:
-        """Return 640x480 BGR image with real onboard/vision.c overlays & HUD."""
+        """Return native-resolution BGR image with real onboard/vision.c overlays & HUD."""
         bat = self.battery
         assert bat is not None
         if self.last_rgb is None:
-            bgr = np.zeros((480, 640, 3), dtype=np.uint8)
-            cv2.putText(bgr, "NO CAMERA FRAME", (200, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (80, 80, 255), 2)
+            w = self.world.renderer.width if self.world.renderer is not None else 800
+            h = self.world.renderer.height if self.world.renderer is not None else 424
+            bgr = np.zeros((h, w, 3), dtype=np.uint8)
+            cv2.putText(bgr, "NO CAMERA FRAME", (max(20, w // 2 - 120), h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (80, 80, 255), 2)
             return bgr
         bgr = cv2.cvtColor(self.last_rgb, cv2.COLOR_RGB2BGR)
         vis = self.last_vis
@@ -1176,7 +1217,7 @@ class RMUC2027Session:
         st = STATE_NAMES.get(self.last_out.state, f"S{self.last_out.state}")
         pair_tag = {0: "NO_TARGET", 1: "LAMP_PAIR", 2: "POINT_PAIR"}.get(int(vis.lamp_pair), "?")
         vis_tag = f"{pair_tag} r={vis.range_m:.2f}m uv=({vis.uv[0]:+.2f},{vis.uv[1]:+.2f})" if vis.valid else "NO_TARGET"
-        cv2.rectangle(bgr, (0, 0), (640, 48), (12, 16, 22), -1)
+        cv2.rectangle(bgr, (0, 0), (bgr.shape[1], 48), (12, 16, 22), -1)
         cv2.putText(
             bgr,
             f"t={self.t_s:5.1f}s {st} | {bat.v_terminal:.2f}V {bat.current_a:.1f}A ({bat.soc*100:.0f}%)",

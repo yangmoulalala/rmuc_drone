@@ -44,6 +44,30 @@ DEFAULT_V4L2_SUBDEV = "/dev/v4l-subdev2"
 DEFAULT_RAW10_CTRLS = {"exposure": 70, "vertical_blanking": 56, "analogue_gain": 284}
 DEFAULT_NV12_CTRLS = {"exposure": 408, "vertical_blanking": 336, "analogue_gain": 543}
 
+DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
+    "hold_altitude": 0.0,       # 0 = auto; >0 = hover altitude after losing target (m)
+    "takeoff_altitude": 1.00,   # m
+    "approach_speed": 1.55,     # m/s
+    "search_yaw_rate": 50.0,    # deg/s (0 = hover without yaw sweep)
+    "retreat_dist": 1.35,       # m
+    "retreat_speed": 0.80,      # m/s
+    "low_battery": 3.25,        # V
+    "impact_g": 2.00,           # g
+    "max_turtle": 3,            # 0..6
+    "use_s55_approach": False,  # bool
+}
+
+_RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
+    "hold_altitude": (0.0, 3.0),
+    "takeoff_altitude": (0.35, 3.0),
+    "approach_speed": (0.8, 2.5),
+    "search_yaw_rate": (0.0, 120.0),
+    "retreat_dist": (0.5, 3.5),
+    "retreat_speed": (0.3, 1.8),
+    "low_battery": (2.8, 4.2),
+    "impact_g": (0.8, 8.0),
+}
+
 
 def parse_v4l2_ctrls(text: str) -> dict[str, int]:
     """Parse `v4l2-ctl --get-ctrl=...` output into {name: int_value}."""
@@ -93,6 +117,68 @@ def parse_mission_mode_file(exists: bool, text: str) -> dict[str, Any]:
         except ValueError:
             pass
     return {"enabled": exists, "speed": speed, "low_battery": low_bat}
+
+
+def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate and clamp common runtime parameters."""
+    out = dict(DEFAULT_RUNTIME_PARAMS)
+    for k, (lo, hi) in _RUNTIME_FLOAT_BOUNDS.items():
+        if k in raw and raw[k] is not None and str(raw[k]).strip() != "":
+            v = float(raw[k])
+            if not math.isfinite(v):
+                raise ValueError(f"参数 {k} 非法")
+            if k == "hold_altitude":
+                v = 0.0 if v <= 0.0 else max(0.25, min(hi, v))
+            else:
+                v = max(lo, min(hi, v))
+            out[k] = round(v, 3)
+    if "max_turtle" in raw and raw["max_turtle"] is not None and str(raw["max_turtle"]).strip() != "":
+        out["max_turtle"] = max(0, min(6, int(round(float(raw["max_turtle"])))))
+    if "use_s55_approach" in raw and raw["use_s55_approach"] is not None:
+        v = raw["use_s55_approach"]
+        if isinstance(v, str):
+            out["use_s55_approach"] = v.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            out["use_s55_approach"] = bool(v)
+    return out
+
+
+def parse_runtime_params_file(text: str, mission_info: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Parse `/oem/drone/runtime_params` key=value lines with defaults."""
+    raw: dict[str, Any] = {}
+    if mission_info:
+        if mission_info.get("speed") is not None:
+            raw["approach_speed"] = mission_info["speed"]
+        if mission_info.get("low_battery") is not None:
+            raw["low_battery"] = mission_info["low_battery"]
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        raw[k.strip()] = v.strip()
+    try:
+        return normalize_runtime_params(raw)
+    except Exception:
+        return dict(DEFAULT_RUNTIME_PARAMS)
+
+
+def format_runtime_params_file(params: dict[str, Any]) -> str:
+    """Format validated runtime parameters as POSIX sh-friendly key=value lines."""
+    norm = normalize_runtime_params(params)
+    lines = [
+        f"hold_altitude={norm['hold_altitude']:.2f}",
+        f"takeoff_altitude={norm['takeoff_altitude']:.2f}",
+        f"approach_speed={norm['approach_speed']:.2f}",
+        f"search_yaw_rate={norm['search_yaw_rate']:.1f}",
+        f"retreat_dist={norm['retreat_dist']:.2f}",
+        f"retreat_speed={norm['retreat_speed']:.2f}",
+        f"low_battery={norm['low_battery']:.2f}",
+        f"impact_g={norm['impact_g']:.2f}",
+        f"max_turtle={int(norm['max_turtle'])}",
+        f"use_s55_approach={1 if norm['use_s55_approach'] else 0}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def format_camera_model_v1(
@@ -656,6 +742,7 @@ class RealDroneManager:
             "echo '---CAM_MODE---'; cat /oem/drone/camera_mode 2>/dev/null || echo raw10; "
             "echo '---MISSION_EXISTS---'; [ -e /oem/drone/mission_mode ] && echo 1 || echo 0; "
             "echo '---MISSION_CONTENT---'; cat /oem/drone/mission_mode 2>/dev/null || true; "
+            "echo '---RUNTIME_PARAMS---'; cat /oem/drone/runtime_params 2>/dev/null || true; "
             "echo '---MODEL_800---'; cat /oem/drone/camera_model_raw10_800x424 2>/dev/null || true; "
             "echo '---MODEL_NV12---'; cat /oem/drone/camera_model_nv12_800x424 2>/dev/null || true"
         )
@@ -671,12 +758,14 @@ class RealDroneManager:
         cam_mode = (sections.get("CAM_MODE", "raw10").strip() or "raw10")
         mission_exists = sections.get("MISSION_EXISTS", "0").strip() == "1"
         mission_info = parse_mission_mode_file(mission_exists, sections.get("MISSION_CONTENT", ""))
+        runtime_params = parse_runtime_params_file(sections.get("RUNTIME_PARAMS", ""), mission_info)
         model_raw10 = sections.get("MODEL_800", "").strip()
         model_nv12 = sections.get("MODEL_NV12", "").strip()
 
         board_config = {
             "camera_mode": cam_mode,
             "mission_mode": mission_info,
+            "runtime_params": runtime_params,
             "camera_model_raw10_800x424": model_raw10,
             "camera_model_nv12_800x424": model_nv12,
         }
@@ -723,7 +812,7 @@ class RealDroneManager:
         return ctrls
 
     def update_board_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        """Update /oem/drone/camera_mode and /oem/drone/mission_mode on the board."""
+        """Update /oem/drone/camera_mode, /oem/drone/mission_mode, and /oem/drone/runtime_params."""
         cmds: list[str] = []
         if "camera_mode" in cfg:
             mode = str(cfg["camera_mode"]).strip()
@@ -731,10 +820,19 @@ class RealDroneManager:
                 raise ValueError("camera_mode 必须为 raw10 或 nv12")
             cmds.append(f"printf '%s\\n' {shlex.quote(mode)} > /oem/drone/camera_mode")
 
+        rp_norm: dict[str, Any] | None = None
+        if isinstance(cfg.get("runtime_params"), dict):
+            rp_norm = normalize_runtime_params(cfg["runtime_params"])
+            rp_text = format_runtime_params_file(rp_norm)
+            cmds.append(
+                f"printf '%s' {shlex.quote(rp_text)} > /oem/drone/runtime_params.tmp && "
+                "mv /oem/drone/runtime_params.tmp /oem/drone/runtime_params"
+            )
+
         if "mission_enabled" in cfg:
             if bool(cfg["mission_enabled"]):
-                speed = cfg.get("mission_speed")
-                low_bat = cfg.get("mission_low_battery")
+                speed = rp_norm["approach_speed"] if rp_norm is not None else cfg.get("mission_speed")
+                low_bat = rp_norm["low_battery"] if rp_norm is not None else cfg.get("mission_low_battery")
                 parts = []
                 if speed is not None and str(speed).strip() != "":
                     parts.append(f"{float(speed):.3f}")
@@ -754,7 +852,7 @@ class RealDroneManager:
         code, _, err = self._exec_ctrl(" && ".join(cmds))
         if code != 0:
             raise RuntimeError(f"写入板端配置失败: {err.strip() or code}")
-        self._log("已更新板端配置 (/oem/drone)", "ok")
+        self._log("已更新板端常用运行参数 (/oem/drone)", "ok")
         if cfg.get("restart_policy"):
             self.policy_service_action("restart")
         return self.refresh_board_info()

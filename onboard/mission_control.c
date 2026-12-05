@@ -29,11 +29,20 @@ static float wrap_deg(float d)
     return d;
 }
 
+static float resolve_search_altitude(const MissionConfig *cfg)
+{
+    if (cfg && isfinite(cfg->search_altitude_m) && cfg->search_altitude_m >= 0.25f)
+        return clipf(cfg->search_altitude_m, 0.25f, 3.00f);
+    float base = cfg ? cfg->takeoff_altitude_m : 1.00f;
+    return fmaxf(0.65f, base - 0.16f);
+}
+
 void mission_config_default(MissionConfig *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
     cfg->takeoff_altitude_m = 1.00f;
+    cfg->search_altitude_m = 0.0f;     /* 0 = auto max(0.65, takeoff_altitude - 0.16) */
     cfg->min_attack_height_m = 0.48f;    /* Safe clearance over low stands while still attacking mid-climb */
     cfg->approach_speed_m_s = 1.55f;     /* Target center of 1.0..2.0 m/s */
     cfg->ram_speed_m_s = 1.55f;
@@ -66,7 +75,7 @@ void mission_reset(MissionController *mc, const MissionConfig *cfg)
     mc->state = MISSION_IDLE;
     mc->reason = "idle";
     mc->height_target_m = kept.takeoff_altitude_m;
-    mc->search_altitude_m = kept.takeoff_altitude_m;
+    mc->search_altitude_m = resolve_search_altitude(&kept);
     mc->last_target_z_m = kept.takeoff_altitude_m;
     mc->drag_c1_est = DRAG_C1_NOMINAL;
     mc->thrust_n = 0.0f;
@@ -707,8 +716,10 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 mc->vis_vel_valid = 0;
                 enter_state(mc, MISSION_APPROACH, now_ms, "airborne_target_locked");
             } else {
-                mc->height_target_m = clipf(mc->height_m, 0.72f, mc->cfg.takeoff_altitude_m);
-                mc->search_altitude_m = fmaxf(0.68f, mc->cfg.takeoff_altitude_m - 0.16f);
+                mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
+                mc->height_target_m = (mc->cfg.search_altitude_m >= 0.25f)
+                    ? mc->search_altitude_m
+                    : clipf(mc->height_m, 0.72f, mc->cfg.takeoff_altitude_m);
                 if (vis.present) {
                     mc->search_paused = 1;
                     mc->search_pause_since_ms = now_ms;
@@ -835,7 +846,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             } else {
                 mc->height_target_m = mc->cfg.takeoff_altitude_m;
                 /* Slightly below nominal 1.0 m target keeps target comfortably inside +14 deg camera VFOV */
-                mc->search_altitude_m = fmaxf(0.65f, mc->cfg.takeoff_altitude_m - 0.16f);
+                mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
                 mc->yaw_target_deg = msp->yaw_deg;
                 mc->hold_pos_north_m = 0.0f;
                 mc->hold_pos_east_m = 0.0f;
@@ -904,7 +915,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             mc->search_paused = 0;
         }
 
-        if (!mc->search_paused) {
+        if (!mc->search_paused && mc->cfg.search_yaw_rate_deg_s > 0.0f) {
             /* Gentle 50 deg/s when optical flow is active (sharp flow & low yaw torque);
              * brisker 68 deg/s when totally blind on a dark floor to spot target before drifting. */
             float yaw_deg_s = mc->flow_valid ? mc->cfg.search_yaw_rate_deg_s :
@@ -914,11 +925,15 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             mc->search_swept_deg += dyaw;
             if (mc->search_swept_deg >= 370.0f) {
                 mc->search_swept_deg = 0.0f;
-                mc->search_altitude_m = (mc->search_altitude_m > 0.90f) ? 0.65f :
-                                        (mc->search_altitude_m < 0.75f) ? 0.84f : 1.05f;
+                if (mc->cfg.search_altitude_m >= 0.25f) {
+                    mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
+                } else {
+                    mc->search_altitude_m = (mc->search_altitude_m > 0.90f) ? 0.65f :
+                                            (mc->search_altitude_m < 0.75f) ? 0.84f : 1.05f;
+                }
             }
         }
-        float search_z = mc->search_altitude_m > 0.4f ? mc->search_altitude_m : mc->cfg.takeoff_altitude_m;
+        float search_z = mc->search_altitude_m >= 0.25f ? mc->search_altitude_m : mc->cfg.takeoff_altitude_m;
         float target_vz = clipf(2.0f * (search_z - mc->height_m), -0.55f, 0.65f);
         float thrust = compute_vertical_thrust(mc, msp, target_vz, vertical_cos, step_dt, 1);
 
@@ -1089,7 +1104,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             mc->hold_pos_north_m = 0.0f;
             mc->hold_pos_east_m = 0.0f;
             mc->yaw_target_deg = msp->yaw_deg;
-            mc->search_altitude_m = mc->cfg.takeoff_altitude_m;
+            mc->search_altitude_m = (mc->cfg.search_altitude_m >= 0.25f)
+                ? resolve_search_altitude(&mc->cfg)
+                : mc->cfg.takeoff_altitude_m;
             mc->search_paused = 0;
             mc->search_swept_deg = 0.0f;
             if (vis.stable && vis.range_m >= 0.90f) {
@@ -1551,7 +1568,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             mc->hold_pos_north_m = 0.0f;
             mc->hold_pos_east_m = 0.0f;
             mc->yaw_target_deg = msp->yaw_deg;
-            mc->search_altitude_m = fmaxf(0.65f, mc->cfg.takeoff_altitude_m - 0.16f);
+            mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
             mc->search_paused = 0;
             enter_state(mc, MISSION_SEARCH, now_ms, "approach_target_lost_search");
             float thrust = compute_vertical_thrust(mc, msp, 0.0f, vertical_cos, step_dt, 0);

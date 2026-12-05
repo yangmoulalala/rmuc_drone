@@ -86,8 +86,18 @@ typedef struct {
     float fx,fy,cx,cy;
     const char *camera_model_path;
     int mission_mode;
+    float hold_altitude_m;
+    float mission_takeoff_alt_m;
     float mission_speed_m_s;
+    float mission_search_yaw_deg_s;
+    int has_mission_search_yaw;
+    float mission_retreat_dist_m;
+    float mission_retreat_speed_m_s;
     float mission_low_battery_v;
+    float mission_impact_g;
+    int mission_max_turtle;
+    int has_mission_max_turtle;
+    int mission_use_s55;
 } Options;
 
 enum { OUTPUT_SHADOW = 0, OUTPUT_NEUTRAL = 1, OUTPUT_POLICY = 2 };
@@ -445,14 +455,48 @@ static int parse_options(int argc, char **argv, Options *opt)
         else if (!strcmp(argv[i], "--target-height") && i + 1 < argc) opt->target_height_m = strtof(argv[++i], NULL);
         else if (!strcmp(argv[i], "--lamp-length") && i + 1 < argc) opt->lamp_length_m = strtof(argv[++i], NULL);
         else if (!strcmp(argv[i], "--mission")) opt->mission_mode = 1;
+        else if (!strcmp(argv[i], "--hold-altitude") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->hold_altitude_m) ||
+                opt->hold_altitude_m < 0.0f ||
+                (opt->hold_altitude_m > 0.0f && opt->hold_altitude_m < 0.25f) ||
+                opt->hold_altitude_m > 3.0f) return -1;
+        }
+        else if (!strcmp(argv[i], "--mission-takeoff-alt") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_takeoff_alt_m) ||
+                opt->mission_takeoff_alt_m < 0.35f || opt->mission_takeoff_alt_m > 3.0f) return -1;
+        }
         else if (!strcmp(argv[i], "--mission-speed") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_speed_m_s) ||
-                opt->mission_speed_m_s < 1.0f || opt->mission_speed_m_s > 2.0f) return -1;
+                opt->mission_speed_m_s < 0.8f || opt->mission_speed_m_s > 2.5f) return -1;
+        }
+        else if (!strcmp(argv[i], "--mission-search-yaw") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_search_yaw_deg_s) ||
+                opt->mission_search_yaw_deg_s < 0.0f || opt->mission_search_yaw_deg_s > 120.0f) return -1;
+            opt->has_mission_search_yaw = 1;
+        }
+        else if (!strcmp(argv[i], "--mission-retreat-dist") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_retreat_dist_m) ||
+                opt->mission_retreat_dist_m < 0.5f || opt->mission_retreat_dist_m > 3.5f) return -1;
+        }
+        else if (!strcmp(argv[i], "--mission-retreat-speed") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_retreat_speed_m_s) ||
+                opt->mission_retreat_speed_m_s < 0.3f || opt->mission_retreat_speed_m_s > 1.8f) return -1;
         }
         else if (!strcmp(argv[i], "--mission-low-battery") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_low_battery_v) ||
                 opt->mission_low_battery_v < 2.8f || opt->mission_low_battery_v > 4.2f) return -1;
         }
+        else if (!strcmp(argv[i], "--mission-impact-g") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_impact_g) ||
+                opt->mission_impact_g < 0.8f || opt->mission_impact_g > 8.0f) return -1;
+        }
+        else if (!strcmp(argv[i], "--mission-max-turtle") && i + 1 < argc) {
+            char *end; unsigned long val = strtoul(argv[++i], &end, 10);
+            if (*argv[i] == '-' || *end || val > 6) return -1;
+            opt->mission_max_turtle = (int)val;
+            opt->has_mission_max_turtle = 1;
+        }
+        else if (!strcmp(argv[i], "--mission-use-s55")) opt->mission_use_s55 = 1;
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) {
             const char *mode = argv[++i];
             if (!strcmp(mode, "shadow")) opt->output_mode = OUTPUT_SHADOW;
@@ -627,12 +671,28 @@ int main(int argc, char **argv)
     {
         MissionConfig mcfg;
         mission_config_default(&mcfg);
+        if (opt.mission_takeoff_alt_m > 0.0f)
+            mcfg.takeoff_altitude_m = opt.mission_takeoff_alt_m;
+        if (opt.hold_altitude_m >= 0.25f)
+            mcfg.search_altitude_m = opt.hold_altitude_m;
         if (opt.mission_speed_m_s > 0.0f) {
             mcfg.approach_speed_m_s = opt.mission_speed_m_s;
             mcfg.ram_speed_m_s = opt.mission_speed_m_s;
         }
+        if (opt.has_mission_search_yaw)
+            mcfg.search_yaw_rate_deg_s = opt.mission_search_yaw_deg_s;
+        if (opt.mission_retreat_dist_m > 0.0f)
+            mcfg.hit_retreat_dist_m = opt.mission_retreat_dist_m;
+        if (opt.mission_retreat_speed_m_s > 0.0f)
+            mcfg.retreat_speed_m_s = opt.mission_retreat_speed_m_s;
         if (opt.mission_low_battery_v > 0.0f)
             mcfg.low_battery_volts = opt.mission_low_battery_v;
+        if (opt.mission_impact_g > 0.0f)
+            mcfg.impact_fwd_decel_g = opt.mission_impact_g;
+        if (opt.has_mission_max_turtle)
+            mcfg.max_turtle_attempts = (unsigned)opt.mission_max_turtle;
+        if (opt.mission_use_s55)
+            mcfg.use_s55_approach = 1;
         mission_reset(&mission_ctrl, &mcfg);
     }
     if (policy_observation_dim() != TEMPORAL_ENCODED_DIM) {
@@ -1161,9 +1221,13 @@ int main(int argc, char **argv)
                 flight_safety_reset(&safety);
             int visual_wait_leveling=0;
             if (hold_eligible && hold_request==1) {
+                int was_hold_active = position_hold.active;
                 if (!position_hold_step_prefiltered(&position_hold,&hold_prefilter,&mtf_sample,
                                                     monotonic_ms(),&msp,opt.mtf_alignment,
                                                     opt.mtf_rotation_deg,hold_rates)) {
+                    if (!was_hold_active && position_hold.active &&
+                        !position_hold.landing_active && opt.hold_altitude_m >= 0.25f)
+                        position_hold.height_target_m = opt.hold_altitude_m;
                     if(camera_fault_latched)
                         position_hold_request_landing(&position_hold,hold_now_ms,"camera_fault_landing");
                     hold_action[0]=2.0f*position_hold.thrust_n/FLIGHT_MAX_THRUST_N-1.0f;

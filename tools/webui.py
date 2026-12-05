@@ -27,11 +27,76 @@ if str(ROOT) not in sys.path:
 from sim.drone_profile import DEFAULT_PROFILE_PATH  # noqa: E402
 from sim.rmuc2027_map import DEFAULT_OUT_DIR  # noqa: E402
 from sim.rmuc2027_sim import RMUC2027SimConfig  # noqa: E402
-from tools.real_backend import RealDroneManager  # noqa: E402
-from tools.sim_backend import SimManager, default_waypoints_for_preset, run_headless_sim  # noqa: E402
+from tools.real_backend import (  # noqa: E402
+    DEFAULT_RUNTIME_PARAMS,
+    RealDroneManager,
+    normalize_runtime_params,
+)
+from tools.sim_backend import (  # noqa: E402
+    SimManager,
+    _apply_runtime_params_to_cfg,
+    default_waypoints_for_preset,
+    run_headless_sim,
+)
 
 UI_HTML_PATH = ROOT / "tools" / "webui.html"
 THREE_JS_PATH = ROOT / "tools" / "vendor" / "three.min.js"
+RUNTIME_PARAMS_PATH = ROOT / "cfg" / "runtime-params.json"
+
+
+class UnifiedParamsStore:
+    """Single source of truth for program parameters shared by Real Drone & 3D Sim."""
+
+    def __init__(self, path: Path = RUNTIME_PARAMS_PATH) -> None:
+        self.path = path
+        self._data = self._load()
+
+    def _default(self) -> dict[str, Any]:
+        return {
+            "camera_mode": "raw10",
+            "mission_enabled": True,
+            "runtime_params": dict(DEFAULT_RUNTIME_PARAMS),
+        }
+
+    def _normalize(self, raw: dict[str, Any]) -> dict[str, Any]:
+        base = self._default()
+        cam = str(raw.get("camera_mode", base["camera_mode"])).strip()
+        if cam not in ("raw10", "nv12"):
+            cam = "raw10"
+        mission_en = bool(raw.get("mission_enabled", base["mission_enabled"]))
+        rp_in = raw.get("runtime_params") if isinstance(raw.get("runtime_params"), dict) else raw
+        rp = normalize_runtime_params(rp_in)
+        return {
+            "camera_mode": cam,
+            "mission_enabled": mission_en,
+            "runtime_params": rp,
+        }
+
+    def _load(self) -> dict[str, Any]:
+        if self.path.is_file():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return self._normalize(raw)
+            except Exception:
+                pass
+        return self._default()
+
+    def get(self) -> dict[str, Any]:
+        return {
+            "camera_mode": self._data["camera_mode"],
+            "mission_enabled": self._data["mission_enabled"],
+            "runtime_params": dict(self._data["runtime_params"]),
+        }
+
+    def save(self, raw: dict[str, Any]) -> dict[str, Any]:
+        norm = self._normalize(raw)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+        self._data = norm
+        return self.get()
 
 
 def _detect_wsl_ip() -> str | None:
@@ -52,6 +117,7 @@ def make_handler(
     sim_mgr: SimManager,
     web_glb_path: Path,
     real_mgr: RealDroneManager,
+    params_store: UnifiedParamsStore,
 ):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -90,6 +156,17 @@ def make_handler(
                 else:
                     self._send_bytes(b"GLB not found", "text/plain", status=404)
 
+            # ── Unified Program Parameters ───────────────────────────────────
+            elif path == "/api/params":
+                p = params_store.get()
+                bc = real_mgr.board_config or {}
+                self._send_json({
+                    **p,
+                    "sim_running": sim_mgr.is_running(),
+                    "real_connected": bool(real_mgr.connected),
+                    "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                })
+
             # ── Simulation Endpoints (On-Demand) ─────────────────────────────
             elif path == "/api/sim/status":
                 self._send_json(sim_mgr.get_status())
@@ -99,32 +176,17 @@ def make_handler(
                 meta["sim_status"] = st["status"]
                 self._send_json(meta)
             elif path == "/api/state":
-                runner = sim_mgr.get_runner()
-                if runner is None:
-                    self._send_json({"sim_status": sim_mgr.get_status()["status"]})
-                    return
-                with runner.lock:
-                    data = json.dumps(runner.latest_state, ensure_ascii=False).encode("utf-8")
-                self._send_bytes(data, "application/json")
+                self._send_json(sim_mgr.get_state())
             elif path == "/api/trajectory":
-                runner = sim_mgr.get_runner()
-                if runner is None:
-                    self._send_json({"points": []})
-                    return
-                with runner.lock:
-                    data = json.dumps({"points": runner.latest_traj}).encode("utf-8")
-                self._send_bytes(data, "application/json")
+                self._send_json({"points": sim_mgr.get_trajectory()})
             elif path == "/fpv.jpg":
-                runner = sim_mgr.get_runner()
-                if runner is None:
+                if not sim_mgr.is_running():
                     self._send_bytes(b"", "image/jpeg", status=503)
                     return
-                with runner.lock:
-                    jpg = runner.latest_jpg
+                _, jpg = sim_mgr.get_latest_jpg()
                 self._send_bytes(jpg, "image/jpeg")
             elif path == "/mjpeg":
-                runner = sim_mgr.get_runner()
-                if runner is None:
+                if not sim_mgr.is_running():
                     self._send_bytes(b"Simulation not running", "text/plain", status=503)
                     return
                 self.send_response(HTTPStatus.OK)
@@ -133,10 +195,8 @@ def make_handler(
                 self.end_headers()
                 last_seq = -1
                 try:
-                    while not runner.stop_ev.is_set():
-                        with runner.lock:
-                            seq = runner.frame_seq
-                            jpg = runner.latest_jpg
+                    while sim_mgr.is_running():
+                        seq, jpg = sim_mgr.get_latest_jpg()
                         if seq != last_seq and jpg:
                             last_seq = seq
                             self.wfile.write(
@@ -206,6 +266,58 @@ def make_handler(
                 body = self._read_json()
             except Exception:
                 self._send_json({"ok": False, "error": "invalid json"}, status=400)
+                return
+
+            # ── Unified Program Parameters ───────────────────────────────────
+            if path == "/api/params":
+                try:
+                    saved = params_store.save(body)
+                    sim_applied = sim_mgr.send_cmd({"action": "set_params", "runtime_params": saved["runtime_params"]})
+                    board_synced = False
+                    board_info = None
+                    if body.get("sync_board"):
+                        board_info = real_mgr.update_board_config({
+                            "camera_mode": saved["camera_mode"],
+                            "mission_enabled": saved["mission_enabled"],
+                            "runtime_params": saved["runtime_params"],
+                            "restart_policy": bool(body.get("restart_policy", False)),
+                        })
+                        board_synced = True
+                    bc = (board_info or {}).get("board_config") or real_mgr.board_config or {}
+                    self._send_json({
+                        "ok": True,
+                        **saved,
+                        "sim_applied": sim_applied,
+                        "sim_running": sim_mgr.is_running(),
+                        "real_connected": bool(real_mgr.connected),
+                        "board_synced": board_synced,
+                        "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                    })
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
+            if path == "/api/params/pull_board":
+                try:
+                    info = real_mgr.refresh_board_info()
+                    bc = info.get("board_config") or {}
+                    mm = bc.get("mission_mode") or {}
+                    saved = params_store.save({
+                        "camera_mode": bc.get("camera_mode", "raw10"),
+                        "mission_enabled": bool(mm.get("enabled", True)),
+                        "runtime_params": bc.get("runtime_params") or {},
+                    })
+                    sim_applied = sim_mgr.send_cmd({"action": "set_params", "runtime_params": saved["runtime_params"]})
+                    self._send_json({
+                        "ok": True,
+                        **saved,
+                        "sim_applied": sim_applied,
+                        "sim_running": sim_mgr.is_running(),
+                        "real_connected": bool(real_mgr.connected),
+                        "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                    })
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
             # ── Simulation Control ───────────────────────────────────────────
@@ -333,9 +445,11 @@ def main() -> None:
         return
 
     web_glb = DEFAULT_OUT_DIR / "rmuc2027_arena_web.glb"
+    params_store = UnifiedParamsStore()
+    _apply_runtime_params_to_cfg(cfg, params_store.get())
     sim_mgr = SimManager(cfg, use_pilot_transit=not args.no_pilot_transit)
     real_mgr = RealDroneManager()
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr))
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr, params_store))
 
     wsl_ip = _detect_wsl_ip()
     print("============================================================", flush=True)

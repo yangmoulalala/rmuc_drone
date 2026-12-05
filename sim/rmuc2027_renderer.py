@@ -1,4 +1,4 @@
-"""GPU-accelerated SC3336 640x480 camera renderer for the RMUC 2027 3D arena.
+"""GPU-accelerated SC3336 wide-FOV camera renderer for the RMUC 2027 3D arena.
 
 Renders the actual RMUC2027 STEP-derived arena mesh with:
   - Full 41-material PBR shading + directional/hemisphere arena lighting
@@ -288,10 +288,23 @@ class RMUC2027CameraRenderer:
         self.red_sign_x = 1.0
 
         # Supersampled wider internal pinhole buffer (preserves thin LED cores at 2..6 m + sharp anti-aliasing)
-        self.pin_w = 1440
+        # Dynamically fit all unprojected corner/edge rays so wide-FOV & anisotropic modes (e.g. 800x424) never clip.
+        self.pin_w = 1600
         self.pin_h = 1080
-        self.pin_fx = self.fx * 1.38
-        self.pin_fy = self.fy * 1.38
+        border_pts = [
+            (0.5, 0.5), (self.width - 0.5, 0.5), (0.5, self.height - 0.5), (self.width - 0.5, self.height - 0.5),
+            (self.width * 0.5, 0.5), (self.width * 0.5, self.height - 0.5),
+            (0.5, self.height * 0.5), (self.width - 0.5, self.height * 0.5),
+        ]
+        max_xn = max(abs(_unproject_opencv_pixel(px, py, self.fx, self.fy, self.cx, self.cy, self.dist)[0]) for px, py in border_pts)
+        max_yn = max(abs(_unproject_opencv_pixel(px, py, self.fx, self.fy, self.cx, self.cy, self.dist)[1]) for px, py in border_pts)
+        pin_f = min(
+            max(self.fx, self.fy) * 1.38,
+            (self.pin_w * 0.48) / max(0.1, max_xn),
+            (self.pin_h * 0.48) / max(0.1, max_yn),
+        )
+        self.pin_fx = pin_f
+        self.pin_fy = pin_f
         self.pin_cx = self.pin_w * 0.5
         self.pin_cy = self.pin_h * 0.5
 
@@ -344,7 +357,7 @@ class RMUC2027CameraRenderer:
         self.vao_blur = self.ctx.vertex_array(self.prog_blur, [(self.vbo_quad, "2f", "in_xy")])
         self.vao_distort = self.ctx.vertex_array(self.prog_distort, [(self.vbo_quad, "2f", "in_xy")])
 
-        # Framebuffers: scene + glow (pin_w x pin_h), ping-pong blur, final distorted output (640x480)
+        # Framebuffers: scene + glow (pin_w x pin_h), ping-pong blur, final distorted output (width x height)
         self.tex_scene = self.ctx.texture((self.pin_w, self.pin_h), 4)
         self.tex_glow_a = self.ctx.texture((self.pin_w, self.pin_h), 4)
         self.tex_glow_b = self.ctx.texture((self.pin_w, self.pin_h), 4)
@@ -428,7 +441,7 @@ class RMUC2027CameraRenderer:
         motion_blur_px: float = 0.0,
         rng: np.random.Generator | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Render distorted 640x480 RGB image + exact NV12 buffer."""
+        """Render distorted SC3336 RGB image + exact NV12 buffer."""
         mvp = self._compute_mvp(p_body, R_bw)
 
         # Pass 1: Render 3D RMUC2027 scene + emissive LED mask

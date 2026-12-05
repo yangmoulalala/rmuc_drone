@@ -32,3 +32,20 @@ if [ "${DRONE_MISSION:-0}" = "1" ] || [ -e /oem/drone/mission_mode ]; then
         if [ -n "${mission_low_bat:-}" ]; then set -- "$@" --mission-low-battery "$mission_low_bat"; fi
     fi
 fi
+if [ -r /oem/drone/runtime_params ]; then
+    while IFS='=' read -r param_k param_v; do
+        case "$param_k" in
+            ''|'#'*) continue ;;
+            hold_altitude) [ -n "${param_v:-}" ] && set -- "$@" --hold-altitude "$param_v" ;;
+            takeoff_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-takeoff-alt "$param_v" ;;
+            approach_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-speed "$param_v" ;;
+            search_yaw_rate) [ -n "${param_v:-}" ] && set -- "$@" --mission-search-yaw "$param_v" ;;
+            retreat_dist) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-dist "$param_v" ;;
+            retreat_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-speed "$param_v" ;;
+            low_battery) [ -n "${param_v:-}" ] && set -- "$@" --mission-low-battery "$param_v" ;;
+            impact_g) [ -n "${param_v:-}" ] && set -- "$@" --mission-impact-g "$param_v" ;;
+            max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --mission-max-turtle "$param_v" ;;
+            use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
+        esac
+    done < /oem/drone/runtime_params
+fi

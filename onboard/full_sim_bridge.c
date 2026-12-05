@@ -141,6 +141,7 @@ typedef struct {
     float last_valid_uv[2];
     uint64_t last_hold_search_ms;
     float hold_swept_deg;
+    float hold_altitude_m;
     float last_sent_action[4];
 } FullSimCtrlCtx;
 
@@ -255,6 +256,66 @@ void *full_sim_ctrl_create(int mode, float approach_speed_m_s, float low_battery
 void full_sim_ctrl_destroy(void *ptr)
 {
     free(ptr);
+}
+
+void full_sim_ctrl_set_params(
+    void *ptr,
+    float hold_altitude_m,
+    float takeoff_altitude_m,
+    float approach_speed_m_s,
+    float search_yaw_rate_deg_s,
+    float hit_retreat_dist_m,
+    float retreat_speed_m_s,
+    float low_battery_volts,
+    float impact_fwd_decel_g,
+    int max_turtle_attempts,
+    int use_s55_approach)
+{
+    FullSimCtrlCtx *h = (FullSimCtrlCtx *)ptr;
+    if (!h) return;
+    MissionConfig cfg = h->mc.cfg;
+    if (isfinite(hold_altitude_m)) {
+        if (hold_altitude_m >= 0.25f && hold_altitude_m <= 3.0f) {
+            h->hold_altitude_m = hold_altitude_m;
+            cfg.search_altitude_m = hold_altitude_m;
+        } else if (hold_altitude_m <= 0.0f) {
+            h->hold_altitude_m = 0.0f;
+            cfg.search_altitude_m = 0.0f;
+        }
+    }
+    if (isfinite(takeoff_altitude_m) && takeoff_altitude_m >= 0.35f && takeoff_altitude_m <= 3.0f)
+        cfg.takeoff_altitude_m = takeoff_altitude_m;
+    if (isfinite(approach_speed_m_s) && approach_speed_m_s >= 0.8f && approach_speed_m_s <= 2.5f) {
+        cfg.approach_speed_m_s = approach_speed_m_s;
+        cfg.ram_speed_m_s = approach_speed_m_s;
+    }
+    if (isfinite(search_yaw_rate_deg_s) && search_yaw_rate_deg_s >= 0.0f && search_yaw_rate_deg_s <= 120.0f)
+        cfg.search_yaw_rate_deg_s = search_yaw_rate_deg_s;
+    if (isfinite(hit_retreat_dist_m) && hit_retreat_dist_m >= 0.5f && hit_retreat_dist_m <= 3.5f)
+        cfg.hit_retreat_dist_m = hit_retreat_dist_m;
+    if (isfinite(retreat_speed_m_s) && retreat_speed_m_s >= 0.3f && retreat_speed_m_s <= 1.8f)
+        cfg.retreat_speed_m_s = retreat_speed_m_s;
+    if (isfinite(low_battery_volts) && low_battery_volts >= 2.8f && low_battery_volts <= 4.2f)
+        cfg.low_battery_volts = low_battery_volts;
+    if (isfinite(impact_fwd_decel_g) && impact_fwd_decel_g >= 0.8f && impact_fwd_decel_g <= 8.0f)
+        cfg.impact_fwd_decel_g = impact_fwd_decel_g;
+    if (max_turtle_attempts >= 0 && max_turtle_attempts <= 6)
+        cfg.max_turtle_attempts = (unsigned)max_turtle_attempts;
+    if (use_s55_approach >= 0)
+        cfg.use_s55_approach = use_s55_approach ? 1 : 0;
+
+    h->mc.cfg = cfg;
+    if (h->mc.state == MISSION_IDLE) {
+        h->mc.height_target_m = cfg.takeoff_altitude_m;
+        h->mc.search_altitude_m = (cfg.search_altitude_m >= 0.25f)
+            ? cfg.search_altitude_m
+            : fmaxf(0.65f, cfg.takeoff_altitude_m - 0.16f);
+    } else if (h->mc.state == MISSION_SEARCH && cfg.search_altitude_m >= 0.25f) {
+        h->mc.search_altitude_m = cfg.search_altitude_m;
+    }
+    if (h->hold.active && !h->hold.landing_active && h->hold_altitude_m >= 0.25f) {
+        h->hold.height_target_m = h->hold_altitude_m;
+    }
 }
 
 int full_sim_ctrl_step(
@@ -604,23 +665,31 @@ int full_sim_ctrl_step(
                     h->hold.position_north_m -= 0.65f * cosf(yr) * hold_dt;
                     h->hold.position_east_m -= 0.65f * sinf(yr) * hold_dt;
                 }
-            } else if (h->guard.have_valid && vision_loss_ms >= 450) {
+            } else if (h->guard.have_valid && vision_loss_ms >= 450 && h->mc.cfg.search_yaw_rate_deg_s > 0.0f) {
                 /* Target was previously tracked and slipped out of FOV: sweep yaw toward last bearing */
                 float dir = (h->last_valid_uv[0] >= 0.0f) ? 1.0f : -1.0f;
-                float dyaw = dir * 42.0f * hold_dt;
+                float yaw_spd = fminf(120.0f, fmaxf(10.0f, h->mc.cfg.search_yaw_rate_deg_s));
+                float dyaw = dir * yaw_spd * hold_dt;
                 h->hold.yaw_hold_deg += dyaw;
                 while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
                 while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
                 h->hold_swept_deg += fabsf(dyaw);
                 if (h->hold_swept_deg >= 370.0f) {
                     h->hold_swept_deg = 0.0f;
-                    h->hold.height_target_m = (h->hold.height_target_m < 0.68f) ? 0.82f : 0.62f;
+                    if (h->hold_altitude_m >= 0.25f)
+                        h->hold.height_target_m = h->hold_altitude_m;
+                    else
+                        h->hold.height_target_m = (h->hold.height_target_m < 0.68f) ? 0.82f : 0.62f;
                 }
             }
         }
         float hold_rates[3] = {0.0f, 0.0f, 0.0f};
+        int was_hold_active = h->hold.active;
         if (position_hold_step_prefiltered(&h->hold, &h->prefilter, &h->mtf,
                                            now_ms, m, MTF02_CONFIGURED_ALIGNMENT, 0.0f, hold_rates) == 0) {
+            if (!was_hold_active && h->hold.active && !h->hold.landing_active &&
+                h->hold_altitude_m >= 0.25f)
+                h->hold.height_target_m = h->hold_altitude_m;
             if (camera_fault)
                 position_hold_request_landing(&h->hold, now_ms, "camera_fault_landing");
             float hold_action[4];
