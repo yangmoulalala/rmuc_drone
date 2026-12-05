@@ -1,60 +1,43 @@
-"""Interactive 3D Arena + FPV Web Cockpit & Headless CLI for RMUC 2027 Simulation.
+"""On-demand RMUC 2027 3D Simulation backend manager and headless CLI runner.
 
-Usage (from WSL /home/yang/drone):
-  # Launch live interactive 3D Arena + SC3336 FPV + C-Vision Web Cockpit:
-  .venv/bin/python -m tools.rmuc2027_sim_server --port 8770
-
-  # Run headless end-to-end verification across presets & modes:
-  .venv/bin/python -m tools.rmuc2027_sim_server --headless --preset cross_arena_pad2_to_base_plus_x --duration 28
+Simulation (MuJoCo + OpenGL GPU camera + onboard C mission/policy loop) is NOT
+started at web server boot; instead SimManager starts and stops SimRunnerThread
+on demand when requested from the Web UI.
 """
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import queue
-import socket
-import subprocess
-import sys
 import threading
 import time
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import cv2
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from sim.drone_profile import DEFAULT_PROFILE_PATH  # noqa: E402
-from sim.rmuc2027_map import DEFAULT_OUT_DIR  # noqa: E402
-from sim.rmuc2027_sim import RMUC2027Session, RMUC2027SimConfig, RMUC2027World  # noqa: E402
-
-UI_HTML_PATH = ROOT / "tools" / "rmuc2027_sim_ui.html"
-THREE_JS_PATH = ROOT / "tools" / "vendor" / "three.min.js"
+from sim.drone_profile import DEFAULT_PROFILE_PATH
+from sim.rmuc2027_sim import RMUC2027Session, RMUC2027SimConfig, RMUC2027World
 
 # Default pilot bypass-tower transit waypoints for cross-arena Pad2 -> +X Base (12.5m)
 CROSS_ARENA_TRANSIT_WAYPOINTS = [
     (-1.03, -2.65, 2.05),  # Step off Pad 2 south of the central tower
     (2.60, -2.55, 1.45),   # Clear the central tower & descend to arena corridor
-    (8.35, 0.00, 0.78),    # Line up 3.1 m in front of +X Base upper armor -> AUX2 handover!
+    (8.85, 0.00, 0.80),    # Line up 2.6 m in front of +X Base upper armor -> AUX2 handover!
 ]
 
 SAME_SIDE_PAD1_TRANSIT_WAYPOINTS = [
     (2.60, 1.00, 1.55),
-    (8.35, 0.00, 0.78),
+    (8.85, 0.00, 0.80),
 ]
 
 SAME_SIDE_PAD2_MINUS_X_WAYPOINTS = [
     (-2.60, -1.00, 1.55),
-    (-8.35, 0.00, 0.78),
+    (-8.85, 0.00, 0.80),
 ]
 
 
-def _default_waypoints_for_preset(preset: str, enable_transit: bool) -> list[tuple[float, float, float]]:
+def default_waypoints_for_preset(preset: str, enable_transit: bool) -> list[tuple[float, float, float]]:
     if not enable_transit:
         return []
     if preset == "cross_arena_pad2_to_base_plus_x":
@@ -108,6 +91,9 @@ class SimRunnerThread(threading.Thread):
                 self.frame_seq += 1
 
     def run(self) -> None:
+        os.environ.setdefault("DISPLAY", ":0")
+        os.environ.setdefault("MESA_D3D12_DEFAULT_ADAPTER_NAME", "NVIDIA")
+
         world: RMUC2027World | None = None
         sess: RMUC2027Session | None = None
         try:
@@ -117,7 +103,11 @@ class SimRunnerThread(threading.Thread):
                 add_vertical_boards=self.initial_cfg.add_vertical_boards,
             )
             self.meta = world.meta
-            sess = RMUC2027Session(world, self.initial_cfg)
+            cfg = self.initial_cfg
+            if cfg.control_mode == "s55_hold" and cfg.preset.startswith("midrange_") and cfg.spawn_pos is None:
+                p0 = world.meta["presets"][cfg.preset]["spawn_pos"]
+                cfg.spawn_pos = (p0[0], p0[1], max(0.0, p0[2] - 0.033) + 0.72)
+            sess = RMUC2027Session(world, cfg)
             sess.step()
             self._publish(sess, render_jpg=True)
         except Exception as exc:
@@ -130,7 +120,6 @@ class SimRunnerThread(threading.Thread):
         next_step_t = time.perf_counter()
         try:
             while not self.stop_ev.is_set():
-                # Process all queued UI commands
                 do_single_step = False
                 while True:
                     try:
@@ -172,11 +161,11 @@ class SimRunnerThread(threading.Thread):
                         add_boards = bool(cmd.get("add_vertical_boards", sess.cfg.add_vertical_boards))
                         use_s55_m = bool(cmd.get("use_s55_in_mission", sess.cfg.use_s55_in_mission))
                         randomize = bool(cmd.get("randomize", True))
-                        wps = _default_waypoints_for_preset(preset, self.use_pilot_transit)
+                        wps = default_waypoints_for_preset(preset, self.use_pilot_transit)
                         spawn_pos = None
                         if mode == "s55_hold" and preset.startswith("midrange_"):
                             p0 = world.meta["presets"][preset]["spawn_pos"]
-                            spawn_pos = (p0[0], p0[1], 0.72)  # Airborne start for position_hold + s55
+                            spawn_pos = (p0[0], p0[1], max(0.0, p0[2] - 0.033) + 0.72)
                         new_cfg = RMUC2027SimConfig(
                             preset=preset,
                             control_mode=mode,
@@ -230,7 +219,7 @@ class SimRunnerThread(threading.Thread):
                         sess.step()
                         period = sess.dt_ctrl / max(0.1, self.sim_speed)
                         next_step_t = max(now, next_step_t + period)
-                        do_jpg = do_single_step or (now - last_jpg_t >= 0.045)  # ~22 FPS FPV web stream
+                        do_jpg = do_single_step or (now - last_jpg_t >= 0.045)
                         if do_jpg:
                             last_jpg_t = now
                         self._publish(sess, render_jpg=do_jpg)
@@ -246,140 +235,115 @@ class SimRunnerThread(threading.Thread):
                 world.close()
 
 
-def _detect_wsl_ip() -> str | None:
-    try:
-        out = subprocess.check_output(["hostname", "-I"], text=True, timeout=2).strip()
-        for tok in out.split():
-            if "." in tok and not tok.startswith("127."):
-                return tok
-    except Exception:
-        pass
-    try:
-        return socket.gethostbyname(socket.gethostname())
-    except Exception:
-        return None
+class SimManager:
+    """Lazy on-demand lifecycle manager for the 3D simulation thread."""
+
+    def __init__(self, base_cfg: RMUC2027SimConfig, use_pilot_transit: bool = True) -> None:
+        self._lock = threading.RLock()
+        self.base_cfg = base_cfg
+        self.use_pilot_transit = use_pilot_transit
+        self._runner: SimRunnerThread | None = None
+        self._status = "stopped"  # stopped | starting | running | error
+        self._error = ""
+
+    def start(self, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+        overrides = overrides or {}
+        with self._lock:
+            if self._status in ("starting", "running") and self._runner is not None:
+                if overrides and self._status == "running":
+                    cmd = dict(overrides)
+                    cmd["action"] = "reconfigure"
+                    self._runner.send_cmd(cmd)
+                return self.get_status()
+
+            preset = str(overrides.get("preset", self.base_cfg.preset))
+            mode = str(overrides.get("control_mode", self.base_cfg.control_mode))
+            use_pilot = bool(overrides.get("use_pilot_transit", self.use_pilot_transit))
+            add_boards = bool(overrides.get("add_vertical_boards", self.base_cfg.add_vertical_boards))
+            use_s55_m = bool(overrides.get("use_s55_in_mission", self.base_cfg.use_s55_in_mission))
+            randomize = overrides.get("randomize", self.base_cfg.randomize)
+            wps = default_waypoints_for_preset(preset, use_pilot)
+
+            cfg = RMUC2027SimConfig(
+                preset=preset,
+                control_mode=mode,
+                use_s55_in_mission=use_s55_m,
+                add_vertical_boards=add_boards,
+                seed=self.base_cfg.seed,
+                profile_path=self.base_cfg.profile_path,
+                randomize=randomize,
+                pilot_waypoints=wps,
+                pilot_handover_on_vision=True,
+            )
+
+            runner = SimRunnerThread(cfg, use_pilot_transit=use_pilot)
+            self._runner = runner
+            self._status = "starting"
+            self._error = ""
+            runner.start()
+
+            def _watch_ready() -> None:
+                runner.ready_ev.wait()
+                with self._lock:
+                    if self._runner is not runner:
+                        return
+                    if runner.init_error is not None:
+                        self._status = "error"
+                        self._error = str(runner.init_error)
+                        self._runner = None
+                    elif not runner.stop_ev.is_set():
+                        self._status = "running"
+
+            threading.Thread(target=_watch_ready, daemon=True).start()
+            return self.get_status()
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            runner = self._runner
+            self._runner = None
+            self._status = "stopped"
+            self._error = ""
+        if runner is not None:
+            runner.stop_ev.set()
+            runner.join(timeout=5.0)
+        return self.get_status()
+
+    def get_runner(self) -> SimRunnerThread | None:
+        with self._lock:
+            return self._runner if self._status == "running" else None
+
+    def send_cmd(self, cmd: dict[str, Any]) -> bool:
+        runner = self.get_runner()
+        if runner is None:
+            return False
+        runner.send_cmd(cmd)
+        return True
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            meta = dict(self._runner.meta) if (self._status == "running" and self._runner is not None) else None
+            return {
+                "status": self._status,
+                "error": self._error,
+                "meta": meta,
+            }
 
 
-def make_handler(runner: SimRunnerThread, web_glb_path: Path):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args: Any) -> None:
-            return  # keep terminal clean
-
-        def _send_bytes(self, body: bytes, ctype: str, status: int = 200, cache: str | None = None) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            if cache:
-                self.send_header("Cache-Control", cache)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0]
-            if path == "/" or path == "/index.html":
-                self._send_bytes(UI_HTML_PATH.read_bytes(), "text/html; charset=utf-8")
-            elif path == "/vendor/three.min.js":
-                self._send_bytes(THREE_JS_PATH.read_bytes(), "application/javascript; charset=utf-8", cache="public, max-age=86400")
-            elif path == "/assets/rmuc2027_arena_web.glb":
-                self._send_bytes(web_glb_path.read_bytes(), "model/gltf-binary", cache="public, max-age=86400")
-            elif path == "/api/meta":
-                self._send_bytes(json.dumps(runner.meta, ensure_ascii=False).encode("utf-8"), "application/json")
-            elif path == "/api/state":
-                with runner.lock:
-                    data = json.dumps(runner.latest_state, ensure_ascii=False).encode("utf-8")
-                self._send_bytes(data, "application/json")
-            elif path == "/api/trajectory":
-                with runner.lock:
-                    data = json.dumps({"points": runner.latest_traj}).encode("utf-8")
-                self._send_bytes(data, "application/json")
-            elif path == "/fpv.jpg":
-                with runner.lock:
-                    jpg = runner.latest_jpg
-                self._send_bytes(jpg, "image/jpeg")
-            elif path == "/mjpeg":
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                last_seq = -1
-                try:
-                    while not runner.stop_ev.is_set():
-                        with runner.lock:
-                            seq = runner.frame_seq
-                            jpg = runner.latest_jpg
-                        if seq != last_seq and jpg:
-                            last_seq = seq
-                            self.wfile.write(
-                                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                + str(len(jpg)).encode("ascii")
-                                + b"\r\n\r\n"
-                                + jpg
-                                + b"\r\n"
-                            )
-                            self.wfile.flush()
-                        else:
-                            time.sleep(0.025)
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-            else:
-                self._send_bytes(b"Not found", "text/plain", status=404)
-
-        def do_POST(self) -> None:
-            path = self.path.split("?", 1)[0]
-            if path == "/api/control":
-                n = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(n) if n > 0 else b"{}"
-                try:
-                    cmd = json.loads(raw.decode("utf-8"))
-                except Exception:
-                    self._send_bytes(b'{"ok":false}', "application/json", status=400)
-                    return
-                runner.send_cmd(cmd)
-                self._send_bytes(b'{"ok":true}', "application/json")
-            else:
-                self._send_bytes(b"Not found", "text/plain", status=404)
-
-    return Handler
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description="RMUC 2027 3D Simulation Platform (Web Cockpit & Headless CLI)")
-    ap.add_argument("--port", type=int, default=8770, help="HTTP port for Web 3D/FPV cockpit")
-    ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_PATH, help="Drone hardware & randomization config JSON")
-    ap.add_argument("--no-randomize", action="store_true", help="Disable hardware & mounting domain randomization")
-    ap.add_argument("--seed", type=int, default=42, help="Random seed for hardware/mounting randomization")
-    ap.add_argument("--preset", type=str, default="cross_arena_pad2_to_base_plus_x", help="Initial scenario preset")
-    ap.add_argument("--mode", type=str, choices=["mission", "s55_hold"], default="mission", help="Onboard C control mode")
-    ap.add_argument("--no-pilot-transit", action="store_true", help="Pure autonomous on pad (no pilot tower-bypass transit)")
-    ap.add_argument("--cad-only-armor", action="store_true", help="Disable vertical 135x125mm target board overlay (raw CAD Base armor)")
-    ap.add_argument("--headless", action="store_true", help="Run headless verification without launching web server")
-    ap.add_argument("--duration", type=float, default=26.0, help="Headless simulation duration (s)")
-    ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path in headless mode")
-    args = ap.parse_args()
-
+def run_headless_sim(cfg: RMUC2027SimConfig, duration_s: float, out_path: Path | None = None) -> dict[str, Any]:
     os.environ.setdefault("DISPLAY", ":0")
     os.environ.setdefault("MESA_D3D12_DEFAULT_ADAPTER_NAME", "NVIDIA")
-
-    wps = _default_waypoints_for_preset(args.preset, not args.no_pilot_transit)
-    cfg = RMUC2027SimConfig(
-        preset=args.preset,
-        control_mode=args.mode,
-        add_vertical_boards=not args.cad_only_armor,
-        seed=args.seed,
-        profile_path=args.profile,
-        randomize=False if args.no_randomize else None,
-        pilot_waypoints=wps,
-        pilot_handover_on_vision=True,
+    world = RMUC2027World(
+        profile_path=cfg.profile_path or DEFAULT_PROFILE_PATH,
+        enable_gpu_camera=True,
+        add_vertical_boards=cfg.add_vertical_boards,
     )
-
-    if args.headless:
-        world = RMUC2027World(profile_path=args.profile, enable_gpu_camera=True, add_vertical_boards=cfg.add_vertical_boards)
-        if args.mode == "s55_hold" and args.preset.startswith("midrange_"):
-            p0 = world.meta["presets"][args.preset]["spawn_pos"]
-            cfg.spawn_pos = (p0[0], p0[1], 0.72)
-        sess = RMUC2027Session(world, cfg)
-        res = sess.run_headless(duration_s=args.duration)
-        print(json.dumps({
+    if cfg.control_mode == "s55_hold" and cfg.preset.startswith("midrange_"):
+        p0 = world.meta["presets"][cfg.preset]["spawn_pos"]
+        cfg.spawn_pos = (p0[0], p0[1], max(0.0, p0[2] - 0.033) + 0.72)
+    sess = RMUC2027Session(world, cfg)
+    try:
+        res = sess.run_headless(duration_s=duration_s)
+        summary = {
             "preset": res["preset"],
             "control_mode": res["control_mode"],
             "wall_s": res["wall_s"],
@@ -392,38 +356,12 @@ def main() -> None:
             "turtle_flips": res["turtle_flips"],
             "states_visited": res["states_visited"],
             "all_base_hits": res["all_base_hits"],
-        }, ensure_ascii=False, indent=2))
-        if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(res, ensure_ascii=False, indent=2))
+        }
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        return res
+    finally:
         sess.close()
         world.close()
-        return
-
-    web_glb = DEFAULT_OUT_DIR / "rmuc2027_arena_web.glb"
-    runner = SimRunnerThread(cfg, use_pilot_transit=not args.no_pilot_transit)
-    runner.start()
-    runner.ready_ev.wait()
-    if runner.init_error is not None:
-        raise runner.init_error
-
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(runner, web_glb))
-    wsl_ip = _detect_wsl_ip()
-    print("============================================================", flush=True)
-    print(" RMUC 2027 3D 无人机全流程仿真平台已启动", flush=True)
-    print(f"  WSL / 本机访问:      http://127.0.0.1:{args.port}/", flush=True)
-    if wsl_ip:
-        print(f"  Windows 浏览器直连:  http://{wsl_ip}:{args.port}/", flush=True)
-    print(f"  默认场景: {args.preset} | 模式: {args.mode}", flush=True)
-    print("============================================================", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        runner.stop_ev.set()
-        server.server_close()
-
-
-if __name__ == "__main__":
-    main()

@@ -4,8 +4,27 @@
 
 | 用途 | 命令 |
 |---|---|
-| RMUC2027 WebUI 仿真 | `.venv/bin/python -m tools.rmuc2027_sim_server --port 8770` |
-| 真机摄像头实时画面预览（共享策略画面） | `python3 tools/live_preview.py --port 8765 --every 8` |
-| 真机摄像头独立画面预览（无需飞控连接） | `python3 tools/live_preview.py --mode shadow --port 8765 --every 4` |
+| 统一 WebUI（真机操作台 + 按需 3D 仿真） | `.venv/bin/python -m tools.webui --port 8770` |
+| 命令行无头 3D 仿真验证 | `.venv/bin/python -m tools.webui --headless --preset cross_arena_pad2_to_base_plus_x --duration 26` |
+| 独立命令行真机摄像头预览（共享策略画面） | `python3 tools/live_preview.py --port 8765 --every 8` |
+| 独立命令行真机摄像头预览（无需飞控连接） | `python3 tools/live_preview.py --mode shadow --port 8765 --every 4` |
+
+## 模块结构
+
+- `webui.py`：统一 WebUI HTTP 入口，启动即用（不自动启动 3D 仿真，在页面按需启停）。
+- `webui.html`：前端控制台（顶部在「真机操作台」与「3D 仿真平台」间切换）。
+- `real_backend.py`：真机 SSH、实时画面、V4L2 调参、交互式标定与 `/oem/drone` 参数配置后端。
+- `sim_backend.py`：RMUC 2027 3D 仿真按需启停管理与 headless 评估后端。
+- `live_preview.py`：独立命令行真机摄像头预览工具。
+
+## WebUI 主要功能
+
+打开 `http://127.0.0.1:8770/` 后默认进入 **「真机操作台」**，可随时点击顶部 **「3D 仿真平台」** 切换并按需启动/停止仿真引擎：
+
+- **真机连接与实时画面**：单 SSH 复用连接，支持 `Viewer` 共享预览（不中断飞行策略）与 `Shadow` 独占预览（暂停常驻策略，退出自动恢复）；直接按板端相机原生分辨率传输显示，支持 180° 仅显示旋转与快照保存。
+- **相机传感器调参**：通过 `/dev/v4l-subdev2` 实时读写 SC3336 `exposure`、`analogue_gain`、`vertical_blanking`（不触碰运行中的 `/dev/video0`）。
+- **交互式棋盘格标定**：支持在实时视频画面上直接渲染识别出的棋盘格角点与连线；采集原生分辨率帧（暗图自动拉伸检测角点）、求解内参 `(fx, fy, cx, cy)` 与畸变 `(k1, k2, p1, p2, k3)`、执行与机载 `camera_model.c` 一致的单调性校验，并一键写入 `/oem/drone/camera_model_<mode>_<w>x<h>`（自动备份旧模型并本地归档至 `work/calibration/`，可选同步 `cfg/hardware-current.json`）。
+- **机载配置与灯条测距校验**：读写 `/oem/drone/camera_mode`、`/oem/drone/mission_mode`、安全启停/重启策略服务（解锁或接管时自动拦截），并支持输入实测真值距离实时计算灯条测距误差。
+- **按需 3D 仿真**：切换至「3D 仿真平台」后点击「启动 3D 仿真」或「应用并启动」即可初始化 MuJoCo + OpenGL + 机载 C 闭环仿真，用完可随时点击「停止仿真」释放资源。
 
 `--mode shadow` 会暂停常驻策略，由独立 `--output shadow` 进程采集并检测，退出后恢复原服务；默认 `--mode viewer` 共享画面，适合观察正在运行的策略。

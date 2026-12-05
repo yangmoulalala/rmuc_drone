@@ -26,7 +26,7 @@ drone/
 ├── sim/                 动力学、相机、专家、代价和执行器
 ├── onboard/             RV1103机载C、服务、当前部署模型与回归样本
 ├── cfg/                 当前硬件、部署与研究候选身份
-├── tools/               WebUI 仿真服务（rmuc2027_sim_server.py）与真机摄像头预览（live_preview.py）
+├── tools/               统一 WebUI（webui.py / webui.html / sim_backend.py / real_backend.py）与独立预览（live_preview.py）
 ├── docs/                当前契约、仿真、标定与视觉文档
 ├── firmware/betaflight/ BF固件补丁与构建入口
 ├── refer/               参考资料与场地 STEP 模型
@@ -40,7 +40,7 @@ drone/
 
 ```sh
 make -C onboard all test
-.venv/bin/python -m tools.rmuc2027_sim_server --port 8770
+.venv/bin/python -m tools.webui --port 8770
 python3 tools/live_preview.py --port 8765 --every 8
 ```
 
