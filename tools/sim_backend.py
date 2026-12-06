@@ -73,11 +73,11 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     if "approach_speed" in rp:
         v = _parse_opt_float(rp["approach_speed"])
         if v is not None:
-            cfg.approach_speed_m_s = max(0.8, min(2.5, v))
+            cfg.approach_speed_m_s = max(0.8, min(3.5, v))
     if "search_yaw_rate" in rp:
         v = _parse_opt_float(rp["search_yaw_rate"])
         if v is not None:
-            cfg.search_yaw_rate_deg_s = max(0.0, min(120.0, v))
+            cfg.search_yaw_rate_deg_s = max(0.0, min(160.0, v))
     if "retreat_dist" in rp:
         v = _parse_opt_float(rp["retreat_dist"])
         if v is not None:
@@ -85,7 +85,7 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     if "retreat_speed" in rp:
         v = _parse_opt_float(rp["retreat_speed"])
         if v is not None:
-            cfg.retreat_speed_m_s = max(0.3, min(1.8, v))
+            cfg.retreat_speed_m_s = max(0.3, min(2.2, v))
     if "low_battery" in rp:
         v = _parse_opt_float(rp["low_battery"])
         cfg.low_battery_volts = None if v is None else max(2.8, min(4.2, v))
@@ -328,7 +328,7 @@ def _sim_worker_main(
 class SimManager:
     """Lazy on-demand subprocess lifecycle manager for the 3D simulation."""
 
-    def __init__(self, base_cfg: RMUC2027SimConfig, use_pilot_transit: bool = True) -> None:
+    def __init__(self, base_cfg: RMUC2027SimConfig, use_pilot_transit: bool = False) -> None:
         self._lock = threading.RLock()
         self.base_cfg = base_cfg
         self.use_pilot_transit = use_pilot_transit
@@ -575,7 +575,9 @@ def run_headless_sim(cfg: RMUC2027SimConfig, duration_s: float, out_path: Path |
             "sim_fps": res["sim_fps"],
             "final_state": res["state"],
             "final_pos": res["pos"],
+            "first_hit_s": res["first_hit_s"],
             "base_hits_count": res["base_hits_count"],
+            "max_consecutive_hits": res["max_consecutive_hits"],
             "ctrl_impacts": res["ctrl_impacts"],
             "obstacle_hits_count": res["obstacle_hits_count"],
             "turtle_flips": res["turtle_flips"],

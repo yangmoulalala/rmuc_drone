@@ -255,6 +255,7 @@ class RMUC2027World:
                 hw_cfg_path=hw_cfg_path,
                 mesh_data=data,
                 add_vertical_boards=add_vertical_boards,
+                camera_cfg=sc,
             )
 
     def reload_profile(self, profile_path: Path | None = None) -> dict[str, Any]:
@@ -326,11 +327,11 @@ class RMUC2027SimConfig:
     spawn_pos: tuple[float, float, float] | None = None
     spawn_euler_deg: tuple[float, float, float] | None = None
     hold_altitude_m: float = 0.0           # 0 = auto; >0 = hover altitude after losing target
-    takeoff_altitude_m: float = 1.00
-    approach_speed_m_s: float = 1.55
-    search_yaw_rate_deg_s: float = 50.0
-    retreat_dist_m: float = 1.35
-    retreat_speed_m_s: float = 0.80
+    takeoff_altitude_m: float = 0.92
+    approach_speed_m_s: float = 2.65
+    search_yaw_rate_deg_s: float = 120.0
+    retreat_dist_m: float = 0.82
+    retreat_speed_m_s: float = 1.65
     low_battery_volts: float | None = None  # None -> profile default (3.25 V)
     impact_fwd_decel_g: float = 2.00
     max_turtle_attempts: int = 3
@@ -443,28 +444,34 @@ class RMUC2027Session:
 
         # Rigid body state (Arena Z-up meters, body FLU)
         self.p = np.array(spawn_p, dtype=np.float64)
-        # Ensure ground-level spawns sit cleanly above any elevated arena terrace/stage
-        if self.cfg.spawn_pos is None and self.p[2] < 0.35:
+        # Ensure ground/pad spawns sit cleanly on the actual local surface below (x, y)
+        if self.cfg.spawn_pos is None:
             hit_g, d_g, n_g, _ = self.world.raycast(
-                np.array([self.p[0], self.p[1], 1.20], dtype=np.float64),
+                np.array([self.p[0], self.p[1], self.p[2] + 0.15], dtype=np.float64),
                 np.array([0.0, 0.0, -1.0], dtype=np.float64),
-                2.0,
+                0.60,
             )
             if hit_g and n_g[2] > 0.70:
-                z_surf = 1.20 - d_g
-                if z_surf + hw.half_thick_m > self.p[2]:
+                z_surf = (self.p[2] + 0.15) - d_g
+                if abs(self.p[2] - (z_surf + hw.half_thick_m)) < 0.20:
                     self.p[2] = z_surf + hw.half_thick_m + 0.001
         self.v = np.zeros(3, dtype=np.float64)
         self.q = euler_to_quat(*spawn_e)
         self.w = np.zeros(3, dtype=np.float64)
         # Check surface clearance below spawn point to detect airborne starts cleanly
-        hit_dn, d_dn, _, _ = self.world.raycast(
+        R0 = quat_to_R(self.q)
+        hit_dn, d_dn, _, cat_dn = self.world.raycast(
             np.array([self.p[0], self.p[1], self.p[2] + 0.15], dtype=np.float64),
             np.array([0.0, 0.0, -1.0], dtype=np.float64),
             4.0,
         )
         init_agl = max(hw.half_thick_m, d_dn - 0.15) if hit_dn else self.p[2]
         is_airborne_start = init_agl > 0.25
+
+        # Initial MTF02P sensor-to-surface slant distance
+        ray_orig_0 = self.p + R0 @ hw.mtf_offset_m
+        ray_dir_0 = -(R0 @ hw.mtf_R_bm)[:, 2]
+        hit_mtf_0, d_mtf_0, _, cat_mtf_0 = self.world.raycast(ray_orig_0, ray_dir_0, hw.mtf_tof_max_m)
 
         self.T = (hw.mass_kg * 9.81) if is_airborne_start else 0.0
         self.surface_contact = not is_airborne_start
@@ -479,7 +486,6 @@ class RMUC2027Session:
         self.human_override = 1 if self.cfg.human_override else 0
         self.camera_stalled = False
         self.bf_flags = 0
-        R0 = quat_to_R(self.q)
         if R0[2, 2] <= 0.70:
             self.bf_flags |= BF_FLAG_ANGLE
         self.fc_armed = 1 if (self.human_arm and self.bf_flags == 0) else 0
@@ -519,9 +525,12 @@ class RMUC2027Session:
 
         # MTF02P 49 Hz schedule + 37 ms delayed flow buffer
         self.next_mtf_ms = 0.0
+        self.last_mtf_ms = -20
         self.flow_history: list[tuple[float, float, float]] = []
-        self.last_tof_m = init_agl
-        self.last_tof_cat = CAT_PAD_2
+        self.last_tof_valid = bool(hit_mtf_0)
+        self.last_tof_m = max(hw.mtf_tof_min_m, d_mtf_0) if hit_mtf_0 else hw.mtf_tof_max_m
+        self.last_valid_tof_m = self.last_tof_m if hit_mtf_0 else max(hw.mtf_tof_min_m, init_agl)
+        self.last_tof_cat = cat_mtf_0 if hit_mtf_0 else (cat_dn if hit_dn else -1)
         self.last_flow_quality = hw.mtf_flow_q_bright
 
         init_cmd_T = (hw.mass_kg * 9.81) if (is_airborne_start and self.fc_armed) else 0.0
@@ -662,8 +671,9 @@ class RMUC2027Session:
         if self.fc_armed:
             w_imu = w_imu + self.rng.normal(0.0, hw.imu_gyro_noise_rad_s)
         self.imu_queue.append((roll_i + self.ahrs_err_roll, pitch_i + self.ahrs_err_pitch, yaw_i, w_imu))
-        # Read delayed FC telemetry (matching real ~20ms attitude_age_ms)
-        roll_meas, pitch_meas, yaw_deg, w_meas = self.imu_queue[0]
+        # Read delayed FC attitude (~20ms attitude_age_ms) + fresh gyro (matches real BF snapshot + full_sim_bridge.c)
+        roll_meas, pitch_meas, yaw_deg, _ = self.imu_queue[0]
+        w_meas = w_imu
 
         # 1. Betaflight 2026.6.2 Mahony AHRS convergence & arming/interlock state machine
         if not self.fc_armed and float(np.linalg.norm(self.w)) < 0.262:
@@ -790,7 +800,10 @@ class RMUC2027Session:
         flow_rx = 0.0
         flow_ry = 0.0
         flow_q = 0
+        flow_dt_ms = 20
         if now_ms >= self.next_mtf_ms:
+            flow_dt_ms = int(np.clip(now_ms - self.last_mtf_ms, 10, 40)) if self.last_mtf_ms >= 0 else 20
+            self.last_mtf_ms = now_ms
             jitter = float(self.rng.uniform(-hw.mtf_jitter_ms, hw.mtf_jitter_ms))
             self.next_mtf_ms = now_ms + max(10.0, hw.mtf_period_ms + jitter)
 
@@ -798,14 +811,16 @@ class RMUC2027Session:
             ray_dir = -R_mtf_w[:, 2]
             ray_orig = self.p + R @ hw.mtf_offset_m
             hit, hit_d, _, hit_cat = self.world.raycast(ray_orig, ray_dir, hw.mtf_tof_max_m)
-            if not hit and cos_tilt_true < -0.35:
-                ceil_d = (hw.ceiling_z_m - self.p[2]) / max(0.35, -cos_tilt_true)
+            if not hit and ray_dir[2] > 0.35:
+                ceil_d = (hw.ceiling_z_m - ray_orig[2]) / ray_dir[2]
                 if 0.08 < ceil_d < hw.mtf_tof_max_m:
                     hit, hit_d, hit_cat = True, ceil_d, -1
 
             if hit and (hw.mtf_tof_dropout_below_m <= 0.0 or hit_d >= hw.mtf_tof_dropout_below_m):
-                true_slant = max(hw.mtf_tof_min_m, hit_d + abs(float(hw.mtf_offset_m[2])))
+                true_slant = max(hw.mtf_tof_min_m, hit_d)
+                self.last_tof_valid = True
                 self.last_tof_m = true_slant
+                self.last_valid_tof_m = true_slant
                 self.last_tof_cat = hit_cat
                 meas_m = true_slant + float(self.rng.normal(0.0, hw.mtf_tof_noise_m))
                 # Realistic occasional ToF spike/outlier (tests vertical_estimator.c outlier rejection)
@@ -816,7 +831,9 @@ class RMUC2027Session:
                 range_q = 1
                 range_new = 1
             else:
+                self.last_tof_valid = False
                 self.last_tof_m = hw.mtf_tof_max_m
+                self.last_tof_cat = -1
                 range_mm = 0
                 range_q = 0
                 range_new = 1
@@ -868,7 +885,7 @@ class RMUC2027Session:
             float(self.acc_pt1_g[0]), float(self.acc_pt1_g[1]), float(self.acc_pt1_g[2]),
             float(self.impact_peak_g), float(self.fwd_decel_peak_g), float(self.v_reported),
             range_new, range_mm, range_q,
-            flow_new, flow_rx, flow_ry, flow_q, 20,
+            flow_new, flow_rx, flow_ry, flow_q, flow_dt_ms,
             vis_valid, vis_new_frame, 1 if self.camera_stalled else 0,
             vis_u, vis_v, vis_range, vis_lamp_px,
             ctypes.byref(out),
@@ -977,7 +994,8 @@ class RMUC2027Session:
                 else:
                     self.w = self.w + (w_exec - self.w) * k_w
 
-            ge = 1.0 + hw.ground_effect_gain * max(0.0, 1.0 - self.last_tof_m / max(0.05, hw.ground_effect_height_m))
+            agl_ge = (self.last_tof_m * max(0.35, float(R[2, 2]))) if (self.last_tof_valid and R[2, 2] > 0.35) else 10.0
+            ge = 1.0 + hw.ground_effect_gain * max(0.0, 1.0 - agl_ge / max(0.05, hw.ground_effect_height_m))
             v_rel_w = self.v - wind_w
             v_b = R.T @ v_rel_w
             a_drag_b = -(hw.drag_c1 * v_b + hw.drag_c2 * np.abs(v_b) * v_b)
@@ -1003,6 +1021,8 @@ class RMUC2027Session:
                 self.p[2] = hw.ceiling_z_m - hw.half_thick_m
                 self.v[2] = min(0.0, -0.25 * self.v[2])
 
+            R_imu_sub = R @ hw.imu_R_bi
+            hard_impact_sub = False
             # Real 3D RMUC2027 BVH ellipsoid collision
             nhits, push, n_hit, cat = self.world.collide_ellipsoid(
                 self.p, hw.half_box_m, hw.half_box_m, hw.half_thick_m
@@ -1027,18 +1047,20 @@ class RMUC2027Session:
                         self.w[1] += float(np.clip(-1.8 + self.rng.normal(0.0, 1.2), -5.5, 3.5))
                         self.w[2] += float(self.rng.normal(0.0, 1.0))
 
-                    dv = self.v - v_before
-                    a_imp_b_g = np.clip((R_imu_w.T @ (dv / 0.015)) / 9.81, -hw.imu_accel_clip_g, hw.imu_accel_clip_g)
-                    self.acc_pt1_g = self.acc_pt1_g + hw.imu_accel_pt1_alpha * (a_imp_b_g - self.acc_pt1_g)
-                    lin_b = self.acc_pt1_g - R_imu_w[2, :]
-                    lin_mag = float(np.linalg.norm(lin_b))
-                    fwd_dec = max(0.0, float(-lin_b[0]))
-                    if lin_mag >= self.impact_peak_g or now_ms - self.impact_peak_ms > 120:
-                        self.impact_peak_g = lin_mag
-                        self.impact_peak_ms = now_ms
-                    if fwd_dec >= self.fwd_decel_peak_g or now_ms - self.fwd_decel_peak_ms > 120:
-                        self.fwd_decel_peak_g = fwd_dec
-                        self.fwd_decel_peak_ms = now_ms
+                    if is_horiz_hit or (-vn > 0.55):
+                        hard_impact_sub = True
+                        dv = self.v - v_before
+                        a_imp_b_g = np.clip((R_imu_sub.T @ (dv / 0.015)) / 9.81, -hw.imu_accel_clip_g, hw.imu_accel_clip_g)
+                        self.acc_pt1_g = self.acc_pt1_g + hw.imu_accel_pt1_alpha * (a_imp_b_g - self.acc_pt1_g)
+                        lin_b = self.acc_pt1_g - R_imu_sub[2, :]
+                        lin_mag = float(np.linalg.norm(lin_b))
+                        fwd_dec = max(0.0, float(-lin_b[0]))
+                        if lin_mag >= self.impact_peak_g or now_ms - self.impact_peak_ms > 120:
+                            self.impact_peak_g = lin_mag
+                            self.impact_peak_ms = now_ms
+                        if fwd_dec >= self.fwd_decel_peak_g or now_ms - self.fwd_decel_peak_ms > 120:
+                            self.fwd_decel_peak_g = fwd_dec
+                            self.fwd_decel_peak_ms = now_ms
 
                     if is_horiz_hit and now_ms - self.last_hit_event_ms > 350:
                         self.last_hit_event_ms = now_ms
@@ -1067,33 +1089,36 @@ class RMUC2027Session:
                 self.v[1] *= 0.90
 
             # Continuous 1 kHz pre-LPF PT1 accelerometer + prop vibration in mounted IMU frame
-            spec_w = a_thrust_w + (R @ (a_drag_b + bias_a_b))
-            spec_b_g = (R_imu_w.T @ spec_w) / 9.81
-            if self.fc_armed and self.T > 0.15:
-                vib_scale = hw.imu_prop_vib_g * (0.4 + 0.6 * min(1.0, self.T / 1.5))
-                spec_b_g = spec_b_g + np.array([
-                    float(self.rng.normal(0.0, 0.25 * vib_scale)),
-                    float(self.rng.normal(0.0, 0.50 * vib_scale)),
-                    float(self.rng.normal(0.0, 0.85 * vib_scale)),
-                ])
-            spec_b_g = np.clip(spec_b_g, -hw.imu_accel_clip_g, hw.imu_accel_clip_g)
-            self.acc_pt1_g = self.acc_pt1_g + hw.imu_accel_pt1_alpha * (spec_b_g - self.acc_pt1_g)
-            lin_b = self.acc_pt1_g - R_imu_w[2, :]
-            lin_mag = float(np.linalg.norm(lin_b))
-            fwd_dec = max(0.0, float(-lin_b[0]))
-            if lin_mag >= self.impact_peak_g or now_ms - self.impact_peak_ms > 120:
-                self.impact_peak_g = lin_mag
-                self.impact_peak_ms = now_ms
-            if fwd_dec >= self.fwd_decel_peak_g or now_ms - self.fwd_decel_peak_ms > 120:
-                self.fwd_decel_peak_g = fwd_dec
-                self.fwd_decel_peak_ms = now_ms
+            # True specific force includes surface contact normal force: (dv/dt - g_world).
+            if not hard_impact_sub:
+                spec_w = (self.v - v_before) / h - g_world
+                spec_b_g = (R_imu_sub.T @ spec_w) / 9.81
+                if self.fc_armed and self.T > 0.15:
+                    vib_scale = hw.imu_prop_vib_g * (0.4 + 0.6 * min(1.0, self.T / 1.5))
+                    spec_b_g = spec_b_g + np.array([
+                        float(self.rng.normal(0.0, 0.25 * vib_scale)),
+                        float(self.rng.normal(0.0, 0.50 * vib_scale)),
+                        float(self.rng.normal(0.0, 0.85 * vib_scale)),
+                    ])
+                spec_b_g = np.clip(spec_b_g, -hw.imu_accel_clip_g, hw.imu_accel_clip_g)
+                self.acc_pt1_g = self.acc_pt1_g + hw.imu_accel_pt1_alpha * (spec_b_g - self.acc_pt1_g)
+                lin_b = self.acc_pt1_g - R_imu_sub[2, :]
+                lin_mag = float(np.linalg.norm(lin_b))
+                fwd_dec = max(0.0, float(-lin_b[0]))
+                if lin_mag >= self.impact_peak_g or now_ms - self.impact_peak_ms > 120:
+                    self.impact_peak_g = lin_mag
+                    self.impact_peak_ms = now_ms
+                if fwd_dec >= self.fwd_decel_peak_g or now_ms - self.fwd_decel_peak_ms > 120:
+                    self.fwd_decel_peak_g = fwd_dec
+                    self.fwd_decel_peak_ms = now_ms
 
         # Update delayed MTF02P optical-flow history (including lever-arm & mounting rotation!)
         R_end = quat_to_R(self.q)
         v_mtf_b = R_end.T @ self.v + np.cross(self.w, hw.mtf_offset_m)
         v_mtf_m = hw.mtf_R_bm.T @ v_mtf_b
         w_mtf_m = hw.mtf_R_bm.T @ self.w
-        clr_end = max(0.08, self.last_tof_m * max(0.35, float(R_end[2, 2])))
+        tof_for_flow = self.last_tof_m if self.last_tof_valid else self.last_valid_tof_m
+        clr_end = max(0.08, tof_for_flow * max(0.35, float(R_end[2, 2])))
         self.flow_history.append((
             float((v_mtf_m[1] / clr_end + w_mtf_m[0]) * hw.mtf_scale_factor),
             float((-v_mtf_m[0] / clr_end + w_mtf_m[1]) * hw.mtf_scale_factor),
@@ -1123,6 +1148,17 @@ class RMUC2027Session:
         vis = self.last_vis
         st_name = STATE_NAMES.get(out.state, f"STATE_{out.state}")
         dist_target = float(np.linalg.norm(self.p - self.target_armor_center))
+        first_hit_s = round(float(self.base_hits[0]["t_s"]), 3) if self.base_hits else None
+        max_consec = 0
+        cur_consec = 0
+        for idx_h, h_ev in enumerate(self.base_hits):
+            if idx_h == 0 or (h_ev["t_s"] - self.base_hits[idx_h - 1]["t_s"]) <= 3.20:
+                cur_consec += 1
+            else:
+                cur_consec = 1
+            if cur_consec > max_consec:
+                max_consec = cur_consec
+        live_consec = cur_consec if (self.base_hits and (self.t_s - self.base_hits[-1]["t_s"]) <= 3.20) else 0
         return {
             "t_s": round(self.t_s, 3),
             "step": self.step_idx,
@@ -1134,7 +1170,9 @@ class RMUC2027Session:
             "euler_deg": [round(roll, 1), round(pitch, 1), round(yaw_cw, 1)],
             "quat_wxyz": [round(float(x), 5) for x in self.q],
             "tof_m": round(float(self.last_tof_m), 3),
+            "tof_valid": bool(self.last_tof_valid),
             "tof_surface": CAT_NAMES.get(self.last_tof_cat, "none"),
+            "mtf_offset_m": [round(float(x), 4) for x in hw.mtf_offset_m],
             "dist_to_target_m": round(dist_target, 3),
             "target_pos": [round(float(x), 3) for x in self.target_armor_center],
             "human_arm": bool(self.human_arm),
@@ -1167,6 +1205,9 @@ class RMUC2027Session:
             "impact_peak_g": round(float(self.impact_peak_g), 2),
             "ctrl_impacts": int(out.impact_count),
             "base_hits_count": len(self.base_hits),
+            "first_hit_s": first_hit_s,
+            "consecutive_hits": live_consec,
+            "max_consecutive_hits": max_consec,
             "obstacle_hits_count": len(self.obstacle_hits),
             "turtle_flips": int(out.total_turtle_flips),
             "vision": {

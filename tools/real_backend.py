@@ -46,11 +46,11 @@ DEFAULT_NV12_CTRLS = {"exposure": 408, "vertical_blanking": 336, "analogue_gain"
 
 DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
     "hold_altitude": 0.0,       # 0 = auto; >0 = hover altitude after losing target (m)
-    "takeoff_altitude": 1.00,   # m
-    "approach_speed": 1.55,     # m/s
-    "search_yaw_rate": 50.0,    # deg/s (0 = hover without yaw sweep)
-    "retreat_dist": 1.35,       # m
-    "retreat_speed": 0.80,      # m/s
+    "takeoff_altitude": 0.92,   # m
+    "approach_speed": 2.65,     # m/s
+    "search_yaw_rate": 120.0,   # deg/s (0 = hover without yaw sweep)
+    "retreat_dist": 0.82,       # m
+    "retreat_speed": 1.65,      # m/s
     "low_battery": 3.25,        # V
     "impact_g": 2.00,           # g
     "max_turtle": 3,            # 0..6
@@ -60,10 +60,10 @@ DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
 _RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
     "hold_altitude": (0.0, 3.0),
     "takeoff_altitude": (0.35, 3.0),
-    "approach_speed": (0.8, 2.5),
-    "search_yaw_rate": (0.0, 120.0),
+    "approach_speed": (0.8, 3.5),
+    "search_yaw_rate": (0.0, 160.0),
     "retreat_dist": (0.5, 3.5),
-    "retreat_speed": (0.3, 1.8),
+    "retreat_speed": (0.3, 2.2),
     "low_battery": (2.8, 4.2),
     "impact_g": (0.8, 8.0),
 }

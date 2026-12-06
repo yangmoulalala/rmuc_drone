@@ -3,19 +3,20 @@
 
 #include "msp.h"
 #include "mtf02.h"
+#include "strike_estimator.h"
 #include "vertical_estimator.h"
 
 #include <stdint.h>
 
 typedef enum {
     MISSION_IDLE = 0,
-    MISSION_TAKEOFF = 1,
-    MISSION_SEARCH = 2,
-    MISSION_APPROACH = 3,
-    MISSION_TERMINAL_RAM = 4,
-    MISSION_IMPACT_RECOVER = 5,
-    MISSION_MISS_BRAKE = 6,
-    MISSION_RETREAT = 7,
+    MISSION_TAKEOFF = 1,          /* Rapid ballistic liftoff & pad step-off */
+    MISSION_SEARCH = 2,           /* Autonomous corridor transit OR fast yaw lock */
+    MISSION_APPROACH = 3,         /* 3D True-PN / ZEM-ZEV high-speed homing */
+    MISSION_TERMINAL_RAM = 4,     /* Close-range (<0.48m) ESKF commit strike */
+    MISSION_IMPACT_RECOVER = 5,   /* Fast 180ms post-impact bounce stabilization */
+    MISSION_MISS_BRAKE = 6,       /* Brief brake after overshoot miss */
+    MISSION_RETREAT = 7,          /* Target-centered standoff snap-back & re-punch */
     MISSION_GROUND_RECOVER = 8,
     MISSION_TURTLE_PREP = 9,
     MISSION_TURTLE_FLIP = 10,
@@ -25,11 +26,18 @@ typedef enum {
     MISSION_FAULT_DISARM = 14
 } MissionState;
 
+typedef enum {
+    MISSION_ROUTE_AUTO = 0,       /* Auto-detect pad cliff -> corridor vs floor search */
+    MISSION_ROUTE_CORRIDOR = 1,   /* Force pad right-bypass corridor transit */
+    MISSION_ROUTE_FLOOR_SEARCH = 2/* Force local hover yaw search */
+} MissionRouteMode;
+
 typedef struct {
     float takeoff_altitude_m;
-    float search_altitude_m;          /* 0 = auto; >0 = hover altitude after losing target */
+    float search_altitude_m;      /* 0 = auto (~0.90 m arena Z) */
     float min_attack_height_m;
-    float approach_speed_m_s;
+    float approach_speed_m_s;     /* Strike closing speed (default 2.25 m/s) */
+    float cruise_speed_m_s;       /* Midcourse corridor transit speed (default 2.95 m/s) */
     float ram_speed_m_s;
     float retreat_speed_m_s;
     float hit_retreat_dist_m;
@@ -47,6 +55,7 @@ typedef struct {
     unsigned turtle_pulse_ms;
     float turtle_stick_deflection;
     int use_s55_approach;
+    int route_mode;
 } MissionConfig;
 
 typedef struct {
@@ -54,6 +63,7 @@ typedef struct {
     int stable;
     int new_frame;
     int camera_fault;
+    int lamp_pair;
     float uv[2];
     float range_m;
     float lamp_px;
@@ -77,69 +87,43 @@ typedef struct {
     uint64_t state_entered_ms;
     uint64_t last_step_ms;
 
-    /* Vertical & horizontal state estimation */
-    VerticalEstimator vertical;
-    int vertical_initialized;
-    uint64_t last_close_range_ms;
-    float height_m;
-    float height_target_m;
-    float vertical_speed_m_s;
+    /* Core estimator (flow-drag odometry + 3D target tracker + 45ms predictor) */
+    StrikeEstimator est;
+
+    /* Vertical thrust controller state */
     float vertical_integral;
     float learned_hover_bias;
     int hover_bias_valid;
     float thrust_n;
 
-    /* Optical flow body-level velocity & world relative position */
-    uint64_t last_flow_ms;
+    /* Mirrored telemetry fields for zero-breakage logger/WebUI/test compatibility */
+    VerticalEstimator vertical;
+    int vertical_initialized;
+    float height_m;
+    float height_target_m;
+    float vertical_speed_m_s;
     float vel_fwd_m_s;
     float vel_left_m_s;
-    float vel_north_m_s;
-    float vel_east_m_s;
-    float world_pos_north_m;
-    float world_pos_east_m;
-    float hold_pos_north_m;
-    float hold_pos_east_m;
-    float search_trim_fwd_m_s2;
-    float search_trim_left_m_s2;
-    float flow_confidence;
-    uint8_t last_flow_quality;
-    int flow_valid;
-    uint64_t flow_valid_since_ms;
-    uint64_t flow_bad_since_ms;
-
-    /* Visual-derived velocity & lateral trim (critical when optical flow is degraded) */
-    int vis_vel_valid;
-    uint64_t vis_vel_last_ms;
-    float vis_prev_rel_fwd;
-    float vis_prev_rel_left;
     float vis_vel_fwd_m_s;
     float vis_vel_left_m_s;
     float lateral_trim_m_s2;
-    /* Online horizontal linear drag coefficient estimator (GNC2.1-inspired) */
+    float search_trim_left_m_s2;
     float drag_c1_est;
-    float drag_atilt_lpf;
-    float prev_drag_vel_fwd;
-    uint64_t prev_drag_vel_ms;
-    int drag_vel_init;
+    int flow_valid;
 
-    /* Yaw & target tracking */
+    /* Mission progression & cyclic strike state */
     float yaw_target_deg;
     float approach_yaw_deg;
-    float last_target_uv[2];
-    float last_target_range_m;
-    float last_target_z_m;
-    uint64_t last_target_seen_ms;
-    uint64_t search_pause_since_ms;
-    int search_paused;
-    float search_swept_deg;
     float search_altitude_m;
-    int crashed_near_target;
-
-    /* Ram / impact / retreat tracking */
-    float ram_entry_range_m;
+    float search_hold_x_m;
+    float search_hold_y_m;
+    int search_anchor_set;
+    int launched_via_takeoff;
+    int seen_in_approach;
+    float search_swept_deg;
+    float ram_entry_dist_m;
     float ram_traveled_m;
     float retreat_target_dist_m;
-    float retreat_min_early_dist_m;
     float retreat_traveled_m;
     float retreat_height_m;
     int last_impact_succeeded;
@@ -147,7 +131,7 @@ typedef struct {
     unsigned miss_count;
     unsigned attack_attempts;
 
-    /* Ground crash, takeoff retries & auto-turtle tracking */
+    /* Crash recovery, CrashFlip turtle, & battery/fault landing */
     uint64_t ground_crash_since_ms;
     uint64_t ground_quiet_since_ms;
     uint64_t inverted_since_ms;
@@ -161,7 +145,6 @@ typedef struct {
     float turtle_entry_cos_tilt;
     uint64_t turtle_flip_started_ms;
 
-    /* Filtered battery, camera fault & landing */
     float battery_filtered_v;
     int battery_filter_init;
     uint64_t low_battery_since_ms;

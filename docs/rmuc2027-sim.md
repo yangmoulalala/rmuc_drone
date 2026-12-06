@@ -31,27 +31,27 @@
 
 - **地图资产管线**（`sim/rmuc2027_map.py`）：生成忽略目录 `work/rmuc2027_sim/` 下的 `rmuc2027_sim_mesh.npz`（碰撞+渲染三角面）、`rmuc2027_arena_web.glb`（25 材质合并网页 3D 模型）与 `rmuc2027_metadata.json`（地面预设出生点自动查询局部三维台面高度并保证离地净空）。
 - **C99 三维 BVH 碰撞与 ToF 引擎**（`sim/arena_geom.c` → `libarena_geom.so`）：对全部 160 万三角面在 ~0.35 s 内建立 BVH，以 840 Hz 执行 `110×110×65 mm` 机体椭球碰撞/着地接触解算与 49 Hz 下视 MTF02P ToF 射线测距（完整复现起飞台边缘高度阶跃、坡道、基地顶面与倒置天花板反射）。
-- **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）超采样针孔缓冲渲染 640×480、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与光学光晕的帧，按进攻目标自动区分敌方红灯装甲板与己方蓝灯基地，并转换为 BT.601 全范围 NV12 图像。
+- **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）超采样针孔缓冲渲染 800×424（`VISION_Y_SCALE=1.5`）、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与光学光晕的帧，按进攻目标自动区分敌方红灯装甲板与己方蓝灯基地，并转换为 BT.601 全范围 NV12 图像。
 - **双模式真实机载 C 栈桥接**（`onboard/full_sim_bridge.c` → `libfull_sim.so`）：
-  - **视觉与时序对齐**：直接调用 `vision_detect_nv12()` + `camera_measure_target()` + `camera_sensor_to_policy_uv()`，并通过 `flight_align_ms()` 对齐相机管线与飞控姿态延迟；
-  - **模式 1（`mission`）**：直接运行 `mission_control.c`（含基地台面 ToF 阶跃遮挡抑制、大推力瞬态压降补偿与俯仰/横滚自适应反乌龟）+ `vertical_estimator.c` + `control_guard.c`（5 帧/160 ms 稳定门控）+ `flight_control.c` + Betaflight 2026.6.2 解锁/互锁/反乌龟/1 kHz 冲击检测模型；
+  - **视觉与时序对齐**：直接调用 `vision_detect_nv12()`（支持 `0.35~10.0 m` 多尺度红灯对/双点信标检测与赛场红漆抗伪检）+ `camera_measure_target()` + `camera_sensor_to_policy_uv()`，并通过 `flight_align_ms()` 对齐相机管线与飞控姿态延迟；
+  - **模式 1（`mission`，默认纯自主零飞手辅助）**：运行精简重写版单任务高速截击状态机 `mission_control.c` + 超轻量纯代数滤波 `strike_estimator.c`（MTF02P 光流/ToF 台阶免疫地板锁定 + 姿态倾角气动阻力递推 + 三维红灯靶心滤波与命中地标重锚定 + 45ms 执行器延迟前向预测）+ 三维 True-PN 比例导引与全向定距快速循环复击，直至低电自主降落；
   - **模式 2（`s55_hold`）**：直接运行 `position_hold.c`（ADRC/LESO 定点及丢目标航向重捕获）+ `flight_policy.c`（`policy.h` 时序 s55 网络）+ `flight_safety.c` + 450 ms 近距（`≤1.25 m`）`terminal_coast`。
 
-## 3. 快速使用
+## 4. 快速使用
 
 在 WSL `/home/yang/drone` 下运行：
 
 ```sh
-# 1. 编译机载 C 仿真库与 C99 BVH 碰撞引擎
-make -C onboard all
+# 1. 编译机载 C 仿真库、测试与 ARM 交叉产物
+make -C onboard all test arm
 
 # 2. (如首次运行或更新 STEP 地图) 生成三维地图资产
 .venv/bin/python -m sim.rmuc2027_map
 
-# 3. 启动统一 WebUI（默认进入真机操作台，切换至「3D 仿真平台」按需启动仿真）
+# 3. 启动统一 WebUI（默认进入真机操作台，切换至「3D 仿真平台」按需启动全自主仿真）
 .venv/bin/python -m tools.webui --port 8770
 
-# 4. 单场景命令行无头测试（可指定 --mode mission|s55_hold、--preset、--no-pilot-transit 等）
+# 4. 单场景命令行无头纯自主测试（默认全程无人工代飞，从起飞台自主绕塔奔袭并循环复击）
 .venv/bin/python -m tools.webui --headless --preset cross_arena_pad2_to_base_plus_x --duration 26
 ```
 

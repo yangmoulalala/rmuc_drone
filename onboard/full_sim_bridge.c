@@ -228,7 +228,7 @@ void *full_sim_ctrl_create(int mode, float approach_speed_m_s, float low_battery
     h->mode = mode ? 1 : 0;
     MissionConfig cfg;
     mission_config_default(&cfg);
-    if (approach_speed_m_s >= 1.0f && approach_speed_m_s <= 2.5f) {
+    if (approach_speed_m_s >= 0.8f && approach_speed_m_s <= 3.5f) {
         cfg.approach_speed_m_s = approach_speed_m_s;
         cfg.ram_speed_m_s = approach_speed_m_s;
     }
@@ -285,15 +285,15 @@ void full_sim_ctrl_set_params(
     }
     if (isfinite(takeoff_altitude_m) && takeoff_altitude_m >= 0.35f && takeoff_altitude_m <= 3.0f)
         cfg.takeoff_altitude_m = takeoff_altitude_m;
-    if (isfinite(approach_speed_m_s) && approach_speed_m_s >= 0.8f && approach_speed_m_s <= 2.5f) {
+    if (isfinite(approach_speed_m_s) && approach_speed_m_s >= 0.8f && approach_speed_m_s <= 3.5f) {
         cfg.approach_speed_m_s = approach_speed_m_s;
         cfg.ram_speed_m_s = approach_speed_m_s;
     }
-    if (isfinite(search_yaw_rate_deg_s) && search_yaw_rate_deg_s >= 0.0f && search_yaw_rate_deg_s <= 120.0f)
+    if (isfinite(search_yaw_rate_deg_s) && search_yaw_rate_deg_s >= 0.0f && search_yaw_rate_deg_s <= 160.0f)
         cfg.search_yaw_rate_deg_s = search_yaw_rate_deg_s;
     if (isfinite(hit_retreat_dist_m) && hit_retreat_dist_m >= 0.5f && hit_retreat_dist_m <= 3.5f)
         cfg.hit_retreat_dist_m = hit_retreat_dist_m;
-    if (isfinite(retreat_speed_m_s) && retreat_speed_m_s >= 0.3f && retreat_speed_m_s <= 1.8f)
+    if (isfinite(retreat_speed_m_s) && retreat_speed_m_s >= 0.3f && retreat_speed_m_s <= 2.2f)
         cfg.retreat_speed_m_s = retreat_speed_m_s;
     if (isfinite(low_battery_volts) && low_battery_volts >= 2.8f && low_battery_volts <= 4.2f)
         cfg.low_battery_volts = low_battery_volts;
@@ -486,7 +486,9 @@ int full_sim_ctrl_step(
             }
             out->state = (int)h->mc.state;
             strncpy(out->reason, mblock, sizeof(out->reason) - 1);
-            out->height_m = h->mc.height_m;
+            out->height_m = (h->mc.height_m > 0.0f) ? h->mc.height_m :
+                            ((h->mtf.range_valid && -gravity[2] > 0.55f) ?
+                             h->mtf.distance_mm * 0.001f * (-gravity[2]) : 0.0f);
             out->battery_filtered_v = h->mc.battery_filtered_v;
             out->impact_count = h->mc.impact_count;
             out->miss_count = h->mc.miss_count;
@@ -504,6 +506,7 @@ int full_sim_ctrl_step(
                        h->guard.valid_streak >= 5 && now_ms - h->guard.valid_since_ms >= 160),
             .new_frame = vis_new_frame,
             .camera_fault = camera_fault,
+            .lamp_pair = (vis_lamp_px > 0.5f) ? 1 : (vis_ok ? 2 : 0),
             .uv = {uv[0], uv[1]},
             .range_m = vis_range_m,
             .lamp_px = vis_lamp_px
@@ -784,7 +787,9 @@ int full_sim_ctrl_step(
         flight_policy_sent(&h->policy, sent);
     }
 
-    out->height_m = h->hold.active ? h->hold.height_m : (h->mtf.range_valid ? h->mtf.distance_mm * 0.001f : 0.0f);
+    out->height_m = h->hold.active ? h->hold.height_m :
+                    ((h->mtf.range_valid && -gravity[2] > 0.55f) ?
+                     h->mtf.distance_mm * 0.001f * (-gravity[2]) : 0.0f);
     out->vel_fwd_m_s = h->hold.velocity_north_m_s;
     out->vel_left_m_s = -h->hold.velocity_east_m_s;
     out->battery_filtered_v = battery_volts;

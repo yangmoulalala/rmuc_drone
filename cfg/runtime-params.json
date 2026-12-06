@@ -1,0 +1,16 @@
+{
+  "camera_mode": "raw10",
+  "mission_enabled": true,
+  "runtime_params": {
+    "hold_altitude": 0.0,
+    "takeoff_altitude": 0.92,
+    "approach_speed": 2.65,
+    "search_yaw_rate": 120.0,
+    "retreat_dist": 0.82,
+    "retreat_speed": 1.65,
+    "low_battery": 3.25,
+    "impact_g": 2.0,
+    "max_turtle": 3,
+    "use_s55_approach": false
+  }
+}

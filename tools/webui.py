@@ -421,14 +421,16 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42, help="Random seed for hardware/mounting randomization")
     ap.add_argument("--preset", type=str, default="cross_arena_pad2_to_base_plus_x", help="Default simulation scenario preset")
     ap.add_argument("--mode", type=str, choices=["mission", "s55_hold"], default="mission", help="Default onboard C control mode")
-    ap.add_argument("--no-pilot-transit", action="store_true", help="Pure autonomous on pad (no pilot tower-bypass transit)")
+    ap.add_argument("--pilot-transit", action="store_true", help="Enable legacy simulated pilot transit waypoints")
+    ap.add_argument("--no-pilot-transit", action="store_true", help="Pure autonomous on pad (default)")
     ap.add_argument("--cad-only-armor", action="store_true", help="Disable vertical 135x125mm target board overlay")
     ap.add_argument("--headless", action="store_true", help="Run headless 3D simulation without launching Web UI")
     ap.add_argument("--duration", type=float, default=26.0, help="Headless simulation duration (s)")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path in headless mode")
     args = ap.parse_args()
 
-    wps = default_waypoints_for_preset(args.preset, not args.no_pilot_transit)
+    use_pilot = bool(args.pilot_transit and not args.no_pilot_transit)
+    wps = default_waypoints_for_preset(args.preset, use_pilot)
     cfg = RMUC2027SimConfig(
         preset=args.preset,
         control_mode=args.mode,
@@ -447,7 +449,7 @@ def main() -> None:
     web_glb = DEFAULT_OUT_DIR / "rmuc2027_arena_web.glb"
     params_store = UnifiedParamsStore()
     _apply_runtime_params_to_cfg(cfg, params_store.get())
-    sim_mgr = SimManager(cfg, use_pilot_transit=not args.no_pilot_transit)
+    sim_mgr = SimManager(cfg, use_pilot_transit=use_pilot)
     real_mgr = RealDroneManager()
     server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr, params_store))
 

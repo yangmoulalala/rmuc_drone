@@ -256,6 +256,7 @@ class RMUC2027CameraRenderer:
         add_vertical_boards: bool = True,
         bloom_gain: float = 2.6,
         exposure: float = 1.0,
+        camera_cfg: dict[str, Any] | None = None,
     ) -> None:
         # Ensure WSLg NVIDIA D3D12 acceleration is selected when available
         os.environ.setdefault("DISPLAY", ":0")
@@ -266,13 +267,14 @@ class RMUC2027CameraRenderer:
         self.hw = json.loads(hw_cfg_path.read_text())
         self.meta = json.loads(meta_json.read_text())
         c = self.hw["cam"]
-        self.width = int(c["width"])
-        self.height = int(c["height"])
-        self.fx = float(c["fx"])
-        self.fy = float(c["fy"])
-        self.cx = float(c["cx"])
-        self.cy = float(c["cy"])
-        self.dist = [float(x) for x in c["distortion"]]
+        sc = camera_cfg or {}
+        self.width = int(sc.get("width", c["width"]))
+        self.height = int(sc.get("height", c["height"]))
+        self.fx = float(sc.get("fx", c["fx"]))
+        self.fy = float(sc.get("fy", c["fy"]))
+        self.cx = float(sc.get("cx", c["cx"]))
+        self.cy = float(sc.get("cy", c["cy"]))
+        self.dist = [float(x) for x in sc.get("distortion", c["distortion"])]
         self.cam_off = np.array([float(c["offset_x"]), 0.0, float(c["offset_z"])], dtype=np.float64)
         tilt = math.radians(float(c["tilt_deg"]))
         ct, st = math.cos(tilt), math.sin(tilt)

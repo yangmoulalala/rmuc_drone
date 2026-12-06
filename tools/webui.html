@@ -285,7 +285,7 @@
         <div>时间: <b id="h-time">0.00s</b> | 速度: <b id="h-spd">0.00 m/s</b> | 距基地: <b id="h-dist">--</b></div>
         <div>位置: <b id="h-pos">(0, 0, 0)</b> | ToF: <b id="h-tof">0.00m</b> (<span id="h-surf">-</span>)</div>
         <div>姿态 R/P/Y: <b id="h-rpy">0 / 0 / 0°</b> | 电池: <b id="h-bat">4.10V</b></div>
-        <div>基地命中: <b id="h-hits" style="color:#22c55e">0</b> | 障碍碰撞: <b id="h-obs" style="color:#f59e0b">0</b> | 反乌龟: <b id="h-turt">0</b></div>
+        <div>基地命中: <b id="h-hits" style="color:#22c55e">0</b> (连续 <b id="h-consec" style="color:#38bdf8">0</b> | 首击 <b id="h-fhit">--</b>) | 障碍碰撞: <b id="h-obs" style="color:#f59e0b">0</b> | 反乌龟: <b id="h-turt">0</b></div>
       </div>
       <div class="hud-card" style="font-size:11px; color:var(--muted);">
         鼠标左键旋转视角 · 右键平移 · 滚轮缩放 · 绿色高亮=起飞降落点 · 红色高亮=基地目标装甲
@@ -327,7 +327,7 @@
         <button id="btn-apply" class="primary">应用并启动</button>
       </div>
       <div class="row">
-        <label><input type="checkbox" id="chk-pilot" checked /> 跨场引导绕塔后自动移交 AUX2</label>
+        <label><input type="checkbox" id="chk-pilot" /> 人工绕塔代飞辅助（默认关闭：全程纯自主完成）</label>
       </div>
       <div class="row">
         <label><input type="checkbox" id="chk-board" checked /> 基地标准135×125mm靶板</label>
@@ -554,9 +554,9 @@
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-yaw">丢目标偏航搜索速度</label>
-              <span class="unit">0 ~ 120 °/s</span>
+              <span class="unit">0 ~ 160 °/s</span>
             </div>
-            <input id="u-yaw" type="number" step="5" min="0" max="120" value="50" />
+            <input id="u-yaw" type="number" step="5" min="0" max="160" value="120" />
             <div class="desc">丢失目标后原地旋转搜索的角速度；设为 <code>0</code> 表示原地悬停不旋转。</div>
           </div>
           <div class="p-field">
@@ -564,7 +564,7 @@
               <label for="u-tkf-alt">起飞 / 任务基准高度</label>
               <span class="unit">0.35 ~ 3.00 m</span>
             </div>
-            <input id="u-tkf-alt" type="number" step="0.05" min="0.35" max="3.0" value="1.00" />
+            <input id="u-tkf-alt" type="number" step="0.05" min="0.35" max="3.0" value="0.92" />
             <div class="desc"><code>--mission</code> 模式起飞目标高度以及默认巡航/撤退基准高度。</div>
           </div>
         </div>
@@ -574,9 +574,9 @@
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-speed">接近 / 撞击速度</label>
-              <span class="unit">0.80 ~ 2.50 m/s</span>
+              <span class="unit">0.80 ~ 3.50 m/s</span>
             </div>
-            <input id="u-speed" type="number" step="0.05" min="0.8" max="2.5" value="1.55" />
+            <input id="u-speed" type="number" step="0.05" min="0.8" max="3.5" value="2.65" />
             <div class="desc">锁定目标后的接近速度与末端冲撞速度。</div>
           </div>
           <div class="p-field">
@@ -584,15 +584,15 @@
               <label for="u-ret-dist">命中后撤退距离</label>
               <span class="unit">0.50 ~ 3.50 m</span>
             </div>
-            <input id="u-ret-dist" type="number" step="0.05" min="0.5" max="3.5" value="1.35" />
+            <input id="u-ret-dist" type="number" step="0.05" min="0.5" max="3.5" value="0.82" />
             <div class="desc">检测到撞击命中后自动后撤的距离，用于重新拉出视野发起下一次攻击。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-ret-spd">撤退速度</label>
-              <span class="unit">0.30 ~ 1.80 m/s</span>
+              <span class="unit">0.30 ~ 2.20 m/s</span>
             </div>
-            <input id="u-ret-spd" type="number" step="0.05" min="0.3" max="1.8" value="0.80" />
+            <input id="u-ret-spd" type="number" step="0.05" min="0.3" max="2.2" value="1.65" />
           </div>
           <div class="p-field">
             <div class="p-field-top">
@@ -862,11 +862,11 @@ function detachSimFpv() {
 
 const DEFAULT_RUNTIME_PARAMS = {
   hold_altitude: 0.0,
-  takeoff_altitude: 1.00,
-  approach_speed: 1.55,
-  search_yaw_rate: 50.0,
-  retreat_dist: 1.35,
-  retreat_speed: 0.80,
+  takeoff_altitude: 0.92,
+  approach_speed: 2.65,
+  search_yaw_rate: 120.0,
+  retreat_dist: 0.82,
+  retreat_speed: 1.65,
   low_battery: 3.25,
   impact_g: 2.00,
   max_turtle: 3,
@@ -1151,11 +1151,14 @@ async function pollState() {
     const [qw, qx, qy, qz] = st.quat_wxyz;
     droneGroup.quaternion.set(qx, qz, -qy, qw);
 
-    // Update ToF beam down along drone -Y (which is body -Z in Three.js)
+    // Update ToF beam down along drone -Y (which is body -Z in Three.js) from MTF02P sensor origin
     const downDir = new THREE.Vector3(0, -1, 0).applyQuaternion(droneGroup.quaternion);
-    const tofEnd = dpos.clone().addScaledVector(downDir, Math.min(6.0, st.tof_m));
+    const mtfOff = st.mtf_offset_m || [0, 0, -0.015];
+    const sensorOff = new THREE.Vector3(mtfOff[0], mtfOff[2], -mtfOff[1]).applyQuaternion(droneGroup.quaternion);
+    const tofStart = dpos.clone().add(sensorOff);
+    const tofEnd = tofStart.clone().addScaledVector(downDir, Math.min(6.0, st.tof_m));
     const tArr = tofLineGeo.attributes.position.array;
-    tArr[0] = dpos.x; tArr[1] = dpos.y; tArr[2] = dpos.z;
+    tArr[0] = tofStart.x; tArr[1] = tofStart.y; tArr[2] = tofStart.z;
     tArr[3] = tofEnd.x; tArr[4] = tofEnd.y; tArr[5] = tofEnd.z;
     tofLineGeo.attributes.position.needsUpdate = true;
 
@@ -1172,6 +1175,8 @@ async function pollState() {
     document.getElementById("h-rpy").textContent = `${st.euler_deg[0].toFixed(1)} / ${st.euler_deg[1].toFixed(1)} / ${st.euler_deg[2].toFixed(1)}°`;
     document.getElementById("h-bat").textContent = st.voltage_v.toFixed(2) + "V";
     document.getElementById("h-hits").textContent = st.base_hits_count;
+    document.getElementById("h-consec").textContent = st.max_consecutive_hits ?? st.base_hits_count;
+    document.getElementById("h-fhit").textContent = st.first_hit_s != null ? st.first_hit_s.toFixed(2) + "s" : "--";
     document.getElementById("h-obs").textContent = st.obstacle_hits_count;
     document.getElementById("h-turt").textContent = st.turtle_flips;
 

@@ -7,6 +7,7 @@
 | 功能 | 源码入口 |
 |---|---|
 | 控制主循环与模式选择 | `drone_shadow.c` |
+| 全自主单任务起飞奔袭与循环复击 | `mission_control.c/.h`、`strike_estimator.c/.h` |
 | 相对位置、高度与航向保持 | `position_hold.c/.h`、`vertical_estimator.c/.h` |
 | MTF02P接收与后台采样 | `mtf02.c/.h`、`mtf_link.c/.h` |
 | 100 Hz飞控快照与串口线程 | `msp.c/.h`、`fc_link.c/.h` |

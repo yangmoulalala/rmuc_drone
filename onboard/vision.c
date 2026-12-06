@@ -263,7 +263,8 @@ static int match_lamp_components(const uint8_t *p, const VisionConfig *cfg,
         int dark=0,total=0,k,m;
         float dark_sum=0;
         float board[8],board_cx,board_cy,area=0;
-        if(ratio<0.65f || ratio>1.54f || dist/length<0.65f || dist/length>4.0f) continue;
+        float min_dl = (VISION_Y_SCALE > 1.2f) ? 1.18f : 0.65f;
+        if(ratio<0.65f || ratio>1.54f || dist/length<min_dl || dist/length>4.0f) continue;
         align=fabsf(l->vx*r->vx+l->vy*r->vy);
         /* Perspective can shear the centre baseline relative to both lamps.
          * Bound this angle using centre distance, not the much shorter light
@@ -336,10 +337,10 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             uint16x8_t sum=vaddq_u16(vaddl_u8(top.val[0],top.val[1]),
                                      vaddl_u8(bottom.val[0],bottom.val[1]));
             uint8x8_t yy=vshrn_n_u16(sum,2);
-            uint8x8_t red=vand_u8(vcge_u8(yy,vdup_n_u8(50)),
-                vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(130)),
-                vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(160)),
-                        vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(40)))));
+            uint8x8_t red=vand_u8(vcge_u8(yy,vdup_n_u8(VISION_WIDTH>=640?36:50)),
+                vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(132)),
+                vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(VISION_WIDTH>=640?142:160)),
+                        vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(VISION_WIDTH>=640?24:40)))));
             uint8x8_t core=vand_u8(vcge_u8(yy,vdup_n_u8(190)),colour);
             vst1_u8(point_mask+(y/2)*(VISION_WIDTH/2)+x/2,vorr_u8(red,core));
             point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(red),0)!=0;
@@ -356,7 +357,9 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             int u=p[uv],v=p[uv+1];
             int colour=u<=136 && v>=120;
             int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
-            int red=yy>=50 && u<=130 && v>=160 && v-u>=40;
+            int red=(VISION_WIDTH>=640) ?
+                (yy>=36 && u<=132 && v>=142 && v-u>=24) :
+                (yy>=50 && u<=130 && v>=160 && v-u>=40);
             int core=yy>=190 && colour;
             point_mask[(y/2)*(VISION_WIDTH/2)+x/2]=(uint8_t)(red || core);
             point_color_hint |= red;
@@ -390,7 +393,7 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
                         int y00=p[at],y01=p[at+1];
                         int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
                         int core_cell=(u>118 || v<170);
-                        int y_min=core_cell?175:60;
+                        int y_min=core_cell?175:82;
                         uint8_t m00=(uint8_t)(y00>=y_min && red_strength(y00,v)>=200);
                         uint8_t m01=(uint8_t)(y01>=y_min && red_strength(y01,v)>=200);
                         uint8_t m10=(uint8_t)(y10>=y_min && red_strength(y10,v)>=200);
@@ -409,7 +412,7 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
                     int y00=p[at],y01=p[at+1];
                     int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
                     int core_cell=(u>118 || v<170);
-                    int y_min=core_cell?175:60;
+                    int y_min=core_cell?175:82;
                     uint8_t m00=(uint8_t)(y00>=y_min && red_strength(y00,v)>=200);
                     uint8_t m01=(uint8_t)(y01>=y_min && red_strength(y01,v)>=200);
                     uint8_t m10=(uint8_t)(y10>=y_min && red_strength(y10,v)>=200);
@@ -435,10 +438,11 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
 static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDetection *out)
 {
     enum { CW=VISION_WIDTH/2, CH=VISION_HEIGHT/2, CELLS=CW*CH };
-    typedef struct { float x,y,mean; int n; } Blob;
+    typedef struct { float x,y,mean; int n,peak,luma_max; } Blob;
     Blob blobs[32];
     int count=0;
     float best=0,second=0;
+    const int wide_mode = (VISION_WIDTH >= 640);
     if(cfg->board_width_m<=0 || cfg->board_height_m<=0)return 0;
     for(int start=0;start<CELLS;++start) {
         /* Empty backgrounds dominate. Skip eight zero cells per load. */
@@ -449,7 +453,7 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
         }
         if(!point_mask[start])continue;
         unsigned head=0,tail=0;
-        int x0=CW,y0=CH,x1=0,y1=0,peak=0,red_cells=0,hot=0;
+        int x0=CW,y0=CH,x1=0,y1=0,peak=0,luma_max=0,red_cells=0,hot=0;
         float sx=0,sy=0,sw=0,sum=0;
         point_mask[start]=0;queue_buf[tail++]=(uint32_t)start;
         while(head<tail) {
@@ -457,23 +461,38 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
             int at=2*y*VISION_WIDTH+2*x;
             int y00=p[at],y01=p[at+1],y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
             int yy=(y00+y01+y10+y11)/4;
+            int ym = y00;
+            if(y01>ym)ym=y01;
+            if(y10>ym)ym=y10;
+            if(y11>ym)ym=y11;
+            if(ym>luma_max)luma_max=ym;
             int uv=PIXELS+y*VISION_WIDTH+2*x;
             int u=p[uv],v=p[uv+1];
             int sig=red_strength(yy,v);
-            red_cells+=yy>=50 && u<=130 && v>=160 && v-u>=40;
-            hot+=(sig>=228 || (yy>=180 && v>=130));
             /* Full-resolution intensity-weighted subpixel centroid inside the
              * 2x2 cell reduces quantization jitter and fringe asymmetry. */
             int s00=red_strength(y00,v),s01=red_strength(y01,v);
             int s10=red_strength(y10,v),s11=red_strength(y11,v);
+            int px_max = s00;
+            if(s01>px_max)px_max=s01;
+            if(s10>px_max)px_max=s10;
+            if(s11>px_max)px_max=s11;
+            if(wide_mode) {
+                red_cells += (yy>=36 && u<=132 && v>=142 && v-u>=24);
+                hot += (px_max>=165 || (yy>=165 && v>=130));
+            } else {
+                red_cells+=yy>=50 && u<=130 && v>=160 && v-u>=40;
+                hot+=(sig>=228 || (yy>=180 && v>=130));
+            }
             float w00=fmaxf(1.0f,(float)s00-55.0f),w01=fmaxf(1.0f,(float)s01-55.0f);
             float w10=fmaxf(1.0f,(float)s10-55.0f),w11=fmaxf(1.0f,(float)s11-55.0f);
             float cw=w00+w01+w10+w11;
             sw+=cw;
             sx+=(w00+w10)*(2*x)+(w01+w11)*(2*x+1);
             sy+=(w00+w01)*(2*y)+(w10+w11)*(2*y+1);
-            sum+=sig;
-            if(sig>peak)peak=sig;
+            sum += wide_mode ? (float)px_max : (float)sig;
+            int cell_peak = wide_mode ? px_max : sig;
+            if(cell_peak>peak)peak=cell_peak;
             if(x<x0)x0=x;
             if(x>x1)x1=x;
             if(y<y0)y0=y;
@@ -485,9 +504,13 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
                 if(point_mask[nq]) {point_mask[nq]=0;queue_buf[tail++]=(uint32_t)nq;}
             }
         }
-        if(tail<2 || tail>32 || red_cells<1 || hot<1 || (red_cells<2 && hot<2) || x1-x0>7 || y1-y0>7 ||
-           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<222 || sw<=0.0f)continue;
-        Blob cand=(Blob){sx/sw,sy/sw,sum/tail,(int)tail};
+        int min_cells = 2;
+        int min_peak = wide_mode ? 212 : 222;
+        int shape_ok = wide_mode ? (tail >= (unsigned)min_cells && tail <= 36 && red_cells >= 1 && hot >= 1 && luma_max >= 165) :
+                                   (tail >= 2 && tail <= 32 && red_cells >= 1 && hot >= 1 && (red_cells >= 2 || hot >= 2));
+        if(!shape_ok || x1-x0>7 || y1-y0>7 ||
+           x0<1 || y0<1 || x1>=CW-1 || y1>=CH-1 || peak<min_peak || sw<=0.0f)continue;
+        Blob cand=(Blob){sx/sw,sy/sw,sum/tail,(int)tail,peak,luma_max};
         if(count<32) {
             blobs[count++]=cand;
         } else {
@@ -501,10 +524,18 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
         Blob *a=&blobs[i],*b=&blobs[j];
         float dx=b->x-a->x,dy=(b->y-a->y)*VISION_Y_SCALE,dist=hypotf(dx,dy);
         float ratio=(float)a->n/b->n,mean=(a->mean+b->mean)*.5f;
+        int max_pk = a->peak > b->peak ? a->peak : b->peak;
+        int min_pk = a->peak < b->peak ? a->peak : b->peak;
+        int max_lm = a->luma_max > b->luma_max ? a->luma_max : b->luma_max;
+        int min_lm = a->luma_max < b->luma_max ? a->luma_max : b->luma_max;
+        float max_dist = wide_mode ? 48.0f : 36.0f;
+        float max_ratio = wide_mode ? 4.5f : 2.5f;
+        float max_mdiff = wide_mode ? 95.0f : 60.0f;
         float inside=0,outside[2]={0,0};
         int dark=0,light[2]={0,0},ok=1;
-        if(dist<8 || dist>36 || ratio<.4f || ratio>2.5f ||
-           fabsf(a->mean-b->mean)>60)continue;
+        if(dist<8 || dist>max_dist || ratio<(1.0f/max_ratio) || ratio>max_ratio ||
+           fabsf(a->mean-b->mean)>max_mdiff)continue;
+        if(wide_mode && (max_pk < 238 || min_pk < 212 || max_lm < 190 || min_lm < 165 || fabsf(dy) > 0.28f * dist)) continue;
         /* Baseline supplies roll; sample across the board, not a fitted quad. */
         float nx=-dy/dist,ny=dx/dist;
         float h=dist*cfg->board_height_m/cfg->board_width_m;
@@ -514,7 +545,9 @@ static int detect_point_pair(const uint8_t *p, const VisionConfig *cfg, VisionDe
             if(x<0 || x>=VISION_WIDTH || y<0 || y>=VISION_HEIGHT){ok=0;continue;}
             int yy=p[y*VISION_WIDTH+x];inside+=yy;dark+=yy<90;
         }
-        if(!ok || dark<21 || inside/25>75 || mean-inside/25<45)continue;
+        float max_inside = wide_mode ? 52.0f : 75.0f;
+        int min_dark = wide_mode ? 23 : 21;
+        if(!ok || dark<min_dark || inside/25>max_inside || mean-inside/25<55)continue;
         for(int k=0;k<5;++k)for(int side=-1;side<=1;side+=2) {
             float t=.25f+.125f*k,s=side*.72f*h;
             int x=(int)lroundf(a->x+t*dx+s*nx),y=(int)lroundf(a->y+(t*dy+s*ny)/VISION_Y_SCALE);

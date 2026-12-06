@@ -1,6 +1,6 @@
 # Drone：视觉引导无人机
 
-当前源码为定点v14（含 GNC 2.1 优化）：低质量光流时保持定高、航向和回正，可靠光流恢复后恢复水平控制；测距、姿态异常时自主降落。有稳定有效视觉目标时由s55策略导航，无目标时定点；返回视觉不再要求地面光流同时合格。状态与历史记录见[定点状态](onboard/POSITION_HOLD.md)，数据集中在`work/position-hold-current/`。
+当前源码为定点v14（含 GNC 2.1 优化）与全自主单任务高速截击状态机（`--mission`：[mission_control.c](onboard/mission_control.c) + [strike_estimator.c](onboard/strike_estimator.c)，无需飞手代飞，从起飞台全自主离台绕塔奔袭、三维 True-PN 高速撞击并在有电时定距循环复击，低电自动降落）。`s55_hold` 模式下低质量光流保持定高、航向和回正，可靠光流恢复后恢复水平控制；有稳定有效视觉目标时由s55策略导航，无目标时定点。状态与历史记录见[定点状态](onboard/POSITION_HOLD.md)，数据集中在`work/position-hold-current/`。
 
 三个控制方案分别为主分支时序DAgger、非对称PPO和视觉惯性控制，代码/记录按方案分目录，共享仿真、时序网络和机载工具。当前`codex/visual-inertial-control`已包含`codex/asymmetric-ppo-research`的历史；main分支保存已部署s55基线方案，未提交飞控修改保留，清理结果尚未提交。
 

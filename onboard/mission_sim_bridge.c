@@ -88,7 +88,7 @@ void *mission_sim_create(float approach_speed_m_s, float low_battery_volts,
     if (!h) return NULL;
     MissionConfig cfg;
     mission_config_default(&cfg);
-    if (approach_speed_m_s >= 1.0f && approach_speed_m_s <= 2.0f) {
+    if (approach_speed_m_s >= 0.8f && approach_speed_m_s <= 3.5f) {
         cfg.approach_speed_m_s = approach_speed_m_s;
         cfg.ram_speed_m_s = approach_speed_m_s;
     }
@@ -265,6 +265,7 @@ int mission_sim_step(
                    h->guard.valid_streak >= 5 && now_ms - h->guard.valid_since_ms >= 160),
         .new_frame = vis_new_frame,
         .camera_fault = camera_fault,
+        .lamp_pair = (vis_lamp_px > 0.5f) ? 1 : ((vis_valid && !camera_fault) ? 2 : 0),
         .uv = {vis_u, vis_v},
         .range_m = vis_range_m,
         .lamp_px = vis_lamp_px

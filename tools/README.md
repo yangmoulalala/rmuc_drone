@@ -5,7 +5,7 @@
 | 用途 | 命令 |
 |---|---|
 | 统一 WebUI（真机操作台 + 按需 3D 仿真） | `.venv/bin/python -m tools.webui --port 8770` |
-| 命令行无头 3D 仿真验证 | `.venv/bin/python -m tools.webui --headless --preset cross_arena_pad2_to_base_plus_x --duration 26` |
+| 命令行无头 3D 纯自主仿真验证 | `.venv/bin/python -m tools.webui --headless --preset cross_arena_pad2_to_base_plus_x --duration 26` |
 | 独立命令行真机摄像头预览（共享策略画面） | `python3 tools/live_preview.py --port 8765 --every 8` |
 | 独立命令行真机摄像头预览（无需飞控连接） | `python3 tools/live_preview.py --mode shadow --port 8765 --every 4` |
 

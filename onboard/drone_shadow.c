@@ -467,11 +467,11 @@ static int parse_options(int argc, char **argv, Options *opt)
         }
         else if (!strcmp(argv[i], "--mission-speed") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_speed_m_s) ||
-                opt->mission_speed_m_s < 0.8f || opt->mission_speed_m_s > 2.5f) return -1;
+                opt->mission_speed_m_s < 0.8f || opt->mission_speed_m_s > 3.5f) return -1;
         }
         else if (!strcmp(argv[i], "--mission-search-yaw") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_search_yaw_deg_s) ||
-                opt->mission_search_yaw_deg_s < 0.0f || opt->mission_search_yaw_deg_s > 120.0f) return -1;
+                opt->mission_search_yaw_deg_s < 0.0f || opt->mission_search_yaw_deg_s > 160.0f) return -1;
             opt->has_mission_search_yaw = 1;
         }
         else if (!strcmp(argv[i], "--mission-retreat-dist") && i + 1 < argc) {
@@ -480,7 +480,7 @@ static int parse_options(int argc, char **argv, Options *opt)
         }
         else if (!strcmp(argv[i], "--mission-retreat-speed") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_retreat_speed_m_s) ||
-                opt->mission_retreat_speed_m_s < 0.3f || opt->mission_retreat_speed_m_s > 1.8f) return -1;
+                opt->mission_retreat_speed_m_s < 0.3f || opt->mission_retreat_speed_m_s > 2.2f) return -1;
         }
         else if (!strcmp(argv[i], "--mission-low-battery") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_low_battery_v) ||
@@ -1067,6 +1067,7 @@ int main(int argc, char **argv)
                                    mission_now_ms - target_guard.valid_since_ms >= (opt.raw10 ? 160 : 0)),
                         .new_frame = new_frame,
                         .camera_fault = camera_fault_latched,
+                        .lamp_pair = detection.lamp_pair,
                         .uv = {aligned_uv[0], aligned_uv[1]},
                         .range_m = z_est,
                         .lamp_px = detection.lamp_length_px
