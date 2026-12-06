@@ -119,6 +119,7 @@ typedef struct {
     float search_hold_y_m;
     int search_anchor_set;
     int launched_via_takeoff;
+    int midflight_relaunch;
     int seen_in_approach;
     float search_swept_deg;
     float ram_entry_dist_m;

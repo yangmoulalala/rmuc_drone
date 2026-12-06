@@ -378,6 +378,33 @@ static void test_audit_p0_regressions(void)
         assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
     }
     assert(fabsf(mc.vertical.ground_m) < 0.01f && fabsf(mc.height_m - 1.08f) < 0.05f);
+
+    /* 8. Low-battery tilt envelope (3.30 V): vertical climb thrust headroom preserved;
+     *    mid-flight CrashFlip recovery must clear old target/corridor and engage floor search! */
+    mission_reset(&mc, &cfg);
+    mc.est.pad_launched = 1;
+    mc.impact_count = 1;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.state = MISSION_GROUND_RECOVER;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    for (uint64_t t = 1020; t <= 1940; t += 20) {
+        m = make_msp(t, 178.0f, 0.0f, 95.0f, 3.8f, 0, 1, 0, 1, 0.0f, 0.0f, 1);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(out.state == MISSION_TURTLE_PREP);
+    m = make_msp(1960, 178.0f, 0.0f, 95.0f, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    assert(mission_step(&mc, 1960, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    m = make_msp(2020, 40.0f, 0.0f, 95.0f, 3.8f, 1, 1, 1, 1, 0.0f, 0.0f, 1);
+    assert(mission_step(&mc, 2020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TURTLE_SETTLE);
+    for (uint64_t t = 2040; t <= 2940; t += 20) {
+        m = make_msp(t, 1.0f, 1.0f, 95.0f, 3.8f, 0, 1, 0, 1, 0.0f, 0.0f, 1);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(out.state == MISSION_TAKEOFF && mc.midflight_relaunch == 1 &&
+           mc.est.base_anchored == 0 && mc.est.pad_launched == 0);
 }
 
 int main(void)

@@ -181,7 +181,13 @@ static void accel_body_to_rates_and_thrust(MissionController *mc, const MspClien
 {
     float a_up = fmaxf(4.2f, compute_vertical_accel(mc, msp, target_vz, vertical_cos,
                                                     step_dt, update_z_int, thrust_out));
-    float max_h = a_up * tanf(max_tilt_rad);
+    float flim = force_limit_for_battery(msp);
+    /* Low-voltage thrust-tilt envelope: reserve 94% of current battery-limited total thrust
+     * for vertical lift so late-battery (3.25..3.50V) high-speed maneuvers never saturate! */
+    float req_fz = FLIGHT_MASS_KG * fmaxf(GRAV * 0.90f, a_up);
+    float max_h_bat = (0.94f * flim > req_fz) ?
+        sqrtf((0.94f * flim) * (0.94f * flim) - req_fz * req_fz) / FLIGHT_MASS_KG : 1.5f;
+    float max_h = fminf(a_up * tanf(max_tilt_rad), fmaxf(1.5f, max_h_bat));
     float h_mag = hypotf(a_fwd_cmd, a_left_cmd);
     if (h_mag > max_h && h_mag > 1e-4f) {
         float s = max_h / h_mag;
@@ -191,7 +197,6 @@ static void accel_body_to_rates_and_thrust(MissionController *mc, const MspClien
     float target_pitch = atan2f(a_fwd_cmd, a_up);
     float target_roll = atan2f(-a_left_cmd, hypotf(a_up, a_fwd_cmd));
 
-    float flim = force_limit_for_battery(msp);
     float vec_force = FLIGHT_MASS_KG * sqrtf(a_fwd_cmd * a_fwd_cmd +
                                              a_left_cmd * a_left_cmd +
                                              a_up * a_up);
@@ -598,7 +603,8 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             }
             float vz_des = clipf(3.0f * (mc->cfg.takeoff_altitude_m - mc->est.arena_z_m), 0.55f, 1.65f);
             float vf_des = 0.0f, vl_des = 0.0f;
-            if (mc->est.arena_z_m >= 0.22f && mc->cfg.route_mode != MISSION_ROUTE_FLOOR_SEARCH &&
+            if (mc->est.arena_z_m >= 0.22f && !mc->midflight_relaunch &&
+                mc->cfg.route_mode != MISSION_ROUTE_FLOOR_SEARCH &&
                 !vis.present && mc->impact_count == 0) {
                 vf_des = 1.65f;
                 vl_des = -0.75f; /* Step briskly forward-right off the 0.59m pad! */
@@ -629,11 +635,13 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             enter_state(mc, MISSION_APPROACH, now_ms, "transit_target_locked");
         } else {
             int corridor_active =
+                !mc->midflight_relaunch &&
                 (mc->cfg.route_mode == MISSION_ROUTE_CORRIDOR ||
                  (mc->cfg.route_mode == MISSION_ROUTE_AUTO && mc->est.pad_launched)) &&
                 !mc->est.base_anchored && mc->impact_count == 0 && mc->est.pos_x_m < 8.5f;
 
-            int pad_probe = (mc->cfg.route_mode == MISSION_ROUTE_AUTO &&
+            int pad_probe = !mc->midflight_relaunch &&
+                            (mc->cfg.route_mode == MISSION_ROUTE_AUTO &&
                              mc->launched_via_takeoff &&
                              !mc->est.pad_launched && mc->impact_count == 0 &&
                              !vis.present && elapsed < 260 &&
@@ -1190,9 +1198,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 }
                 mc->turtle_attempts = 0;
                 mc->yaw_target_deg = msp->yaw_deg;
-                mc->est.vertical_init = 0;
-                mc->est.arena_z_m = 0.035f;
-                mc->est.vz_m_s = 0.0f;
+                if (mc->impact_count > 0 || mc->est.pad_launched || mc->est.target_init)
+                    mc->midflight_relaunch = 1;
+                strike_estimator_start_session(&mc->est, msp->yaw_deg, 0.035f);
                 mc->thrust_n = 0.0f;
                 enter_state(mc, MISSION_TAKEOFF, now_ms, "ground_upright_retakeoff");
                 pack_raw_output(mc, out, 1500, 1500, 1500, 1000, DRONE_FC_MODE_NORMAL,
@@ -1285,9 +1293,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 }
                 mc->turtle_attempts = 0;
                 mc->yaw_target_deg = msp->yaw_deg;
-                mc->est.vertical_init = 0;
-                mc->est.arena_z_m = 0.035f;
-                mc->est.vz_m_s = 0.0f;
+                if (mc->impact_count > 0 || mc->est.pad_launched || mc->est.target_init)
+                    mc->midflight_relaunch = 1;
+                strike_estimator_start_session(&mc->est, msp->yaw_deg, 0.035f);
                 mc->thrust_n = 0.0f;
                 enter_state(mc, MISSION_TAKEOFF, now_ms, "turtle_success_retakeoff");
                 pack_raw_output(mc, out, 1500, 1500, 1500, 1000, DRONE_FC_MODE_NORMAL,
