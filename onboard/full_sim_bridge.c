@@ -76,6 +76,13 @@ void *full_sim_vision_create(int width, int height,
     return v;
 }
 
+void full_sim_vision_set_color(void *ptr, int target_color)
+{
+    FullSimVisionCtx *v = (FullSimVisionCtx *)ptr;
+    if (!v) return;
+    v->cfg.target_color = (target_color == VISION_COLOR_BLUE) ? VISION_COLOR_BLUE : VISION_COLOR_RED;
+}
+
 void full_sim_vision_destroy(void *ptr)
 {
     free(ptr);

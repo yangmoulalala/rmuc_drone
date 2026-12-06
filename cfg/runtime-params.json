@@ -11,6 +11,7 @@
     "low_battery": 3.25,
     "impact_g": 2.0,
     "max_turtle": 3,
-    "use_s55_approach": false
+    "use_s55_approach": false,
+    "target_color": "red"
   }
 }

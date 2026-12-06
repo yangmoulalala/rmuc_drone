@@ -55,6 +55,7 @@ DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
     "impact_g": 2.00,           # g
     "max_turtle": 3,            # 0..6
     "use_s55_approach": False,  # bool
+    "target_color": "red",      # "red" or "blue"
 }
 
 _RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
@@ -140,6 +141,9 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
             out["use_s55_approach"] = v.strip().lower() in ("1", "true", "yes", "on")
         else:
             out["use_s55_approach"] = bool(v)
+    if "target_color" in raw and raw["target_color"] is not None:
+        tc = str(raw["target_color"]).strip().lower()
+        out["target_color"] = "blue" if tc in ("blue", "1") else "red"
     return out
 
 
@@ -177,6 +181,7 @@ def format_runtime_params_file(params: dict[str, Any]) -> str:
         f"impact_g={norm['impact_g']:.2f}",
         f"max_turtle={int(norm['max_turtle'])}",
         f"use_s55_approach={1 if norm['use_s55_approach'] else 0}",
+        f"target_color={norm['target_color']}",
     ]
     return "\n".join(lines) + "\n"
 

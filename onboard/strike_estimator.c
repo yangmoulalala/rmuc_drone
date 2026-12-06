@@ -495,15 +495,20 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
             est->arena_z_m - est->vz_m_s * cam_lag_s + cam_lvl[2]
         };
         float r_clamped = clipf(vis_range_m, 0.25f, 11.5f);
+        float z_meas_raw = cam_pos[2] + r_clamped * ray_L[2];
         float z_meas[3] = {
             cam_pos[0] + r_clamped * ray_L[0],
             cam_pos[1] + r_clamped * ray_L[1],
-            clipf(cam_pos[2] + r_clamped * ray_L[2], 0.45f, 1.65f)
+            clipf(z_meas_raw, 0.45f, 1.65f)
         };
 
-        /* Universal close POINT_PAIR clutter gate: at <3.35m, real 135x56mm LED boards
-         * span >=14px and are ALWAYS detected as LAMP_PAIR (lamp_pair == 1), never 2! */
+        /* Ground-robot armor elevation gate: Base board sits at Z=1.06 m, whereas ground
+         * robot armors sit at Z<=0.40 m; reject unanchored targets below 0.54 m! */
         int corridor_point_clutter = (lamp_pair == 2 && vis_range_m < 3.35f) ? 1 : 0;
+        if (!est->base_anchored && est->arena_z_m >= 0.35f && r_clamped <= 7.2f &&
+            z_meas_raw < 0.54f && (est->pad_launched || z_meas_raw > -0.25f)) {
+            corridor_point_clutter = 1;
+        }
         if (lamp_pair == 2 && est->pad_launched && !est->base_anchored) {
             float glob_ang_deg = fabsf(atan2f(z_meas[1], fmaxf(1.0f, z_meas[0])) * RAD2DEG);
             if (z_meas[0] < 6.0f || glob_ang_deg > 25.0f)

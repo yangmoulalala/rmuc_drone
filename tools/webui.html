@@ -638,6 +638,17 @@
           </div>
           <label class="p-check"><input id="u-mission-en" type="checkbox" checked /> 真机启用 <code>--mission</code> 全自主任务状态机</label>
           <label class="p-check"><input id="u-use-s55" type="checkbox" /> <code>--mission</code> 接近阶段启用 s55 神经网络策略</label>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-target-color">敌方目标灯条颜色</label>
+              <span class="unit">红方 / 蓝方</span>
+            </div>
+            <select id="u-target-color">
+              <option value="red">红灯敌方基地（red，我方为蓝）</option>
+              <option value="blue">蓝灯敌方基地（blue，我方为红）</option>
+            </select>
+            <div class="desc">同步切换机载视觉检测通道与 3D 仿真阵营灯色，并结合高度门限屏蔽地面车辆装甲板灯条。</div>
+          </div>
           <div style="font-size:11px;color:var(--muted);margin-top:4px;">当前板端相机模型 (只读)：</div>
           <div id="u-cur-model" class="mono-box">未连接真机 / 未读取</div>
         </div>
@@ -871,6 +882,7 @@ const DEFAULT_RUNTIME_PARAMS = {
   impact_g: 2.00,
   max_turtle: 3,
   use_s55_approach: false,
+  target_color: "red",
 };
 
 function readUnifiedParamsForm() {
@@ -892,6 +904,7 @@ function readUnifiedParamsForm() {
       impact_g: num("impg", DEFAULT_RUNTIME_PARAMS.impact_g),
       max_turtle: Math.round(num("turtle", DEFAULT_RUNTIME_PARAMS.max_turtle)),
       use_s55_approach: document.getElementById("u-use-s55").checked,
+      target_color: document.getElementById("u-target-color").value || "red",
     },
   };
 }
@@ -911,6 +924,7 @@ function writeUnifiedParamsForm(data) {
   document.getElementById("u-impg").value = d.impact_g;
   document.getElementById("u-turtle").value = d.max_turtle;
   document.getElementById("u-use-s55").checked = !!d.use_s55_approach;
+  document.getElementById("u-target-color").value = (d.target_color === "blue") ? "blue" : "red";
   if (data.camera_model !== undefined) {
     document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
   }

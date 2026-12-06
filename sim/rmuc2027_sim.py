@@ -132,6 +132,8 @@ def _load_full_sim_lib() -> ctypes.CDLL:
     lib = ctypes.CDLL(str(FULL_SIM_LIB))
     lib.full_sim_vision_create.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_float] * 12
     lib.full_sim_vision_create.restype = ctypes.c_void_p
+    lib.full_sim_vision_set_color.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.full_sim_vision_set_color.restype = None
     lib.full_sim_vision_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_vision_destroy.restype = None
     lib.full_sim_vision_detect_nv12.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(FullSimVisionOut)]
@@ -335,6 +337,7 @@ class RMUC2027SimConfig:
     low_battery_volts: float | None = None  # None -> profile default (3.25 V)
     impact_fwd_decel_g: float = 2.00
     max_turtle_attempts: int = 3
+    target_color: str = "red"
     human_arm: bool = True
     human_override: bool = True
     pilot_waypoints: list[tuple[float, float, float]] = field(default_factory=list)
@@ -378,6 +381,17 @@ class RMUC2027Session:
             int(self.cfg.max_turtle_attempts),
             1 if self.cfg.use_s55_in_mission else 0,
         )
+        col_int = 1 if str(self.cfg.target_color).lower() == "blue" else 0
+        self.world.lib_ctrl.full_sim_vision_set_color(self.world.vision_ctx, col_int)
+        if self.world.renderer is not None and self.hw_real is not None:
+            self.world.renderer.set_camera_extrinsics(
+                self.hw_real.cam_offset_m,
+                self.hw_real.cam_R_bc,
+                exposure_scale=self.hw_real.cam_exposure_scale,
+                bloom_gain=self.hw_real.cam_bloom_gain,
+                target_base=self.target_base,
+                target_color=self.cfg.target_color,
+            )
 
     def close(self) -> None:
         self._destroy_ctrl()
@@ -423,6 +437,7 @@ class RMUC2027Session:
                 exposure_scale=hw.cam_exposure_scale,
                 bloom_gain=hw.cam_bloom_gain,
                 target_base=self.target_base,
+                target_color=self.cfg.target_color,
             )
 
         spawn_p = self.cfg.spawn_pos if self.cfg.spawn_pos is not None else tuple(preset_info["spawn_pos"])

@@ -99,6 +99,9 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
             cfg.max_turtle_attempts = max(0, min(6, int(round(v))))
     if "use_s55_approach" in rp and rp["use_s55_approach"] is not None:
         cfg.use_s55_in_mission = bool(rp["use_s55_approach"])
+    if "target_color" in rp and rp["target_color"] is not None:
+        tc = str(rp["target_color"]).strip().lower()
+        cfg.target_color = "blue" if tc in ("blue", "1") else "red"
 
 
 def _put_latest(q: mp.Queue, item: Any) -> None:

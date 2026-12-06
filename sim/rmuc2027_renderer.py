@@ -57,6 +57,7 @@ in vec3 v_col;
 in float v_em;
 in vec3 v_pos;
 uniform float u_red_sign_x;
+uniform float u_enemy_blue;
 
 layout(location = 0) out vec4 frag_color;
 layout(location = 1) out vec4 frag_glow;
@@ -90,12 +91,13 @@ void main() {
     vec3 glow = vec3(0.0);
 
     if (v_em > 0.5) {
-        if (!friendly_side) {
+        bool use_blue = (!friendly_side && u_enemy_blue > 0.5) || (friendly_side && u_enemy_blue <= 0.5);
+        if (!use_blue) {
             // Enemy Red Base LED lamp core: bright pink-white core + deep red halo emitter
             col = vec3(1.0, 0.86, 0.86);
             glow = vec3(1.0, 0.0, 0.0);
         } else {
-            // Friendly Blue Base LED lamp core: cyan-white core + blue halo (must be rejected by red detector)
+            // Blue Base LED lamp core: cyan-white core + deep blue halo
             col = vec3(0.84, 0.90, 1.0);
             glow = vec3(0.0, 0.0, 1.0);
         }
@@ -288,6 +290,7 @@ class RMUC2027CameraRenderer:
         self.bloom_gain = bloom_gain
         self.exposure = exposure
         self.red_sign_x = 1.0
+        self.enemy_blue = 0.0
 
         # Supersampled wider internal pinhole buffer (preserves thin LED cores at 2..6 m + sharp anti-aliasing)
         # Dynamically fit all unprojected corner/edge rays so wide-FOV & anisotropic modes (e.g. 800x424) never clip.
@@ -410,8 +413,9 @@ class RMUC2027CameraRenderer:
         exposure_scale: float | None = None,
         bloom_gain: float | None = None,
         target_base: str | None = None,
+        target_color: str | None = None,
     ) -> None:
-        """Update physical camera mounting offset, rotation, exposure, and enemy red base side."""
+        """Update physical camera mounting offset, rotation, exposure, and enemy base side/color."""
         self.cam_off = np.array(offset_m, dtype=np.float64).reshape(3)
         self.R_bc = np.array(R_bc, dtype=np.float64).reshape(3, 3)
         if exposure_scale is not None:
@@ -420,6 +424,8 @@ class RMUC2027CameraRenderer:
             self.bloom_gain = float(bloom_gain)
         if target_base is not None:
             self.red_sign_x = -1.0 if target_base == "minus_x" else 1.0
+        if target_color is not None:
+            self.enemy_blue = 1.0 if str(target_color).lower() == "blue" else 0.0
 
     def _compute_mvp(self, p_body: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Build MVP mapping Arena Z-up world coordinates -> OpenGL clip space."""
@@ -454,6 +460,7 @@ class RMUC2027CameraRenderer:
         self.prog_scene["u_mvp"].write(mvp.tobytes())
         self.prog_scene["u_emissive_boost"].value = 1.0
         self.prog_scene["u_red_sign_x"].value = self.red_sign_x
+        self.prog_scene["u_enemy_blue"].value = self.enemy_blue
         self.vao_arena.render()
         if self.add_vertical_boards:
             self.vao_boards.render()

@@ -98,6 +98,7 @@ typedef struct {
     int mission_max_turtle;
     int has_mission_max_turtle;
     int mission_use_s55;
+    int target_color;
 } Options;
 
 enum { OUTPUT_SHADOW = 0, OUTPUT_NEUTRAL = 1, OUTPUT_POLICY = 2 };
@@ -497,6 +498,14 @@ static int parse_options(int argc, char **argv, Options *opt)
             opt->has_mission_max_turtle = 1;
         }
         else if (!strcmp(argv[i], "--mission-use-s55")) opt->mission_use_s55 = 1;
+        else if (!strcmp(argv[i], "--target-color") && i + 1 < argc) {
+            const char *col = argv[++i];
+            if (!strcmp(col, "red") || !strcmp(col, "RED") || !strcmp(col, "0"))
+                opt->target_color = VISION_COLOR_RED;
+            else if (!strcmp(col, "blue") || !strcmp(col, "BLUE") || !strcmp(col, "1"))
+                opt->target_color = VISION_COLOR_BLUE;
+            else { fprintf(stderr, "invalid target color: %s\n", col); return -1; }
+        }
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) {
             const char *mode = argv[++i];
             if (!strcmp(mode, "shadow")) opt->output_mode = OUTPUT_SHADOW;
@@ -725,6 +734,7 @@ int main(int argc, char **argv)
     vision_cfg.board_width_m = opt.target_width_m;
     vision_cfg.board_height_m = opt.target_height_m;
     vision_cfg.lamp_length_m = opt.lamp_length_m;
+    vision_cfg.target_color = opt.target_color;
     /* Do not block output on missing calibration/approval files. */
     camera_calibrated = 1;
     flight_policy_reset(&flight_policy);

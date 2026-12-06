@@ -46,6 +46,7 @@ if [ -r /oem/drone/runtime_params ]; then
             impact_g) [ -n "${param_v:-}" ] && set -- "$@" --mission-impact-g "$param_v" ;;
             max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --mission-max-turtle "$param_v" ;;
             use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
+            target_color) [ -n "${param_v:-}" ] && set -- "$@" --target-color "$param_v" ;;
         esac
     done < /oem/drone/runtime_params
 fi

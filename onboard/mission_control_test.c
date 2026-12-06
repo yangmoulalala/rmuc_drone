@@ -405,6 +405,32 @@ static void test_audit_p0_regressions(void)
     }
     assert(out.state == MISSION_TAKEOFF && mc.midflight_relaunch == 1 &&
            mc.est.base_anchored == 0 && mc.est.pad_launched == 0);
+
+    /* 9. Ground-robot armor elevation gate: airborne at Z=0.90m, an unanchored
+     *    detection aiming down onto floor Z~0.25m (v=-1.0) at 3.5m must be rejected,
+     *    while the elevated Z=1.06m Base (v=-0.2) at 3.5m locks immediately. */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.90f);
+    mc.est.pad_launched = 1;
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.height_m = 0.90f;
+    vis.present = 1; vis.stable = 1; vis.new_frame = 1; vis.lamp_pair = 1;
+    vis.range_m = 3.5f;
+    vis.uv[0] = 0.0f; vis.uv[1] = -1.0f; /* -> ray_Z ~ sin(+14 - 25.6) < -0.20 -> z_meas_raw < 0.25 m */
+    for (uint64_t t = 1020; t <= 1120; t += 20) {
+        m = make_msp(t, 0.0f, 0.0f, 0.0f, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 900, 150);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.est.target_init == 0 && out.state == MISSION_SEARCH);
+
+    vis.uv[1] = -0.20f; /* +14 + 4.8 -> Base Z ~ 1.06+ m -> accepted! */
+    m = make_msp(1140, 0.0f, 0.0f, 0.0f, 3.8f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1140, 900, 150);
+    assert(mission_step(&mc, 1140, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.est.target_init == 1 && mc.est.target_locked == 1 && out.state == MISSION_APPROACH);
 }
 
 int main(void)

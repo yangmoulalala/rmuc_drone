@@ -219,5 +219,31 @@ int main(int argc, char **argv)
                measured_shift, ok ? "PASS" : "FAIL");
         rc |= !ok;
     }
+
+    /* Blue-enemy switch test: blue lamps must lock under VISION_COLOR_BLUE while
+     * red lamps are rejected, keeping red-paint background rejection intact. */
+    {
+        VisionConfig cfg;
+        VisionDetection d;
+        vision_default_config(&cfg);
+        cfg.target_color = VISION_COLOR_BLUE;
+        fill_nv12(30, 128, 128);
+        lamp(135, 110, 30, 250, 210, 95);
+        lamp(185, 110, 30, 250, 210, 95);
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_b = d.valid && fabsf(d.cx - 160.0f) < 1.5f;
+        printf("blue lamps under BLUE        %s (valid=%d cx=%.1f)\n",
+               ok_b ? "PASS" : "FAIL", d.valid, d.cx);
+        rc |= !ok_b;
+
+        fill_nv12(30, 128, 128);
+        lamp(135, 110, 30, 250, 95, 205);
+        lamp(185, 110, 30, 250, 95, 205);
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_r = !d.valid;
+        printf("red lamps rejected by BLUE   %s (valid=%d)\n",
+               ok_r ? "PASS" : "FAIL", d.valid);
+        rc |= !ok_r;
+    }
     return rc;
 }

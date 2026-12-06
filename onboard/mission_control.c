@@ -469,7 +469,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                                   mtf_rotation_deg, 0, vis.new_frame, vis.present, lp,
                                   vis.uv, vis.range_m);
             mc->thrust_n = FLIGHT_MASS_KG * GRAV / fmaxf(0.65f, cos_tilt);
-            if (vis.stable || mc->est.target_locked) {
+            if ((vis.stable && mc->est.target_init) || mc->est.target_locked) {
                 ++mc->attack_attempts;
                 enter_state(mc, MISSION_APPROACH, now_ms, "airborne_target_locked");
             } else {
@@ -570,7 +570,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
         }
 
         /* Early strike lock ONLY on verified close target (<3.2m, never far point clutter!) */
-        int safe_early_lock = (vis.present && vis.range_m <= 3.2f && !mc->est.pad_launched &&
+        int safe_early_lock = (vis.present && mc->est.target_init && vis.range_m <= 3.2f && !mc->est.pad_launched &&
                                (vis.stable || (lp == 1 && mc->est.lock_score >= 1.55f)));
         if (safe_early_lock && mc->est.arena_z_m >= mc->cfg.min_attack_height_m) {
             mc->est.target_locked = 1;
@@ -628,7 +628,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
     if (mc->state == MISSION_SEARCH) {
         int clearing_tower = (mc->est.pad_launched && mc->impact_count == 0 &&
                               mc->est.pos_x_m < 2.24f && mc->est.last_vis_range_m > 5.8f);
-        if ((vis.stable || mc->est.target_locked) && !clearing_tower) {
+        if (((vis.stable && mc->est.target_init) || mc->est.target_locked) && !clearing_tower) {
             mc->est.target_locked = 1;
             mc->approach_yaw_deg = mc->est.attack_yaw_cw_deg;
             ++mc->attack_attempts;

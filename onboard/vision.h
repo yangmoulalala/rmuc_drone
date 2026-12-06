@@ -17,6 +17,7 @@
 /* lamp_pair describes the evidence, not a boolean. POINT_PAIR has centres
  * only: its zero quads/length must never be used as measured endpoints. */
 enum { VISION_NO_LAMPS=0, VISION_LAMP_PAIR=1, VISION_POINT_PAIR=2 };
+enum { VISION_COLOR_RED=0, VISION_COLOR_BLUE=1 };
 
 typedef struct {
     int valid;
@@ -52,6 +53,7 @@ typedef struct {
     float board_width_m;
     float board_height_m;
     float lamp_length_m;
+    int target_color;
 } VisionConfig;
 
 void vision_default_config(VisionConfig *cfg);

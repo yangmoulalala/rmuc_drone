@@ -33,8 +33,8 @@
 - **C99 三维 BVH 碰撞与 ToF 引擎**（`sim/arena_geom.c` → `libarena_geom.so`）：对全部 160 万三角面在 ~0.35 s 内建立 BVH，以 840 Hz 执行 `110×110×65 mm` 机体椭球碰撞/着地接触解算与 49 Hz 下视 MTF02P ToF 射线测距（完整复现起飞台边缘高度阶跃、坡道、基地顶面与倒置天花板反射）。
 - **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）超采样针孔缓冲渲染 800×424（`VISION_Y_SCALE=1.5`）、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与光学光晕的帧，按进攻目标自动区分敌方红灯装甲板与己方蓝灯基地，并转换为 BT.601 全范围 NV12 图像。
 - **双模式真实机载 C 栈桥接**（`onboard/full_sim_bridge.c` → `libfull_sim.so`）：
-  - **视觉与时序对齐**：直接调用 `vision_detect_nv12()`（支持 `0.35~10.0 m` 多尺度红灯对/双点信标检测与赛场红漆抗伪检）+ `camera_measure_target()` + `camera_sensor_to_policy_uv()`，并通过 `flight_align_ms()` 对齐相机管线与飞控姿态延迟；
-  - **模式 1（`mission`，默认纯自主零飞手辅助）**：运行精简重写版单任务高速截击状态机 `mission_control.c` + 超轻量纯代数滤波 `strike_estimator.c`（MTF02P 光流/ToF 台阶免疫地板锁定 + 姿态倾角气动阻力递推 + 三维红灯靶心滤波与命中地标重锚定 + 45ms 执行器延迟前向预测）+ 三维 True-PN 比例导引与全向定距快速循环复击，直至低电自主降落；
+  - **视觉与时序对齐**：直接调用 `vision_detect_nv12()`（支持 `0.35~10.0 m` 多尺度红/蓝双色切换敌方灯条与双点信标检测、赛场红漆抗伪检）+ `camera_measure_target()` + `camera_sensor_to_policy_uv()`，并通过 `flight_align_ms()` 对齐相机管线与飞控姿态延迟；
+  - **模式 1（`mission`，默认纯自主零飞手辅助）**：运行精简重写版单任务高速截击状态机 `mission_control.c` + 超轻量纯代数滤波 `strike_estimator.c`（MTF02P 光流/ToF 台阶免疫地板锁定 + 地面车辆低矮装甲板 `Z < 0.54 m` 高度屏蔽 + 姿态倾角气动阻力递推 + 三维靶心滤波与命中地标重锚定 + 45ms 执行器延迟前向预测）+ 三维 True-PN 比例导引、低电推力-倾角自适应限幅、空中翻机恢复与全向定距快速循环复击；
   - **模式 2（`s55_hold`）**：直接运行 `position_hold.c`（ADRC/LESO 定点及丢目标航向重捕获）+ `flight_policy.c`（`policy.h` 时序 s55 网络）+ `flight_safety.c` + 450 ms 近距（`≤1.25 m`）`terminal_coast`。
 
 ## 4. 快速使用
