@@ -707,11 +707,11 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 float ux = cosf(ay_ccw), uy = sinf(ay_ccw);
                 /* If vision hasn't re-acquired after 0.5s, expand standoff so even if ego pos
                  * drifted forward against the Base wall, we actively pull back into FOV! */
-                float extra_back = (elapsed > 450) ? clipf((elapsed - 450) * 0.0009f, 0.0f, 1.4f) : 0.0f;
-                float sx = mc->est.target_pos_m[0] - (0.92f + extra_back) * ux;
-                float sy = mc->est.target_pos_m[1] - (0.92f + extra_back) * uy;
+                float extra_back = (elapsed > 350) ? clipf((elapsed - 350) * 0.0011f, 0.0f, 1.35f) : 0.0f;
+                float sx = mc->est.target_pos_m[0] - (0.96f + extra_back) * ux;
+                float sy = mc->est.target_pos_m[1] - (0.96f + extra_back) * uy;
 
-                float scan_deg = vis.present ? 0.0f : (12.0f * sinf(elapsed * 0.0080f));
+                float scan_deg = vis.present ? 0.0f : (24.0f * sinf(elapsed * 0.0088f));
                 mc->yaw_target_deg = vis.present ? mc->est.attack_yaw_cw_deg :
                                      wrap_deg(mc->est.attack_yaw_cw_deg + scan_deg);
 
@@ -923,11 +923,11 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float af = af_fb + c1 * vf_des - mc->est.trim_fwd_m_s2;
             float al = al_fb + c1 * vl_des - mc->est.trim_left_m_s2;
 
-            /* Strike at Z=0.96..1.01m (solid Base wall backing, zero vaulting over 1.12m top lip!) */
-            float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.05f, 0.94f, 1.01f) : 0.98f;
+            /* Strike at Z=0.90..0.96m (solid Base wall backing, 16cm below 1.12m top lip -> ZERO roof vaulting!) */
+            float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.09f, 0.90f, 0.96f) : 0.93f;
             float pitch_deg_now = mc->est.pred_att_deg[1];
             float eff_cam_up_rad = clipf((CAMERA_TILT_DEG - pitch_deg_now) * DEG2RAD, 0.0f, 0.14f);
-            float z_fov = clipf(z_tgt - fminf(r_eff, 3.8f) * tanf(eff_cam_up_rad), 0.80f, 1.02f);
+            float z_fov = clipf(z_tgt - fminf(r_eff, 3.8f) * tanf(eff_cam_up_rad), 0.78f, 0.97f);
             float blend_ram = clipf((1.85f - r_eff) / 1.05f, 0.0f, 1.0f);
             float z_des = z_fov + blend_ram * (z_tgt - z_fov);
             mc->height_target_m = z_des;
@@ -982,7 +982,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             } else {
                 float af = 3.0f * (v_ram - mc->est.vel_fwd_m_s) + c1 * v_ram - mc->est.trim_fwd_m_s2;
                 float al = -2.8f * mc->est.vel_left_m_s - mc->est.trim_left_m_s2;
-                float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.05f, 0.94f, 1.01f) : 0.98f;
+                float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.09f, 0.90f, 0.96f) : 0.93f;
                 float vz_des = clipf(2.8f * (z_tgt - mc->est.arena_z_m), -0.65f, 0.75f);
                 float y_err = wrap_deg(mc->approach_yaw_deg - msp->yaw_deg) * DEG2RAD;
                 float y_rate = -2.6f * y_err - 0.30f * msp->rates_rad_s[2];
@@ -1014,8 +1014,8 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             mc->yaw_target_deg = mc->est.base_anchored ? mc->est.attack_yaw_cw_deg : mc->approach_yaw_deg;
             enter_state(mc, MISSION_RETREAT, now_ms, "impact_stabilized_retreat");
         } else {
-            float rec_z = mc->est.target_init ? 0.88f : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
-            float vz_des = clipf(2.0f * (rec_z - mc->est.arena_z_m), -0.55f, 0.45f);
+            float rec_z = mc->est.target_init ? 0.85f : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
+            float vz_des = clipf(2.4f * (rec_z - mc->est.arena_z_m), -0.85f, 0.35f);
             compute_vertical_accel(mc, msp, vz_des, vertical_cos, step_dt, 0, &thrust);
             /* Already begin gentle backward acceleration during recover! */
             float tp = -0.10f, tr = 0.0f;
@@ -1087,8 +1087,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float aim_yaw_cw = wrap_deg(mc->est.attack_yaw_cw_deg - atan2f(d_lat_aim, d_long_aim) * RAD2DEG);
             int nose_on_target = fabsf(wrap_deg(aim_yaw_cw - msp->yaw_deg)) <= 26.0f;
 
-            /* Fast piston re-strike as soon as standoff >= 0.54m & LEDs visible! */
-            if (elapsed >= 150 && dist_from_target >= 0.54f && vis.present && nose_on_target) {
+            /* Fast piston re-strike as soon as standoff >= 0.56m, centered in FOV, & LEDs visible! */
+            if (elapsed >= 150 && dist_from_target >= 0.56f && vis.present &&
+                nose_on_target && fabsf(vis.uv[0]) <= 0.65f) {
                 mc->est.target_locked = 1;
                 mc->approach_yaw_deg = aim_yaw_cw;
                 ++mc->attack_attempts;
@@ -1103,7 +1104,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 return 0;
             }
             if ((dist_from_target >= d_standoff - 0.04f && nose_on_target && elapsed >= 680) ||
-                elapsed >= 1400) {
+                elapsed >= 1100) {
                 mc->est.target_locked = 0;
                 mc->est.lock_score = fminf(mc->est.lock_score, 0.75f);
                 mc->yaw_target_deg = aim_yaw_cw;
@@ -1112,9 +1113,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             } else {
                 float ex = sx - mc->est.pred_pos_m[0];
                 float ey = sy - mc->est.pred_pos_m[1];
-                float v_ret = clipf(mc->cfg.retreat_speed_m_s, 0.75f, 2.00f);
-                float vx_des = clipf(2.6f * ex, -v_ret, v_ret);
-                float vy_des = clipf(2.6f * ey, -v_ret, v_ret);
+                float v_ret = clipf(mc->cfg.retreat_speed_m_s * 1.10f, 0.75f, 2.05f);
+                float vx_des = clipf(2.9f * ex, -v_ret, v_ret);
+                float vy_des = clipf(2.9f * ey, -v_ret, v_ret);
                 float vf_des, vl_des;
                 strike_launch_to_body_xy(&mc->est, msp->yaw_deg, vx_des, vy_des, &vf_des, &vl_des);
 

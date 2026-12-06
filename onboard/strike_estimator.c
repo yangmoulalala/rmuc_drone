@@ -670,7 +670,7 @@ void strike_estimator_confirm_impact(StrikeEstimator *est, float current_yaw_cw_
         est->vel_x_m_s += dv * ux;
         est->vel_y_m_s += dv * uy;
     }
-    est->vz_m_s = clipf(est->vz_m_s, -0.40f, 0.40f);
+    est->vz_m_s = clipf(est->vz_m_s, -0.50f, 1.25f);
     est->target_locked = 1;
     est->lock_score = 6.0f;
 }
