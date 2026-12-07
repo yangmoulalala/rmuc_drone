@@ -108,6 +108,23 @@
     position: absolute; top: 3px; right: 3px; padding: 1px 5px; font-size: 10px;
     background: rgba(127,29,29,0.85); border-color: #ef4444; color: #fff;
   }
+  .flow-seg-list {
+    display: flex; flex-direction: column; gap: 5px; max-height: 170px; overflow-y: auto;
+  }
+  .flow-seg-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    background: #0d131c; border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 8px; font-size: 11px;
+  }
+  .flow-seg-item .meta { color: var(--muted); font-family: ui-monospace, monospace; font-size: 10px; }
+  .flow-seg-item button.del {
+    padding: 1px 6px; font-size: 10px; background: rgba(127,29,29,0.85);
+    border-color: #ef4444; color: #fff;
+  }
+  #fl-wave-canvas {
+    width: 100%; height: 128px; display: block; background: #070b11;
+    border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px;
+  }
   .mono-box {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
     background: #0d131c; border: 1px solid var(--border); border-radius: 6px;
@@ -215,6 +232,14 @@
     padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
   }
   .p-sync-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 12px; }
+  .p-save-status {
+    font-size: 12px; font-weight: 600; padding: 7px 11px; border-radius: 6px;
+    border: 1px solid var(--border); background: #101722; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .p-save-status.ok { border-color: #166534; background: #0d2618; color: #86efac; }
+  .p-save-status.dirty { border-color: #92400e; background: #261b0c; color: #fde68a; }
+  .p-save-status.err { border-color: #991b1b; background: #2a1012; color: #fca5a5; }
   #events-log {
     max-height: 120px; overflow-y: auto;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -245,6 +270,7 @@
         <span class="pill">真机 & 仿真统一参数</span>
         <span id="params-badge-sim" class="pill amber">仿真未启动</span>
         <span id="params-badge-real" class="pill red">真机未连接</span>
+        <span id="params-badge-save" class="pill">已加载配置</span>
       </span>
     </div>
     <div id="toolbar-sim" class="toolbar hidden">
@@ -285,7 +311,7 @@
         <div>时间: <b id="h-time">0.00s</b> | 速度: <b id="h-spd">0.00 m/s</b> | 距基地: <b id="h-dist">--</b></div>
         <div>位置: <b id="h-pos">(0, 0, 0)</b> | ToF: <b id="h-tof">0.00m</b> (<span id="h-surf">-</span>)</div>
         <div>姿态 R/P/Y: <b id="h-rpy">0 / 0 / 0°</b> | 电池: <b id="h-bat">4.10V</b></div>
-        <div>基地命中: <b id="h-hits" style="color:#22c55e">0</b> (连续 <b id="h-consec" style="color:#38bdf8">0</b> | 首击 <b id="h-fhit">--</b>) | 障碍碰撞: <b id="h-obs" style="color:#f59e0b">0</b> | 反乌龟: <b id="h-turt">0</b></div>
+        <div>装甲命中: <b id="h-hits" style="color:#22c55e">0</b> (偏靶 <b id="h-bmiss" style="color:#ef4444">0</b> | 连续 <b id="h-consec" style="color:#38bdf8">0</b> | 首击 <b id="h-fhit">--</b>) | 障碍碰撞: <b id="h-obs" style="color:#f59e0b">0</b> | 反乌龟: <b id="h-turt">0</b></div>
       </div>
       <div class="hud-card" style="font-size:11px; color:var(--muted);">
         鼠标左键旋转视角 · 右键平移 · 滚轮缩放 · 绿色高亮=起飞降落点 · 红色高亮=基地目标装甲
@@ -397,6 +423,7 @@
         </div>
         <div style="display:flex;align-items:center;gap:10px;font-family:ui-monospace,monospace;">
           <span>目标: <b id="r-vis-state" style="color:var(--muted)">--</b></span>
+          <span>检测质量: <b id="r-vis-qual" style="color:var(--muted)">--</b></span>
           <span>测距: <b id="r-vis-range">--</b></span>
           <span>灯条: <b id="r-vis-lpx">--</b></span>
           <span>UV: <b id="r-vis-uv">--</b></span>
@@ -426,6 +453,8 @@
           <div class="kv"><span>定点 Z / Vz</span><span id="rt-hold">--</span></div>
           <div class="kv"><span>定点原因</span><span id="rt-hreason">--</span></div>
           <div class="kv"><span>MSP TX / ACK / ERR</span><span id="rt-msp">--</span></div>
+          <div class="kv"><span>视觉检测质量</span><span id="rt-vqual">--</span></div>
+          <div class="kv"><span>定位抖动 / 对比度</span><span id="rt-vfeat">--</span></div>
         </div>
       </div>
 
@@ -435,6 +464,41 @@
           尚未求解。开启右侧「实时画面渲染棋盘格」即可在视频上直接预览角点识别，采集至少 5~15 张不同角度/边缘位置的样本后求解。
         </div>
         <div id="rc-gallery" class="calib-gallery"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>
+        <span>MTF02P 光流标定：实时光流-陀螺波形、位移积分与求解结果</span>
+        <span style="display:flex;align-items:center;gap:8px;">
+          <span id="fl-rec-badge" style="color:var(--muted)">空闲</span>
+          <span id="fl-seg-count" style="color:var(--accent)">0 片段</span>
+        </span>
+      </h3>
+      <div class="kv-grid" style="grid-template-columns: repeat(4, minmax(150px, 1fr)); margin-bottom: 8px;">
+        <div class="kv"><span>原始光流 / 质量</span><span id="fl-live-raw">--</span></div>
+        <div class="kv"><span>ToF 高度 / 质量</span><span id="fl-live-tof">--</span></div>
+        <div class="kv"><span>机体系速度 Vf/Vl</span><span id="fl-live-vel">--</span></div>
+        <div class="kv">
+          <span>积分位移 (路径)</span>
+          <span style="display:flex;align-items:center;gap:5px;">
+            <b id="fl-live-disp">0.00, 0.00m</b>
+            <button id="fl-reset-odom" style="padding:1px 6px;font-size:10px;">归零</button>
+          </span>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--muted);margin-bottom:3px;flex-wrap:wrap;gap:6px;">
+        <span>波形 (rad/s): <b style="color:#38bdf8">━ 光流Y(前向)</b> <b style="color:#f59e0b">┄ 陀螺Pitch</b> | <b style="color:#22c55e">━ 光流X(左向)</b> <b style="color:#a855f7">┄ 陀螺Roll</b></span>
+        <span id="fl-active-cfg" style="font-family:ui-monospace,monospace;">align=8 | scale=4.0000 | rot=0.00° | delay=29.0ms</span>
+      </div>
+      <canvas id="fl-wave-canvas" width="840" height="128"></canvas>
+      <div class="real-bottom-grid">
+        <div id="fl-result-box" class="mono-box">
+          光流标定步骤：① 连接真机（保持板端有供电与纹理地面）；② 采集 1 段<b>悬空旋转</b>（原地俯仰/横滚摆动 6~12 秒，辨识轴向与陀螺延迟）；③ 采集 1~2 段<b>已知距离平移</b>（尺测 100cm 平移，精确标定 flow_scale 与安装偏角）；④ 点击「计算光流标定」并写入 <code>/oem/drone/mtf_calib</code>。
+        </div>
+        <div id="fl-seg-list" class="flow-seg-list">
+          <div class="mono-box" style="color:var(--muted)">暂无光流标定片段</div>
+        </div>
       </div>
     </div>
   </div>
@@ -521,7 +585,63 @@
     </div>
 
     <div class="section">
-      <h3><span>4. 实机灯条测距校验 & 操作日志</span></h3>
+      <h3><span>4. MTF02P 光流标定</span><span id="fl-stream-badge" style="font-size:10px;color:var(--muted)">高频流未连接</span></h3>
+      <div class="row">
+        <select id="fl-kind">
+          <option value="rotation">悬空旋转（原地摆动 R/P：辨识轴向与延迟）</option>
+          <option value="translation">已知距离平移（尺测平移：标定 scale 与偏角）</option>
+          <option value="static">静态校验（静止悬停/台架：测零偏与噪声）</option>
+        </select>
+      </div>
+      <div id="fl-trans-opts" class="row hidden">
+        <label>真值 (cm) <input id="fl-dist-cm" type="number" value="100" min="5" max="2000" step="1" style="width:62px" /></label>
+        <select id="fl-dir">
+          <option value="any">任意水平方向 (仅校验/标定 scale)</option>
+          <option value="fwd">正前方 (+X)</option>
+          <option value="back">正后方 (-X)</option>
+          <option value="left">正左方 (+Y)</option>
+          <option value="right">正右方 (-Y)</option>
+        </select>
+      </div>
+      <div class="row">
+        <button id="fl-rec-start" class="primary" style="flex:1.1">开始采集</button>
+        <button id="fl-rec-stop" style="flex:1.1" disabled>停止并保存</button>
+        <button id="fl-reconnect" title="重连板端高频光流流">重连流</button>
+      </div>
+      <div class="row">
+        <label>轴向
+          <select id="fl-lock-align" style="width:auto">
+            <option value="">自动搜索 (1~8)</option>
+            <option value="8">锁定 8 (CW270_FLIP)</option>
+            <option value="1">锁定 1 (CW0)</option>
+            <option value="2">锁定 2 (CW90)</option>
+            <option value="3">锁定 3 (CW180)</option>
+            <option value="4">锁定 4 (CW270)</option>
+            <option value="5">锁定 5 (CW0_FLIP)</option>
+            <option value="6">锁定 6 (CW90_FLIP)</option>
+            <option value="7">锁定 7 (CW180_FLIP)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label><input id="fl-opt-delay" type="checkbox" checked /> 自动优化延迟 (ms)</label>
+        <label><input id="fl-fix-rot0" type="checkbox" /> 固定安装偏角 = 0°</label>
+      </div>
+      <div class="row">
+        <button id="fl-solve" style="flex:1.3">计算光流标定</button>
+        <button id="fl-clear" class="danger">清空</button>
+      </div>
+      <div class="row">
+        <label><input id="fl-sync-prof" type="checkbox" checked /> 同步本地 cfg/drone-sim-profile.json</label>
+      </div>
+      <div class="row" style="margin-bottom:0">
+        <label><input id="fl-restart-pol" type="checkbox" /> 写入后重启策略</label>
+        <button id="fl-deploy" class="active" style="flex:1">写入板端光流标定</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3><span>5. 实机灯条测距校验 & 操作日志</span></h3>
       <div class="row">
         <label>实测真值 (cm) <input id="rng-gt-cm" type="number" value="50" step="1" min="5" max="1500" style="width:68px" /></label>
         <span id="rng-err-out" style="font-family:ui-monospace,monospace;font-size:12px;color:var(--accent)">误差: --</span>
@@ -538,6 +658,7 @@
           <h2>统一程序参数配置</h2>
           <div class="sub">真机与 3D 仿真共用同一套参数（本地持久化至 <code>cfg/runtime-params.json</code>，真机同步至 <code>/oem/drone/runtime_params</code>）</div>
         </div>
+        <span id="params-save-badge" class="pill">已加载配置</span>
       </div>
 
       <div class="params-cards">
@@ -564,13 +685,21 @@
               <label for="u-tkf-alt">起飞 / 任务基准高度</label>
               <span class="unit">0.35 ~ 3.00 m</span>
             </div>
-            <input id="u-tkf-alt" type="number" step="0.05" min="0.35" max="3.0" value="0.92" />
+            <input id="u-tkf-alt" type="number" step="0.05" min="0.25" max="3.0" value="0.35" />
             <div class="desc"><code>--mission</code> 模式起飞目标高度以及默认巡航/撤退基准高度。</div>
           </div>
         </div>
 
         <div class="p-card">
           <h3><span>接近、撞击与撤退</span><span class="pill">任务控制</span></h3>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-aim-alt">撞击瞄准高度</label>
+              <span class="unit">0 = 自动 | 0.30 ~ 3.00 m</span>
+            </div>
+            <input id="u-aim-alt" type="number" step="0.02" min="0" max="3.0" value="1.05" />
+            <div class="desc"><code>--mission</code> 接近与末端冲撞的目标高度（RMUC 基地上层装甲中心 <code>1.06 m</code>，推荐 <code>1.05 m</code>）；填 <code>0</code> 表示自动跟踪视觉估计的目标高度。</div>
+          </div>
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-speed">接近 / 撞击速度</label>
@@ -609,10 +738,10 @@
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-lowbat">低电自主降落电压</label>
-              <span class="unit">2.80 ~ 4.20 V (1S)</span>
+              <span class="unit">2.40 ~ 4.20 V (1S 负载)</span>
             </div>
-            <input id="u-lowbat" type="number" step="0.05" min="2.8" max="4.2" value="3.25" />
-            <div class="desc">滤波电池电压持续低于该阈值 1.5 s 后触发自主安全降落。</div>
+            <input id="u-lowbat" type="number" step="0.05" min="2.4" max="4.2" value="2.80" />
+            <div class="desc">悬停等效负载电压（已补偿突击大油门瞬时压降）持续低于该值 2.5 s 触发降落；1S 550mAh 建议 2.65~2.85 V（落回静置约 3.65~3.78 V，充分利用电量），设 3.6 V 会在 ~80% 电量提前降落。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
@@ -636,8 +765,20 @@
               <option value="nv12">nv12 (/dev/video12)</option>
             </select>
           </div>
-          <label class="p-check"><input id="u-mission-en" type="checkbox" checked /> 真机启用 <code>--mission</code> 全自主任务状态机</label>
+          <label class="p-check"><input id="u-mission-en" type="checkbox" checked /> 启用 <code>--mission</code> 全自主任务状态机（保存至 <code>runtime_params</code>，真机重启生效并同步仿真）</label>
           <label class="p-check"><input id="u-use-s55" type="checkbox" /> <code>--mission</code> 接近阶段启用 s55 神经网络策略</label>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-route-mode">起飞航线模式（真机 / 任务）</label>
+              <span class="unit">floor / auto / corridor</span>
+            </div>
+            <select id="u-route-mode">
+              <option value="floor">平地原地搜索（floor，室内/平地试飞推荐）</option>
+              <option value="auto">自动识别高台跃下（auto，RMUC 赛场 1.64 m 高台）</option>
+              <option value="corridor">强制高台右侧走廊冲刺（corridor）</option>
+            </select>
+            <div class="desc">室内平地试飞选 <code>floor</code>，避免起飞 22 cm 时盲目向右前跃出或误触发 11.4 m S 走廊冲刺。</div>
+          </div>
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-target-color">敌方目标灯条颜色</label>
@@ -659,6 +800,7 @@
           <span style="color:var(--muted)">同步选项：</span>
           <label class="p-check" style="padding:0"><input id="u-sync-board" type="checkbox" checked /> 若真机已连接，保存时同步写入 <code>/oem/drone</code></label>
         </div>
+        <div id="p-save-status" class="p-save-status">已加载当前配置</div>
         <div class="row" style="margin-bottom:0">
           <button id="p-btn-save" class="primary" style="flex:1.4;padding:8px 14px;font-size:13px;">保存并应用（本地 + 仿真 / 真机）</button>
           <button id="p-btn-save-restart" style="flex:1;padding:8px 14px;font-size:13px;">保存并重启真机策略</button>
@@ -673,6 +815,41 @@
 
 <script src="/vendor/three.min.js"></script>
 <script>
+// Helpers to avoid resetting DOM nodes (and destroying user text selection) during polling
+function isElementSelected(el) {
+  if (!el || !window.getSelection) return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  for (let i = 0; i < sel.rangeCount; i++) {
+    const r = sel.getRangeAt(i);
+    try {
+      if (el.contains(r.commonAncestorContainer) || (typeof r.intersectsNode === "function" && r.intersectsNode(el))) {
+        return true;
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+function setText(elOrId, val) {
+  const el = typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
+  if (!el) return;
+  const s = val == null ? "" : String(val);
+  if (el.textContent !== s && !isElementSelected(el)) {
+    el.textContent = s;
+  }
+}
+
+function setHtml(elOrId, html) {
+  const el = typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
+  if (!el) return;
+  const s = html == null ? "" : String(html);
+  if (el._lastHtml !== s && !isElementSelected(el)) {
+    el._lastHtml = s;
+    el.innerHTML = s;
+  }
+}
+
 // Minimal zero-dependency binary GLB loader for our material-merged RMUC2027 arena
 async function loadMergedGlb(url) {
   const resp = await fetch(url);
@@ -793,9 +970,9 @@ trajGeo.setDrawRange(0, 0);
 const trajLine = new THREE.Line(trajGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
 scene.add(trajLine);
 
-// Target Base beacon highlight
+// Target Base exact 135x125mm armor plate hit-zone highlight (Three.js: X=normal, Y=height, Z=width)
 const targetBeacon = new THREE.Mesh(
-  new THREE.SphereGeometry(0.14, 16, 16),
+  new THREE.BoxGeometry(0.025, 0.125, 0.135),
   new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true })
 );
 scene.add(targetBeacon);
@@ -873,15 +1050,17 @@ function detachSimFpv() {
 
 const DEFAULT_RUNTIME_PARAMS = {
   hold_altitude: 0.0,
-  takeoff_altitude: 0.92,
+  takeoff_altitude: 0.35,
+  aim_altitude: 1.05,
   approach_speed: 2.65,
   search_yaw_rate: 120.0,
   retreat_dist: 0.82,
   retreat_speed: 1.65,
-  low_battery: 3.25,
+  low_battery: 2.80,
   impact_g: 2.00,
   max_turtle: 3,
   use_s55_approach: false,
+  route_mode: "auto",
   target_color: "red",
 };
 
@@ -896,6 +1075,7 @@ function readUnifiedParamsForm() {
     runtime_params: {
       hold_altitude: num("hold-alt", DEFAULT_RUNTIME_PARAMS.hold_altitude),
       takeoff_altitude: num("tkf-alt", DEFAULT_RUNTIME_PARAMS.takeoff_altitude),
+      aim_altitude: num("aim-alt", DEFAULT_RUNTIME_PARAMS.aim_altitude),
       approach_speed: num("speed", DEFAULT_RUNTIME_PARAMS.approach_speed),
       search_yaw_rate: num("yaw", DEFAULT_RUNTIME_PARAMS.search_yaw_rate),
       retreat_dist: num("ret-dist", DEFAULT_RUNTIME_PARAMS.retreat_dist),
@@ -904,6 +1084,7 @@ function readUnifiedParamsForm() {
       impact_g: num("impg", DEFAULT_RUNTIME_PARAMS.impact_g),
       max_turtle: Math.round(num("turtle", DEFAULT_RUNTIME_PARAMS.max_turtle)),
       use_s55_approach: document.getElementById("u-use-s55").checked,
+      route_mode: document.getElementById("u-route-mode").value || "auto",
       target_color: document.getElementById("u-target-color").value || "red",
     },
   };
@@ -912,10 +1093,15 @@ function readUnifiedParamsForm() {
 function writeUnifiedParamsForm(data) {
   if (!data) return;
   if (data.camera_mode) document.getElementById("u-cam-mode").value = data.camera_mode;
-  if (data.mission_enabled !== undefined) document.getElementById("u-mission-en").checked = !!data.mission_enabled;
+  if (data.mission_enabled !== undefined) {
+    document.getElementById("u-mission-en").checked = !!data.mission_enabled;
+    const selMode = document.getElementById("sel-mode");
+    if (selMode) selMode.value = data.mission_enabled ? "mission" : "s55_hold";
+  }
   const d = Object.assign({}, DEFAULT_RUNTIME_PARAMS, data.runtime_params || {});
   document.getElementById("u-hold-alt").value = d.hold_altitude;
   document.getElementById("u-tkf-alt").value = d.takeoff_altitude;
+  document.getElementById("u-aim-alt").value = d.aim_altitude;
   document.getElementById("u-speed").value = d.approach_speed;
   document.getElementById("u-yaw").value = d.search_yaw_rate;
   document.getElementById("u-ret-dist").value = d.retreat_dist;
@@ -924,6 +1110,7 @@ function writeUnifiedParamsForm(data) {
   document.getElementById("u-impg").value = d.impact_g;
   document.getElementById("u-turtle").value = d.max_turtle;
   document.getElementById("u-use-s55").checked = !!d.use_s55_approach;
+  document.getElementById("u-route-mode").value = (d.route_mode === "floor" || d.route_mode === "corridor") ? d.route_mode : "auto";
   document.getElementById("u-target-color").value = (d.target_color === "blue") ? "blue" : "red";
   if (data.camera_model !== undefined) {
     document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
@@ -936,11 +1123,11 @@ function updateParamsBadges(simRunning, realConnected) {
   if (realConnected !== undefined) lastRealConnected = !!realConnected;
   const sb = document.getElementById("params-badge-sim");
   if (simRunning !== undefined) {
-    sb.textContent = simRunning ? "3D仿真运行中（热生效）" : "3D仿真未启动（启动时生效）";
+    setText(sb, simRunning ? "3D仿真运行中（热生效）" : "3D仿真未启动（启动时生效）");
     sb.className = "pill " + (simRunning ? "green" : "amber");
   }
   const rb = document.getElementById("params-badge-real");
-  rb.textContent = lastRealConnected ? "真机已连接" : "真机未连接";
+  setText(rb, lastRealConnected ? "真机已连接" : "真机未连接");
   rb.className = "pill " + (lastRealConnected ? "green" : "red");
 }
 
@@ -1008,45 +1195,45 @@ function updateSimBanner(errMsg = "") {
   updateParamsBadges(simStatus === "running", undefined);
 
   if (simStatus === "running") {
-    powerBtn.textContent = "停止仿真";
+    setText(powerBtn, "停止仿真");
     powerBtn.className = "danger";
-    applyBtn.textContent = "应用并重启";
+    setText(applyBtn, "应用并重启");
     if (arenaLoaded) {
       banner.style.display = "none";
     } else {
       banner.style.display = "block";
-      title.textContent = "正在加载三维场地模型...";
-      sub.textContent = "rmuc2027_arena_web.glb";
+      setText(title, "正在加载三维场地模型...");
+      setText(sub, "rmuc2027_arena_web.glb");
       launchBtn.style.display = "none";
     }
   } else if (simStatus === "starting") {
-    powerBtn.textContent = "启动中...";
+    setText(powerBtn, "启动中...");
     powerBtn.className = "";
     banner.style.display = "block";
-    title.textContent = "正在启动 3D 仿真引擎...";
-    sub.textContent = "正在初始化 MuJoCo 物理、OpenGL 相机与机载 C 控制回路";
+    setText(title, "正在启动 3D 仿真引擎...");
+    setText(sub, "正在初始化 MuJoCo 物理、OpenGL 相机与机载 C 控制回路");
     launchBtn.style.display = "none";
   } else if (simStatus === "error") {
-    powerBtn.textContent = "启动仿真";
+    setText(powerBtn, "启动仿真");
     powerBtn.className = "primary";
-    applyBtn.textContent = "应用并启动";
+    setText(applyBtn, "应用并启动");
     banner.style.display = "block";
-    title.textContent = "3D 仿真启动失败";
-    sub.textContent = errMsg || "请检查 WSL OpenGL / GPU 环境";
+    setText(title, "3D 仿真启动失败");
+    setText(sub, errMsg || "请检查 WSL OpenGL / GPU 环境");
     launchBtn.style.display = "inline-block";
-    launchBtn.textContent = "重试启动";
+    setText(launchBtn, "重试启动");
   } else {
-    powerBtn.textContent = "启动仿真";
+    setText(powerBtn, "启动仿真");
     powerBtn.className = "primary";
-    applyBtn.textContent = "应用并启动";
-    document.getElementById("badge-state").textContent = "STOPPED";
+    setText(applyBtn, "应用并启动");
+    setText("badge-state", "STOPPED");
     document.getElementById("badge-state").className = "pill";
-    document.getElementById("badge-mode").textContent = "--";
+    setText("badge-mode", "--");
     banner.style.display = "block";
-    title.textContent = "3D 仿真未启动";
-    sub.textContent = "仿真引擎默认按需启动以节省 GPU/CPU 资源";
+    setText(title, "3D 仿真未启动");
+    setText(sub, "仿真引擎默认按需启动以节省 GPU/CPU 资源");
     launchBtn.style.display = "inline-block";
-    launchBtn.textContent = "启动 3D 仿真";
+    setText(launchBtn, "启动 3D 仿真");
   }
 }
 
@@ -1068,14 +1255,23 @@ async function startSim() {
 
 async function stopSim() {
   detachSimFpv();
-  await fetch("/api/sim/stop", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{}",
-  });
-  simStatus = "stopped";
-  latestState = null;
-  updateSimBanner();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    await fetch("/api/sim/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: ac.signal,
+    });
+  } catch (err) {
+    showToast("停止仿真请求异常: " + (err && err.message ? err.message : String(err)), true);
+  } finally {
+    clearTimeout(timer);
+    simStatus = "stopped";
+    latestState = null;
+    updateSimBanner();
+  }
 }
 
 async function pollSimStatus(once = false) {
@@ -1155,7 +1351,7 @@ async function pollState() {
     if (!st.pos) { setTimeout(pollState, 300); return; }
     latestState = st;
     playing = !!st.running;
-    document.getElementById("btn-play").textContent = playing ? "暂停" : "运行";
+    setText("btn-play", playing ? "暂停" : "运行");
 
     const [px, py, pz] = st.pos;
     const dpos = arenaToThree(px, py, pz);
@@ -1177,27 +1373,32 @@ async function pollState() {
     tofLineGeo.attributes.position.needsUpdate = true;
 
     const [tx, ty, tz] = st.target_pos;
-    targetBeacon.position.copy(arenaToThree(tx, ty, tz));
+    const [tnx, tny, tnz] = st.target_normal || [-1, 0, 0];
+    targetBeacon.position.copy(arenaToThree(tx + 0.045 * tnx, ty + 0.045 * tny, tz + 0.045 * tnz));
+    if (st.armor_hit_size_m && st.armor_hit_size_m.length === 2) {
+      targetBeacon.scale.set(1.0, st.armor_hit_size_m[1] / 0.125, st.armor_hit_size_m[0] / 0.135);
+    }
 
     // HUD updates
-    document.getElementById("h-time").textContent = st.t_s.toFixed(2) + "s";
-    document.getElementById("h-spd").textContent = st.speed_m_s.toFixed(2) + " m/s";
-    document.getElementById("h-dist").textContent = st.dist_to_target_m.toFixed(2) + " m";
-    document.getElementById("h-pos").textContent = `(${px.toFixed(2)}, ${py.toFixed(2)}, ${pz.toFixed(2)})`;
-    document.getElementById("h-tof").textContent = st.tof_m.toFixed(2) + "m";
-    document.getElementById("h-surf").textContent = st.tof_surface;
-    document.getElementById("h-rpy").textContent = `${st.euler_deg[0].toFixed(1)} / ${st.euler_deg[1].toFixed(1)} / ${st.euler_deg[2].toFixed(1)}°`;
-    document.getElementById("h-bat").textContent = st.voltage_v.toFixed(2) + "V";
-    document.getElementById("h-hits").textContent = st.base_hits_count;
-    document.getElementById("h-consec").textContent = st.max_consecutive_hits ?? st.base_hits_count;
-    document.getElementById("h-fhit").textContent = st.first_hit_s != null ? st.first_hit_s.toFixed(2) + "s" : "--";
-    document.getElementById("h-obs").textContent = st.obstacle_hits_count;
-    document.getElementById("h-turt").textContent = st.turtle_flips;
+    setText("h-time", st.t_s.toFixed(2) + "s");
+    setText("h-spd", st.speed_m_s.toFixed(2) + " m/s");
+    setText("h-dist", st.dist_to_target_m.toFixed(2) + " m");
+    setText("h-pos", `(${px.toFixed(2)}, ${py.toFixed(2)}, ${pz.toFixed(2)})`);
+    setText("h-tof", st.tof_m.toFixed(2) + "m");
+    setText("h-surf", st.tof_surface);
+    setText("h-rpy", `${st.euler_deg[0].toFixed(1)} / ${st.euler_deg[1].toFixed(1)} / ${st.euler_deg[2].toFixed(1)}°`);
+    setText("h-bat", st.voltage_v.toFixed(2) + "V");
+    setText("h-hits", st.armor_hits_count ?? st.base_hits_count);
+    setText("h-bmiss", st.base_miss_hits_count ?? 0);
+    setText("h-consec", st.max_consecutive_hits ?? st.base_hits_count);
+    setText("h-fhit", st.first_hit_s != null ? st.first_hit_s.toFixed(2) + "s" : "--");
+    setText("h-obs", st.obstacle_hits_count);
+    setText("h-turt", st.turtle_flips);
 
     const bs = document.getElementById("badge-state");
-    bs.textContent = st.state;
+    setText(bs, st.state);
     bs.className = "pill " + (st.state.includes("FAULT") ? "red" : (st.state.includes("APPROACH") || st.state.includes("RAM") ? "green" : "amber"));
-    document.getElementById("badge-mode").textContent = st.control_mode.toUpperCase() + (st.pilot_waypoints_remaining > 0 ? " (PILOT TRANSIT)" : "");
+    setText("badge-mode", st.control_mode.toUpperCase() + (st.pilot_waypoints_remaining > 0 ? " (PILOT TRANSIT)" : ""));
 
     document.getElementById("btn-arm").classList.toggle("active", st.human_arm);
     document.getElementById("btn-ovr").classList.toggle("active", st.human_override);
@@ -1205,39 +1406,39 @@ async function pollState() {
     const v = st.vision;
     const pairTxt = v.lamp_pair === 1 ? "LAMP_PAIR" : (v.lamp_pair === 2 ? "POINT_PAIR" : "NONE");
     const vb = document.getElementById("vis-badge");
-    vb.textContent = v.valid ? `${pairTxt} ${v.range_m.toFixed(2)}m` : "NO_TARGET";
+    setText(vb, v.valid ? `${pairTxt} ${v.range_m.toFixed(2)}m` : "NO_TARGET");
     vb.style.color = v.valid ? "#22c55e" : "#8ca0b8";
 
-    document.getElementById("t-reason").textContent = st.reason;
-    document.getElementById("t-vpair").textContent = pairTxt;
-    document.getElementById("t-vrange").textContent = v.valid ? v.range_m.toFixed(2) + " m" : "--";
-    document.getElementById("t-vlpx").textContent = v.lamp_px.toFixed(1) + " px";
-    document.getElementById("t-rc").textContent = st.rc.join("/");
-    document.getElementById("t-flow").textContent = (st.flow_valid ? "OK" : "LOW") + ` (q=${st.flow_quality})`;
-    document.getElementById("t-impg").textContent = st.impact_peak_g.toFixed(2) + " g";
-    document.getElementById("t-hest").textContent = st.height_est_m.toFixed(2) + " m";
+    setText("t-reason", st.reason);
+    setText("t-vpair", pairTxt);
+    setText("t-vrange", v.valid ? v.range_m.toFixed(2) + " m" : "--");
+    setText("t-vlpx", v.lamp_px.toFixed(1) + " px");
+    setText("t-rc", st.rc.join("/"));
+    setText("t-flow", (st.flow_valid ? "OK" : "LOW") + ` (q=${st.flow_quality})`);
+    setText("t-impg", st.impact_peak_g.toFixed(2) + " g");
+    setText("t-hest", st.height_est_m.toFixed(2) + " m");
 
     if (st.battery) {
       const b = st.battery;
-      document.getElementById("b-volt").textContent = `${st.voltage_v.toFixed(2)}V / ${st.voltage_oc_v.toFixed(2)}V`;
-      document.getElementById("b-curr").textContent = `${b.current_a.toFixed(1)}A / ${b.power_w.toFixed(1)}W`;
-      document.getElementById("b-soc").textContent = `${b.soc_pct.toFixed(1)}% (${b.capacity_mah}mAh)`;
-      document.getElementById("b-rem").textContent = `${b.used_mah.toFixed(0)}mAh / ~${b.est_rem_s}s`;
+      setText("b-volt", `${st.voltage_v.toFixed(2)}V / ${st.voltage_oc_v.toFixed(2)}V`);
+      setText("b-curr", `${b.current_a.toFixed(1)}A / ${b.power_w.toFixed(1)}W`);
+      setText("b-soc", `${b.soc_pct.toFixed(1)}% (${b.capacity_mah}mAh)`);
+      setText("b-rem", `${b.used_mah.toFixed(0)}mAh / ~${b.est_rem_s}s`);
     }
     if (st.hardware) {
       const h = st.hardware;
-      document.getElementById("hw-mass").textContent = `${h.mass_g}g / ×${h.thrust_scale}`;
-      document.getElementById("hw-trim").textContent = `${h.trim_rp_deg[0]}° / ${h.trim_rp_deg[1]}°`;
-      document.getElementById("hw-cam").textContent = h.cam_mount_deg.map(x => x.toFixed(1)).join("/") + "°";
-      document.getElementById("hw-mtf").textContent = `${h.mtf_mount_deg[0].toFixed(1)}/${h.mtf_mount_deg[1].toFixed(1)}° ×${h.mtf_scale}`;
-      document.getElementById("hw-imu").textContent = h.imu_mount_deg.map(x => x.toFixed(1)).join("/") + "°";
-      document.getElementById("hw-wind").textContent = `(${h.wind_xy_m_s[0]},${h.wind_xy_m_s[1]}) / ${st.battery ? st.battery.r_int_mohm : h.bat_r_int_mohm}mΩ`;
+      setText("hw-mass", `${h.mass_g}g / ×${h.thrust_scale}`);
+      setText("hw-trim", `${h.trim_rp_deg[0]}° / ${h.trim_rp_deg[1]}°`);
+      setText("hw-cam", h.cam_mount_deg.map(x => x.toFixed(1)).join("/") + "°");
+      setText("hw-mtf", `${h.mtf_mount_deg[0].toFixed(1)}/${h.mtf_mount_deg[1].toFixed(1)}° ×${h.mtf_scale}`);
+      setText("hw-imu", h.imu_mount_deg.map(x => x.toFixed(1)).join("/") + "°");
+      setText("hw-wind", `(${h.wind_xy_m_s[0]},${h.wind_xy_m_s[1]}) / ${st.battery ? st.battery.r_int_mohm : h.bat_r_int_mohm}mΩ`);
     }
 
-    const evBox = document.getElementById("events-log");
-    evBox.innerHTML = (st.events || []).slice().reverse().map(e =>
-      `<div>[${e.t_s.toFixed(2)}s] <b>${e.event}</b> ${e.reason || (e.speed ? e.speed + " m/s" : "")}</div>`
-    ).join("") || "无事件";
+    setHtml("events-log", (st.events || []).slice().reverse().map(e => {
+      const detail = [e.speed ? e.speed + " m/s" : "", e.reason || ""].filter(Boolean).join(" ");
+      return `<div>[${e.t_s.toFixed(2)}s] <b>${e.event}</b> ${detail}</div>`;
+    }).join("") || "无事件");
   } catch (_) {}
   }
   setTimeout(pollState, (simStatus === "running" && activeTab === "sim") ? 50 : 400);
@@ -1329,6 +1530,7 @@ function switchTab(tab) {
   } else if (isReal) {
     detachSimFpv();
     refreshCalibUI();
+    pollFlowState(true);
     pollRealStatus(true);
   } else {
     detachSimFpv();
@@ -1357,17 +1559,29 @@ function detachRealStream() {
   realStreamAttached = false;
 }
 
-async function postReal(url, payload = {}) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || ("HTTP " + res.status));
+async function postReal(url, payload = {}, timeoutMs = 15000) {
+  const ac = new AbortController();
+  const timer = timeoutMs > 0 ? setTimeout(() => ac.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ac.signal,
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || ("HTTP " + res.status));
+    }
+    return data;
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("请求超时 (" + (timeoutMs / 1000).toFixed(0) + "s)");
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return data;
 }
 
 // Bind range sliders <-> number inputs for V4L2 controls
@@ -1433,14 +1647,20 @@ document.getElementById("r-btn-connect").onclick = async () => {
 };
 
 document.getElementById("r-btn-disconnect").onclick = async () => {
+  const btn = document.getElementById("r-btn-disconnect");
+  btn.disabled = true;
+  btn.textContent = "断开中...";
+  detachRealStream();
+  realCfgSynced = false;
   try {
-    detachRealStream();
-    await postReal("/api/real/disconnect");
-    realCfgSynced = false;
+    await postReal("/api/real/disconnect", {}, 5000);
     showToast("已断开真机连接");
-    pollRealStatus(true);
   } catch (err) {
-    showToast("断开失败: " + err.message, true);
+    showToast("已强制清理本地连接状态 (" + err.message + ")", true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "断开连接";
+    pollRealStatus(true);
   }
 };
 
@@ -1468,11 +1688,19 @@ document.getElementById("r-btn-refresh").onclick = async () => {
 
 for (const [id, act] of [["r-svc-start", "start"], ["r-svc-stop", "stop"], ["r-svc-restart", "restart"]]) {
   document.getElementById(id).onclick = async () => {
+    const btn = document.getElementById(id);
+    btn.disabled = true;
     try {
-      const info = await postReal("/api/real/service", { action: act });
+      const info = await postReal("/api/real/service", { action: act }, 22000);
       syncBoardInputs(info);
       showToast("策略服务 " + act + " 成功");
-    } catch (err) { showToast(err.message, true); }
+      pollRealStatus(true);
+      pollFlowState(true);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
   };
 }
 
@@ -1506,29 +1734,62 @@ document.getElementById("v4l-default").onclick = async () => {
   } catch (err) { showToast(err.message, true); }
 };
 
+function setParamsSaveIndicator(kind, bannerText, pillText) {
+  const box = document.getElementById("p-save-status");
+  const hBadge = document.getElementById("params-badge-save");
+  const pBadge = document.getElementById("params-save-badge");
+  const cls = kind === "ok" ? "green" : (kind === "dirty" ? "amber" : (kind === "err" ? "red" : ""));
+  if (box) {
+    box.className = "p-save-status" + (kind ? " " + kind : "");
+    box.textContent = bannerText;
+  }
+  if (hBadge) {
+    hBadge.className = "pill" + (cls ? " " + cls : "");
+    hBadge.textContent = pillText || bannerText;
+  }
+  if (pBadge) {
+    pBadge.className = "pill" + (cls ? " " + cls : "");
+    pBadge.textContent = pillText || bannerText;
+  }
+}
+
+function nowTimeStr() {
+  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+
 // Unified Program Params Controls
 async function loadUnifiedParams() {
   try {
     const res = await fetch("/api/params");
     const data = await res.json();
     writeUnifiedParamsForm(data);
+    setParamsSaveIndicator("", "已加载本地配置 (cfg/runtime-params.json)", "已加载配置");
   } catch (_) {}
 }
 
 async function saveUnifiedParams(forceSyncBoard, restartPolicy) {
+  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart"].map(id => document.getElementById(id));
+  btns.forEach(b => { if (b) b.disabled = true; });
+  setParamsSaveIndicator("dirty", "正在保存参数...", "保存中...");
   try {
     const payload = readUnifiedParamsForm();
     const wantBoard = forceSyncBoard || (document.getElementById("u-sync-board").checked && lastRealConnected);
     payload.sync_board = !!wantBoard;
     payload.restart_policy = !!restartPolicy;
-    const res = await postReal("/api/params", payload);
+    const res = await postReal("/api/params", payload, 25000);
     writeUnifiedParamsForm(res);
     const parts = ["本地配置已保存"];
     parts.push(res.sim_applied ? "3D仿真已实时生效" : "3D仿真启动时生效");
     if (res.board_synced) parts.push(restartPolicy ? "真机已同步并重启策略" : "真机已同步");
-    showToast(parts.join(" · "));
+    const ts = nowTimeStr();
+    const detail = parts.join(" · ");
+    setParamsSaveIndicator("ok", `✓ 保存成功 (${ts})：${detail}`, `✓ 已保存 ${ts}`);
+    showToast("保存成功：" + detail);
   } catch (err) {
+    setParamsSaveIndicator("err", `✕ 保存失败：${err.message}`, "✕ 保存失败");
     showToast(err.message, true);
+  } finally {
+    btns.forEach(b => { if (b) b.disabled = false; });
   }
 }
 
@@ -1536,8 +1797,11 @@ async function pullBoardParams() {
   try {
     const res = await postReal("/api/params/pull_board", {});
     writeUnifiedParamsForm(res);
+    const ts = nowTimeStr();
+    setParamsSaveIndicator("ok", `✓ 已从真机读取并保存 (${ts})`, `✓ 已同步 ${ts}`);
     showToast("已从真机读取参数并同步至本地与仿真");
   } catch (err) {
+    setParamsSaveIndicator("err", `✕ 读取失败：${err.message}`, "✕ 读取失败");
     showToast(err.message, true);
   }
 }
@@ -1548,8 +1812,20 @@ function resetUnifiedDefaults() {
     mission_enabled: true,
     runtime_params: DEFAULT_RUNTIME_PARAMS,
   });
+  setParamsSaveIndicator("dirty", "● 已填充默认值（尚未保存，请点击「保存并应用」）", "● 尚未保存");
   showToast("已填充默认值（点击「保存并应用」生效）");
 }
+
+document.getElementById("params-page").addEventListener("input", (ev) => {
+  if (ev.target && ev.target.id !== "u-sync-board") {
+    setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");
+  }
+});
+document.getElementById("params-page").addEventListener("change", (ev) => {
+  if (ev.target && ev.target.id !== "u-sync-board") {
+    setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");
+  }
+});
 
 document.getElementById("p-btn-save").onclick = () => saveUnifiedParams(false, false);
 document.getElementById("p-top-save").onclick = () => saveUnifiedParams(false, false);
@@ -1667,6 +1943,271 @@ document.getElementById("c-deploy").onclick = async () => {
   } catch (err) { showToast("部署失败: " + err.message, true); }
 };
 
+// MTF02P Optical Flow Calibration Controls & Live Waveform
+document.getElementById("fl-kind").onchange = () => {
+  const isTrans = document.getElementById("fl-kind").value === "translation";
+  document.getElementById("fl-trans-opts").classList.toggle("hidden", !isTrans);
+};
+
+function drawFlowWaveform(wave) {
+  const cv = document.getElementById("fl-wave-canvas");
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#070b11";
+  ctx.fillRect(0, 0, W, H);
+
+  // Zero line & +/- reference lines
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1;
+  for (const frac of [0.2, 0.5, 0.8]) {
+    ctx.beginPath();
+    ctx.moveTo(0, H * frac);
+    ctx.lineTo(W, H * frac);
+    ctx.stroke();
+  }
+
+  if (!wave || wave.length < 2) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText("等待高频光流-陀螺波形 (需板端运行新版 drone_shadow + viewer_stream --flow)...", 16, H / 2 + 4);
+    return;
+  }
+
+  let maxAbs = 1.0;
+  for (const p of wave) {
+    maxAbs = Math.max(maxAbs, Math.abs(p.fx), Math.abs(p.fy), Math.abs(p.gx), Math.abs(p.gy));
+  }
+  maxAbs = Math.min(12.0, Math.ceil(maxAbs * 1.15 * 2.0) / 2.0);
+  const yOf = v => H * 0.5 - (v / maxAbs) * (H * 0.42);
+  const n = wave.length;
+  const xOf = i => (i / Math.max(1, n - 1)) * (W - 12) + 6;
+
+  function plotSeries(key, color, dashed = false) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = dashed ? 1.5 : 2.0;
+    if (dashed) ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = xOf(i), y = yOf(wave[i][key]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  plotSeries("fy", "#38bdf8", false);
+  plotSeries("gy", "#f59e0b", true);
+  plotSeries("fx", "#22c55e", false);
+  plotSeries("gx", "#a855f7", true);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.fillText(`±${maxAbs.toFixed(1)} rad/s`, 8, 13);
+}
+
+function renderFlowState(fs) {
+  if (!fs) return;
+  const badge = document.getElementById("fl-stream-badge");
+  if (fs.recording) {
+    setText(badge, `录制中 ${fs.rec_duration_s.toFixed(1)}s (${fs.rec_samples})`);
+    badge.style.color = "#ef4444";
+  } else if (fs.stream_running) {
+    setText(badge, "高频流已连接");
+    badge.style.color = "#22c55e";
+  } else if (fs.stream_error) {
+    setText(badge, "流不可用");
+    badge.style.color = "#f59e0b";
+  } else {
+    setText(badge, "高频流未连接");
+    badge.style.color = "#8ca0b8";
+  }
+
+  const startBtn = document.getElementById("fl-rec-start");
+  const stopBtn = document.getElementById("fl-rec-stop");
+  startBtn.disabled = !!fs.recording;
+  stopBtn.disabled = !fs.recording;
+  stopBtn.classList.toggle("danger", !!fs.recording);
+
+  const recBadge = document.getElementById("fl-rec-badge");
+  setText(recBadge, fs.recording
+    ? `● 正在录制 ${fs.rec_kind} (${fs.rec_duration_s.toFixed(1)}s / ${fs.rec_samples} 点)`
+    : (fs.stream_running ? "高频流正常" : (fs.stream_error || "等待连接")));
+  recBadge.style.color = fs.recording ? "#ef4444" : (fs.stream_running ? "#22c55e" : "#f59e0b");
+
+  const cfg = fs.cfg || {};
+  setText("fl-active-cfg",
+    `align=${cfg.alignment ?? 8} | scale=${Number(cfg.flow_scale ?? 4).toFixed(4)} | ` +
+    `rot=${Number(cfg.rotation_deg ?? 0).toFixed(2)}° | delay=${Number(cfg.flow_delay_ms ?? 29).toFixed(1)}ms`);
+
+  const lv = fs.live || {};
+  if (lv.samples > 0) {
+    setText("fl-live-raw", `${lv.flow_x}, ${lv.flow_y} (q=${lv.flow_quality})`);
+    setText("fl-live-tof", `${lv.distance_mm}mm (q=${lv.range_quality})`);
+    const vb = lv.vel_body || [0, 0];
+    setText("fl-live-vel", `${vb[0] >= 0 ? "+" : ""}${vb[0].toFixed(2)} / ${vb[1] >= 0 ? "+" : ""}${vb[1].toFixed(2)} m/s`);
+    setText("fl-live-disp",
+      `${lv.disp_fwd_m >= 0 ? "+" : ""}${lv.disp_fwd_m.toFixed(2)}, ${lv.disp_left_m >= 0 ? "+" : ""}${lv.disp_left_m.toFixed(2)}m (${lv.disp_path_m.toFixed(2)}m)`);
+  } else {
+    setText("fl-live-raw", "--");
+    setText("fl-live-tof", "--");
+    setText("fl-live-vel", "--");
+    setText("fl-live-disp", "0.00, 0.00m");
+  }
+
+  drawFlowWaveform(fs.wave || []);
+
+  const segs = fs.segments || [];
+  setText("fl-seg-count", segs.length + " 片段");
+  const segList = document.getElementById("fl-seg-list");
+  const segSig = JSON.stringify(segs.map(sg => [sg.id, sg.label, sg.packet_count, sg.gyro_count, sg.mean_quality, sg.mean_height_m]));
+  if (segList._lastSig !== segSig && !isElementSelected(segList)) {
+    segList._lastSig = segSig;
+    if (!segs.length) {
+      segList.innerHTML = `<div class="mono-box" style="color:var(--muted)">暂无光流标定片段</div>`;
+    } else {
+      segList.innerHTML = "";
+      segs.forEach((sg, idx) => {
+        const div = document.createElement("div");
+        div.className = "flow-seg-item";
+        div.innerHTML =
+          `<div><b>#${idx + 1} ${sg.label}</b><div class="meta">${sg.packet_count}包 / 陀螺${sg.gyro_count}点 / 均质${sg.mean_quality} / 均高${sg.mean_height_m}m</div></div>` +
+          `<button class="del" title="删除">×</button>`;
+        div.querySelector("button.del").onclick = async () => {
+          try {
+            const res = await postReal("/api/real/flow/delete", { id: sg.id });
+            renderFlowState(res.flow);
+          } catch (err) { showToast(err.message, true); }
+        };
+        segList.appendChild(div);
+      });
+    }
+  }
+
+  const rbox = document.getElementById("fl-result-box");
+  const r = fs.result;
+  if (!r) {
+    if (fs.stream_error) {
+      setHtml(rbox, `<span style="color:#f59e0b">${fs.stream_error}</span>`);
+    } else {
+      const bm = fs.board_mtf_calib;
+      const curNote = (bm && bm.exists)
+        ? `<div style="color:#93c5fd;margin-bottom:4px;">当前板端 <code>/oem/drone/mtf_calib</code>: align=${bm.alignment}, rot=${bm.rotation_deg}°, scale=${bm.flow_scale}, delay=${bm.flow_delay_ms}ms</div>`
+        : `<div style="color:var(--muted);margin-bottom:4px;">板端尚无 <code>/oem/drone/mtf_calib</code>（当前使用固件默认 align=8, scale=4.0, rot=0°, delay=29ms）。</div>`;
+      setHtml(rbox, curNote +
+        `光流标定步骤：① 采集 1 段<b>悬空旋转</b>（原地摆动 Roll/Pitch 6~12 秒）；② 采集 1~2 段<b>已知距离平移</b>（如 100cm 直线平移）；③ 点击「计算光流标定」并写入板端。`);
+    }
+  } else {
+    let html =
+      `<div><b>求解结果:</b> align=<b>${r.alignment}</b> (${r.alignment_name}) | rot=<b>${r.rotation_deg >= 0 ? "+" : ""}${r.rotation_deg}°</b> | scale=<b>${r.flow_scale}</b> | delay=<b>${r.flow_delay_ms} ms</b></div>`;
+    if (r.rot_rms_after_rad_s !== null) {
+      const bef = r.rot_rms_before_rad_s !== null ? `${r.rot_rms_before_rad_s} → ` : "";
+      html += `<div><b>旋转陀螺补偿残差:</b> ${bef}<b>${r.rot_rms_after_rad_s} rad/s</b> (${r.rot_packet_count}包, R²=${r.rot_r2_after})</div>`;
+    }
+    for (const te of (r.translation_evals || [])) {
+      const a = te.after;
+      const b = te.before;
+      if (a && a.ok) {
+        const bTxt = (b && b.ok) ? `${b.meas_cm}cm (${b.err_pct >= 0 ? "+" : ""}${b.err_pct}%) → ` : "";
+        html += `<div><b>${te.label}:</b> ${bTxt}<b style="color:${Math.abs(a.err_pct) <= 4.0 ? "#22c55e" : "#f59e0b"}">${a.meas_cm}cm (${a.err_pct >= 0 ? "+" : ""}${a.err_pct}%)</b> [dx=${a.dx_cm}, dy=${a.dy_cm}cm]</div>`;
+      }
+    }
+    for (const se of (r.static_evals || [])) {
+      html += `<div><b>${se.label}:</b> 速度噪底 RMS=${se.vel_rms_m_s} m/s, 漂移=${se.drift_cm}cm, ToFσ=${se.tof_std_mm}mm</div>`;
+    }
+    if (r.notes && r.notes.length) {
+      html += `<div style="color:#fde68a;margin-top:3px;">注: ${r.notes.join(" ")}</div>`;
+    }
+    html += `<div style="margin-top:4px;color:#93c5fd;white-space:pre-wrap;">${r.calib_text}</div>`;
+    setHtml(rbox, html);
+  }
+}
+
+let flowStreamBusy = false;
+async function pollFlowState(once = false) {
+  if (activeTab === "real") {
+    try {
+      const fs = await (await fetch("/api/real/flow/state")).json();
+      flowStreamBusy = !!(fs.stream_running || fs.recording);
+      renderFlowState(fs);
+    } catch (_) {}
+  }
+  if (!once) setTimeout(pollFlowState, (activeTab === "real" && flowStreamBusy) ? 200 : 1000);
+}
+pollFlowState();
+
+document.getElementById("fl-reconnect").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/start_stream");
+    renderFlowState(res.flow);
+    showToast("高频光流流已连接");
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-reset-odom").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/reset_odom");
+    renderFlowState(res.flow);
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-rec-start").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/rec/start", {
+      kind: document.getElementById("fl-kind").value,
+      distance_cm: parseFloat(document.getElementById("fl-dist-cm").value) || 100.0,
+      direction: document.getElementById("fl-dir").value,
+    });
+    renderFlowState(res.flow);
+    showToast("开始采集光流标定片段");
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-rec-stop").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/rec/stop");
+    renderFlowState(res.flow);
+    showToast(`光流标定片段已保存（共 ${res.flow.segments.length} 段）`);
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-clear").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/clear");
+    renderFlowState(res.flow);
+    showToast("已清空光流标定片段");
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-solve").onclick = async () => {
+  try {
+    const lockVal = document.getElementById("fl-lock-align").value;
+    const res = await postReal("/api/real/flow/solve", {
+      lock_alignment: lockVal === "" ? null : parseInt(lockVal, 10),
+      optimize_delay: document.getElementById("fl-opt-delay").checked,
+      fix_rotation_zero: document.getElementById("fl-fix-rot0").checked,
+    });
+    renderFlowState(res.flow);
+    const r = res.flow.result;
+    showToast(`光流标定求解完成：align=${r.alignment}, scale=${r.flow_scale}, rot=${r.rotation_deg}°`);
+  } catch (err) { showToast(err.message, true); }
+};
+
+document.getElementById("fl-deploy").onclick = async () => {
+  try {
+    const res = await postReal("/api/real/flow/deploy", {
+      sync_local_profile: document.getElementById("fl-sync-prof").checked,
+      restart_policy: document.getElementById("fl-restart-pol").checked,
+    });
+    showToast("光流标定已写入 " + res.remote_path);
+    pollFlowState(true);
+    const info = await postReal("/api/real/refresh");
+    syncBoardInputs(info);
+  } catch (err) { showToast("部署失败: " + err.message, true); }
+};
+
 // Poll Real Drone Status (500ms on Real tab, 2500ms on Sim tab for status dot)
 async function pollRealStatus(once = false) {
   try {
@@ -1678,7 +2219,7 @@ async function pollRealStatus(once = false) {
 
     if (activeTab === "real") {
       const bc = document.getElementById("real-badge-conn");
-      bc.textContent = conn ? `已连接 ${st.host} (${s.mode || "viewer"})` : "未连接";
+      setText(bc, conn ? `已连接 ${st.host} (${s.mode || "viewer"})` : "未连接");
       bc.className = "pill " + (conn ? "green" : "red");
 
       if (conn && s.running && !realStreamAttached) attachRealStream();
@@ -1691,42 +2232,68 @@ async function pollRealStatus(once = false) {
       const cal = st.calib || {};
       const clb = document.getElementById("c-live-badge");
       if (!cal.overlay) {
-        clb.textContent = "叠加未开启";
+        setText(clb, "叠加未开启");
         clb.style.color = "#8ca0b8";
       } else if (cal.live_detected) {
-        clb.textContent = "棋盘格已锁定";
+        setText(clb, "棋盘格已锁定");
         clb.style.color = "#22c55e";
       } else {
-        clb.textContent = "搜索棋盘格...";
+        setText(clb, "搜索棋盘格...");
         clb.style.color = "#f59e0b";
       }
 
       const stale = !s.running || (s.age_s !== null && s.age_s > 1.5);
       document.getElementById("real-video").style.opacity = stale ? "0.45" : "1";
-      document.getElementById("r-stream-stat").textContent = conn
-        ? `${stale ? "STALE | " : ""}帧 #${s.frames} | 延迟 ${s.age_s ?? "--"}s | 旋转 ${s.display_rotation_deg}°${s.error ? " | " + s.error : ""}`
-        : (s.error || "未连接");
-      document.getElementById("real-badge-res").textContent = s.width ? `${s.width}×${s.height}` : "--";
+      const errBrief = s.error ? String(s.error).split("\n")[0].slice(0, 96) : "";
+      setText("r-stream-stat", conn
+        ? `${stale ? "STALE | " : ""}帧 #${s.frames} | 延迟 ${s.age_s ?? "--"}s | 旋转 ${s.display_rotation_deg}°${errBrief ? " | " + errBrief : ""}`
+        : (errBrief || "未连接"));
+      if (!realStreamAttached) {
+        const ph = document.getElementById("real-video-placeholder");
+        if (conn && !s.running) {
+          setHtml(ph,
+            `<div style="font-size:14px;color:#f59e0b;font-weight:600;">SSH 已连接，但实时视频流未运行</div>` +
+            `<div style="font-size:12px;max-width:560px;">${errBrief || "板端策略服务已停止，请点击右侧「启动策略」或切换 Shadow 模式"}</div>`);
+        } else if (!conn) {
+          setHtml(ph,
+            `<div style="font-size:15px;color:var(--text);font-weight:600;">真机实时视觉监控与标定工作台</div>` +
+            `<div>请在右侧确认 RV1103 板端 IP（默认 <code>172.32.0.93</code>）后点击「连接真机」</div>` +
+            `<div style="font-size:11px;">支持 Viewer 共享预览（不影响运行中策略）与 Shadow 独占模式（适合无飞控台架标定）</div>`);
+        }
+      }
+      setText("real-badge-res", s.width ? `${s.width}×${s.height}` : "--");
 
       const bs = st.board_status || {};
       const supEl = document.getElementById("r-sup-badge");
-      supEl.textContent = conn ? (bs.supervisor_running ? `策略运行中 (PID ${bs.supervisor_pid})` : "策略已停止") : "--";
+      setText(supEl, conn ? (bs.supervisor_running ? `策略运行中 (PID ${bs.supervisor_pid})` : "策略已停止") : "--");
       supEl.style.color = bs.supervisor_running ? "#22c55e" : "#f59e0b";
 
       const m = s.meta || {};
       const d = s.debug || {};
       const ctrlState = d.control_state || (bs.fields && bs.fields.control_state) || "--";
-      document.getElementById("real-badge-ctrl").textContent = ctrlState;
+      setText("real-badge-ctrl", ctrlState);
 
       // Target HUD + Range Verification
       const valid = !!m.valid;
       const vsEl = document.getElementById("r-vis-state");
-      vsEl.textContent = valid ? (m.lamp_pair ? "LAMP_PAIR" : (m.point_only ? "POINT_ONLY" : "BLOB")) : "NO_TARGET";
+      setText(vsEl, valid ? (m.lamp_pair ? "LAMP_PAIR" : (m.point_only ? "POINT_ONLY" : "BLOB")) : "NO_TARGET");
       vsEl.style.color = valid ? "#22c55e" : "#8ca0b8";
-      document.getElementById("r-vis-lpx").textContent = m.lamp_length ? m.lamp_length.toFixed(1) + " px" : "--";
+
+      const dq = s.detection_quality || null;
+      const vqEl = document.getElementById("r-vis-qual");
+      const vqColors = { excellent: "#22c55e", good: "#f59e0b", weak: "#ef4444", none: "#8ca0b8" };
+      if (dq) {
+        setText(vqEl, dq.score > 0 ? `${dq.score} ${dq.label}` : dq.label);
+        vqEl.style.color = vqColors[dq.level] || "#8ca0b8";
+      } else {
+        setText(vqEl, "--");
+        vqEl.style.color = "#8ca0b8";
+      }
+
+      setText("r-vis-lpx", m.lamp_length ? m.lamp_length.toFixed(1) + " px" : "--");
       const rng = d.geometry_valid && d.range_m ? d.range_m : null;
-      document.getElementById("r-vis-range").textContent = rng !== null ? rng.toFixed(3) + " m" : "--";
-      document.getElementById("r-vis-uv").textContent = (valid && d.uv) ? `${d.uv[0].toFixed(3)}, ${d.uv[1].toFixed(3)}` : "--";
+      setText("r-vis-range", rng !== null ? rng.toFixed(3) + " m" : "--");
+      setText("r-vis-uv", (valid && d.uv) ? `${d.uv[0].toFixed(3)}, ${d.uv[1].toFixed(3)}` : "--");
 
       const gtCm = parseFloat(document.getElementById("rng-gt-cm").value);
       const errOut = document.getElementById("rng-err-out");
@@ -1734,33 +2301,54 @@ async function pollRealStatus(once = false) {
         const estCm = rng * 100.0;
         const diffCm = estCm - gtCm;
         const pct = (diffCm / gtCm) * 100.0;
-        errOut.textContent = `实测 ${estCm.toFixed(1)}cm | 误差 ${diffCm >= 0 ? "+" : ""}${diffCm.toFixed(1)}cm (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`;
+        setText(errOut, `实测 ${estCm.toFixed(1)}cm | 误差 ${diffCm >= 0 ? "+" : ""}${diffCm.toFixed(1)}cm (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`);
         errOut.style.color = Math.abs(pct) <= 5.0 ? "#22c55e" : "#f59e0b";
       } else {
-        errOut.textContent = "误差: -- (等待有效灯条测距)";
+        setText(errOut, "误差: -- (等待有效灯条测距)");
         errOut.style.color = "#8ca0b8";
       }
 
-      // Telemetry Grid
-      document.getElementById("r-tel-fps").textContent = d.fps ? `${d.fps.toFixed(1)} FPS (age ${(d.capture_age_ms || 0).toFixed(1)}ms)` : "--";
-      document.getElementById("rt-ctrl").textContent = ctrlState;
-      document.getElementById("rt-arm").textContent = d.armed !== undefined ? `ARM=${d.armed} OVR=${d.override} FS=${d.failsafe}` : "--";
-      document.getElementById("rt-att").textContent = d.att ? d.att.map(x => x.toFixed(1)).join(" / ") + "°" : "--";
-      document.getElementById("rt-bat").textContent = d.battery !== undefined ? d.battery.toFixed(2) + " V" : "--";
-      document.getElementById("rt-rc").textContent = d.sent_rc ? d.sent_rc.join("/") : "--";
-      document.getElementById("rt-plan").textContent = d.proposal_rc ? d.proposal_rc.join("/") : "--";
-      document.getElementById("rt-mtf").textContent = d.mtf_distance_m !== undefined ? `${d.mtf_distance_m.toFixed(2)}m (q=${d.mtf_quality ?? 0})` : "--";
-      document.getElementById("rt-hold").textContent = d.hold_z ? `${d.hold_z[1].toFixed(2)}/${d.hold_z[0].toFixed(2)}m (${d.hold_z[2].toFixed(2)}m/s)` : "--";
-      document.getElementById("rt-hreason").textContent = d.hold_reason || "--";
-      document.getElementById("rt-msp").textContent = d.rc_tx_count !== undefined ? `${d.rc_tx_count} / ${d.rc_ack_count} / ${d.rc_tx_errors}` : "--";
+      // Telemetry Grid (fall back to high-rate flow/IMU stream in Shadow mode when DEBUG1 is absent)
+      const flv = (st.flow_calib && st.flow_calib.live) ? st.flow_calib.live : null;
+      setText("r-tel-fps", d.fps ? `${d.fps.toFixed(1)} FPS (age ${(d.capture_age_ms || 0).toFixed(1)}ms)` : "--");
+      setText("rt-ctrl", ctrlState);
+      setText("rt-arm", d.armed !== undefined ? `ARM=${d.armed} OVR=${d.override} FS=${d.failsafe}` : "--");
+      setText("rt-att", d.att
+        ? d.att.map(x => x.toFixed(1)).join(" / ") + "°"
+        : (flv && flv.samples > 0 ? `${flv.roll_deg.toFixed(1)} / ${flv.pitch_deg.toFixed(1)} / ${flv.yaw_deg.toFixed(1)}°` : "--"));
+      setText("rt-bat", d.battery !== undefined ? d.battery.toFixed(2) + " V" : "--");
+      setText("rt-rc", d.sent_rc ? d.sent_rc.join("/") : "--");
+      setText("rt-plan", d.proposal_rc ? d.proposal_rc.join("/") : "--");
+      setText("rt-mtf", d.mtf_distance_m !== undefined
+        ? `${d.mtf_distance_m.toFixed(2)}m (q=${d.mtf_quality ?? 0})`
+        : (flv && flv.samples > 0 ? `${(flv.distance_mm / 1000).toFixed(2)}m (q=${flv.flow_quality ?? 0})` : "--"));
+      setText("rt-hold", d.hold_z ? `${d.hold_z[1].toFixed(2)}/${d.hold_z[0].toFixed(2)}m (${d.hold_z[2].toFixed(2)}m/s)` : "--");
+      setText("rt-hreason", d.hold_reason || "--");
+      setText("rt-msp", d.rc_tx_count !== undefined ? `${d.rc_tx_count} / ${d.rc_ack_count} / ${d.rc_tx_errors}` : "--");
+      const rtVqualEl = document.getElementById("rt-vqual");
+      if (dq) {
+        const srcTag = dq.source === "onboard" ? "板端" : "抽帧";
+        if (dq.level === "none") {
+          setText(rtVqualEl, `无目标 (${srcTag})`);
+          rtVqualEl.style.color = vqColors.none;
+          setText("rt-vfeat", "--");
+        } else {
+          setText(rtVqualEl, `${dq.score}/100 (${dq.label}) | 连检 ${dq.streak}帧 | 闪烁 ${dq.flicker_drops}次 [${srcTag}]`);
+          rtVqualEl.style.color = vqColors[dq.level] || "#8ca0b8";
+          setText("rt-vfeat", `抖动 ${dq.pos_jitter_px.toFixed(1)}px / 灯条±${dq.len_jitter_px.toFixed(1)}px | C=${dq.contrast.toFixed(1)}`);
+        }
+      } else {
+        setText(rtVqualEl, "--");
+        rtVqualEl.style.color = "";
+        setText("rt-vfeat", "--");
+      }
 
       // Logs
-      const logBox = document.getElementById("real-logs");
       const logs = st.logs || [];
       if (logs.length) {
-        logBox.innerHTML = logs.slice().reverse().map(l =>
+        setHtml("real-logs", logs.slice().reverse().map(l =>
           `<div class="log-${l.level}">[${l.t}] ${l.msg}</div>`
-        ).join("");
+        ).join(""));
       }
     }
   } catch (_) {}

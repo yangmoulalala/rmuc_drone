@@ -24,7 +24,8 @@
 - **真机连接与实时画面**：单 SSH 复用连接，支持 `Viewer` 共享预览（不中断飞行策略）与 `Shadow` 独占预览（暂停常驻策略，退出自动恢复）；直接按板端相机原生分辨率传输显示，支持 180° 仅显示旋转与快照保存。
 - **相机传感器调参**：通过 `/dev/v4l-subdev2` 实时读写 SC3336 `exposure`、`analogue_gain`、`vertical_blanking`（不触碰运行中的 `/dev/video0`）。
 - **交互式棋盘格标定**：支持在实时视频画面上直接渲染识别出的棋盘格角点与连线；采集原生分辨率帧（暗图自动拉伸检测角点）、求解内参 `(fx, fy, cx, cy)` 与畸变 `(k1, k2, p1, p2, k3)`、执行与机载 `camera_model.c` 一致的单调性校验，并一键写入 `/oem/drone/camera_model_<mode>_<w>x<h>`（自动备份旧模型并本地归档至 `work/calibration/`，可选同步 `cfg/hardware-current.json`）。
-- **统一「程序参数」页（真机 & 仿真共用）**：集中设置丢失目标后悬停高度、丢目标偏航搜索速度、起飞/基准高度、接近/撞击速度、命中撤退距离、撤退速度、撞击判定阈值、低电降落电压、最大反乌龟次数、mission 内启用 s55、敌方目标灯条颜色（红/蓝切换）及相机模式；本地持久化至 `cfg/runtime-params.json`，保存时自动同步到 3D 仿真（运行中热生效），并可在真机已连接时一键写入 `/oem/drone/runtime_params`（及 `camera_mode` / `mission_mode`）或从真机拉取当前参数。
+- **交互式 MTF02P 光流标定**：通过 `viewer_stream --flow /tmp/drone-flow.shm` 实时采集 70–100 Hz 光流、ToF 与飞控陀螺波形；支持采集「悬空旋转」（辨识离散轴向 `mtf_alignment` 1~8 与陀螺时间偏移 `mtf_flow_delay_ms`）、「已知距离平移」（精确求解 `mtf_flow_scale` 与安装偏角 `mtf_rotation_deg`）及「静态噪底校验」，并一键写入 `/oem/drone/mtf_calib`（自动归档至 `work/calibration/flow-*/`，可选同步 `cfg/drone-sim-profile.json`，开机由 `camera_config.sh` 自动加载）。
+- **统一「程序参数」页（真机 & 仿真共用）**：集中设置任务模式开关（`mission_enabled`）、丢失目标后悬停高度、丢目标偏航搜索速度、起飞/基准高度、撞击瞄准高度、接近/撞击速度、命中撤退距离、撤退速度、撞击判定阈值、低电降落电压、最大反乌龟次数、mission 内启用 s55、起飞航线模式（`route_mode`：`floor` 平地原地搜索 / `auto` 赛场高台跃下 / `corridor` 强制走廊）、敌方目标灯条颜色（红/蓝切换）及相机模式；本地持久化至 `cfg/runtime-params.json`，保存时自动同步到 3D 仿真（运行中热生效），并可在真机已连接时一键写入 `/oem/drone/runtime_params`（及 `camera_mode`）或从真机拉取当前参数。
 - **按需 3D 仿真**：切换至「3D 仿真平台」后点击「启动 3D 仿真」或「应用并启动」即可初始化 MuJoCo + OpenGL + 机载 C 闭环仿真（自动使用「程序参数」页中的统一配置），用完可随时点击「停止仿真」释放资源。
 
 `--mode shadow` 会暂停常驻策略，由独立 `--output shadow` 进程采集并检测，退出后恢复原服务；默认 `--mode viewer` 共享画面，适合观察正在运行的策略。

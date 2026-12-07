@@ -113,6 +113,11 @@ def _detect_wsl_ip() -> str | None:
         return None
 
 
+class _DaemonHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def make_handler(
     sim_mgr: SimManager,
     web_glb_path: Path,
@@ -217,6 +222,8 @@ def make_handler(
                 self._send_json(real_mgr.get_status())
             elif path == "/api/real/calib/state":
                 self._send_json(real_mgr.get_calib_state())
+            elif path == "/api/real/flow/state":
+                self._send_json(real_mgr.get_flow_state())
             elif path == "/api/real/snapshot.jpg":
                 _, jpg = real_mgr.get_latest_jpeg()
                 if not jpg:
@@ -301,10 +308,9 @@ def make_handler(
                 try:
                     info = real_mgr.refresh_board_info()
                     bc = info.get("board_config") or {}
-                    mm = bc.get("mission_mode") or {}
                     saved = params_store.save({
                         "camera_mode": bc.get("camera_mode", "raw10"),
-                        "mission_enabled": bool(mm.get("enabled", True)),
+                        "mission_enabled": bool(bc.get("mission_enabled", False)),
                         "runtime_params": bc.get("runtime_params") or {},
                     })
                     sim_applied = sim_mgr.send_cmd({"action": "set_params", "runtime_params": saved["runtime_params"]})
@@ -362,9 +368,6 @@ def make_handler(
                 elif path == "/api/real/v4l2":
                     ctrls = real_mgr.set_v4l2_ctrls(body)
                     self._send_json({"ok": True, "v4l2_ctrls": ctrls})
-                elif path == "/api/real/board_config":
-                    info = real_mgr.update_board_config(body)
-                    self._send_json({"ok": True, **info})
                 elif path == "/api/real/service":
                     info = real_mgr.policy_service_action(str(body.get("action", "")))
                     self._send_json({"ok": True, **info})
@@ -405,6 +408,47 @@ def make_handler(
                         restart_policy=bool(body.get("restart_policy", False)),
                     )
                     self._send_json(res)
+                elif path == "/api/real/flow/start_stream":
+                    fs = real_mgr.start_flow_stream()
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/reset_odom":
+                    fs = real_mgr.reset_flow_odometry()
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/rec/start":
+                    fs = real_mgr.start_flow_recording(
+                        kind=str(body.get("kind", "rotation")),
+                        distance_cm=float(body.get("distance_cm", 100.0)),
+                        direction=str(body.get("direction", "any")),
+                    )
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/rec/stop":
+                    fs = real_mgr.stop_flow_recording()
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/delete":
+                    fs = real_mgr.delete_flow_segment(str(body.get("id", "")))
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/clear":
+                    fs = real_mgr.clear_flow_segments()
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/solve":
+                    lock_al = body.get("lock_alignment")
+                    if lock_al is not None and str(lock_al).strip() != "":
+                        lock_al = int(lock_al)
+                    else:
+                        lock_al = None
+                    fs = real_mgr.solve_flow_calib(
+                        lock_alignment=lock_al,
+                        optimize_delay=bool(body.get("optimize_delay", True)),
+                        fix_rotation_zero=bool(body.get("fix_rotation_zero", False)),
+                        min_quality=int(body.get("min_quality", 65)),
+                    )
+                    self._send_json({"ok": True, "flow": fs})
+                elif path == "/api/real/flow/deploy":
+                    res = real_mgr.deploy_flow_calib(
+                        sync_local_profile=bool(body.get("sync_local_profile", True)),
+                        restart_policy=bool(body.get("restart_policy", False)),
+                    )
+                    self._send_json(res)
                 else:
                     self._send_bytes(b"Not found", "text/plain", status=404)
             except Exception as exc:
@@ -420,20 +464,25 @@ def main() -> None:
     ap.add_argument("--no-randomize", action="store_true", help="Disable hardware & mounting domain randomization")
     ap.add_argument("--seed", type=int, default=42, help="Random seed for hardware/mounting randomization")
     ap.add_argument("--preset", type=str, default="cross_arena_pad2_to_base_plus_x", help="Default simulation scenario preset")
-    ap.add_argument("--mode", type=str, choices=["mission", "s55_hold"], default="mission", help="Default onboard C control mode")
+    ap.add_argument("--mode", type=str, choices=["mission", "s55_hold"], default=None, help="Optional CLI override for onboard C control mode (default follows WebUI cfg/runtime-params.json)")
     ap.add_argument("--pilot-transit", action="store_true", help="Enable legacy simulated pilot transit waypoints")
     ap.add_argument("--no-pilot-transit", action="store_true", help="Pure autonomous on pad (default)")
     ap.add_argument("--cad-only-armor", action="store_true", help="Disable vertical 135x125mm target board overlay")
+    ap.add_argument("--takeoff-altitude", type=float, default=None, help="Takeoff height above launch surface in meters (0.25..3.0)")
     ap.add_argument("--headless", action="store_true", help="Run headless 3D simulation without launching Web UI")
     ap.add_argument("--duration", type=float, default=26.0, help="Headless simulation duration (s)")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path in headless mode")
     args = ap.parse_args()
 
+    params_store = UnifiedParamsStore()
+    saved_params = params_store.get()
+    resolved_mode = args.mode or ("mission" if saved_params.get("mission_enabled", True) else "s55_hold")
+
     use_pilot = bool(args.pilot_transit and not args.no_pilot_transit)
     wps = default_waypoints_for_preset(args.preset, use_pilot)
     cfg = RMUC2027SimConfig(
         preset=args.preset,
-        control_mode=args.mode,
+        control_mode=resolved_mode,
         add_vertical_boards=not args.cad_only_armor,
         seed=args.seed,
         profile_path=args.profile,
@@ -443,15 +492,19 @@ def main() -> None:
     )
 
     if args.headless:
+        _apply_runtime_params_to_cfg(cfg, saved_params)
+        if args.takeoff_altitude is not None:
+            cfg.takeoff_altitude_m = max(0.25, min(3.0, float(args.takeoff_altitude)))
         run_headless_sim(cfg, duration_s=args.duration, out_path=args.out)
         return
 
     web_glb = DEFAULT_OUT_DIR / "rmuc2027_arena_web.glb"
-    params_store = UnifiedParamsStore()
-    _apply_runtime_params_to_cfg(cfg, params_store.get())
+    _apply_runtime_params_to_cfg(cfg, saved_params)
+    if args.takeoff_altitude is not None:
+        cfg.takeoff_altitude_m = max(0.25, min(3.0, float(args.takeoff_altitude)))
     sim_mgr = SimManager(cfg, use_pilot_transit=use_pilot)
     real_mgr = RealDroneManager()
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr, params_store))
+    server = _DaemonHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr, params_store))
 
     wsl_ip = _detect_wsl_ip()
     print("============================================================", flush=True)

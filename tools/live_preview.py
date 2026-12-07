@@ -353,9 +353,29 @@ class Handler(BaseHTTPRequestHandler):
             return
 
 
-def remote_running(client):
-    _, stdout, _ = client.exec_command("test -f /run/drone-policy-supervisor.pid && kill -0 $(cat /run/drone-policy-supervisor.pid) 2>/dev/null")
-    return stdout.channel.recv_exit_status() == 0
+def remote_running(client, timeout=4.0):
+    chan = None
+    try:
+        _, stdout, _ = client.exec_command(
+            "test -f /run/drone-policy-supervisor.pid && kill -0 $(cat /run/drone-policy-supervisor.pid) 2>/dev/null",
+            timeout=timeout,
+        )
+        chan = stdout.channel
+        chan.settimeout(timeout)
+        deadline = time.monotonic() + timeout
+        while not chan.exit_status_ready():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return chan.recv_exit_status() == 0
+    except (OSError, paramiko.SSHException, TimeoutError):
+        return False
+    finally:
+        if chan is not None:
+            try:
+                chan.close()
+            except Exception:
+                pass
 
 
 def shadow_pause_allowed(text):
