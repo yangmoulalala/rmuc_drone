@@ -145,7 +145,7 @@ def _load_full_sim_lib() -> ctypes.CDLL:
     lib.full_sim_ctrl_create.restype = ctypes.c_void_p
     lib.full_sim_ctrl_set_params.argtypes = [
         ctypes.c_void_p,
-        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         ctypes.c_int, ctypes.c_int,
     ]
@@ -321,6 +321,8 @@ class RMUC2027SimConfig:
     control_mode: str = "mission"          # "mission" (--mission) or "s55_hold" (position_hold + s55)
     use_s55_in_mission: bool = False
     add_vertical_boards: bool = True       # True: 135x125mm target board on Base; False: raw CAD Base armor
+    armor_hit_width_m: float | None = None   # None -> profile target_width_m (0.135 m)
+    armor_hit_height_m: float | None = None  # None -> profile target_height_m (0.125 m)
     seed: int = 42
     profile_path: Path | None = None       # Optional override path to drone-sim-profile.json
     randomize: bool | None = None          # None -> use profile.randomization.enabled
@@ -329,7 +331,8 @@ class RMUC2027SimConfig:
     spawn_pos: tuple[float, float, float] | None = None
     spawn_euler_deg: tuple[float, float, float] | None = None
     hold_altitude_m: float = 0.0           # 0 = auto; >0 = hover altitude after losing target
-    takeoff_altitude_m: float = 0.92
+    takeoff_altitude_m: float = 0.35
+    aim_altitude_m: float = 1.05           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
     approach_speed_m_s: float = 2.65
     search_yaw_rate_deg_s: float = 120.0
     retreat_dist_m: float = 0.82
@@ -372,6 +375,7 @@ class RMUC2027Session:
             self.ctrl_handle,
             float(self.cfg.hold_altitude_m),
             float(self.cfg.takeoff_altitude_m),
+            float(self.cfg.aim_altitude_m),
             float(self.cfg.approach_speed_m_s),
             float(self.cfg.search_yaw_rate_deg_s),
             float(self.cfg.retreat_dist_m),
@@ -427,7 +431,21 @@ class RMUC2027Session:
         self.preset_info = preset_info
         self.target_armor_center = np.array(preset_info["target_armor"]["center"], dtype=np.float64)
         self.target_armor_normal = np.array(preset_info["target_armor"]["normal"], dtype=np.float64)
+        n_arm_norm = float(np.linalg.norm(self.target_armor_normal))
+        if n_arm_norm > 1e-6:
+            self.target_armor_normal = self.target_armor_normal / n_arm_norm
         self.target_base = preset_info["target_base"]
+        sc_cam = profile.get("sensors", {}).get("camera", {})
+        self.armor_hit_width_m = float(
+            self.cfg.armor_hit_width_m
+            if self.cfg.armor_hit_width_m is not None
+            else sc_cam.get("target_width_m", 0.135)
+        )
+        self.armor_hit_height_m = float(
+            self.cfg.armor_hit_height_m
+            if self.cfg.armor_hit_height_m is not None
+            else sc_cam.get("target_height_m", 0.125)
+        )
 
         # Apply sampled camera physical mounting + exposure + enemy red base side to GPU OpenGL renderer!
         if self.world.renderer is not None:
@@ -567,9 +585,62 @@ class RMUC2027Session:
         self.states_visited: list[str] = []
         self.events: list[dict[str, Any]] = []
         self.base_hits: list[dict[str, Any]] = []
+        self.base_miss_hits: list[dict[str, Any]] = []
         self.obstacle_hits: list[dict[str, Any]] = []
         self.last_hit_event_ms = -1000
         self.trajectory: list[list[float]] = [[float(self.p[0]), float(self.p[1]), float(self.p[2])]]
+
+    def _classify_target_armor_hit(
+        self, cat: int, n_hit: np.ndarray, hw: SampledDroneHardware
+    ) -> tuple[bool, bool, np.ndarray, tuple[float, float, float], str]:
+        """Check whether a collision contact point lands inside the target 135x125mm front armor plate.
+
+        Returns (is_target_base, is_armor_hit, contact_pos, (d_n, d_lat, d_z), miss_tag).
+        """
+        target_cats = (
+            (CAT_BASE_PLUS_X, CAT_BASE_PLUS_X_ARMOR)
+            if self.target_base == "plus_x"
+            else (CAT_BASE_MINUS_X, CAT_BASE_MINUS_X_ARMOR)
+        )
+        is_target_base = cat in target_cats
+        # Surface contact point on the drone's collision ellipsoid along the hit normal
+        p_contact = self.p - np.array(
+            [hw.half_box_m * n_hit[0], hw.half_box_m * n_hit[1], hw.half_thick_m * n_hit[2]],
+            dtype=np.float64,
+        )
+        n_arm = self.target_armor_normal
+        up_arm = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        lat_arm = np.cross(up_arm, n_arm)
+        lat_norm = float(np.linalg.norm(lat_arm))
+        if lat_norm > 1e-6:
+            lat_arm = lat_arm / lat_norm
+
+        rel = p_contact - self.target_armor_center
+        d_n = float(np.dot(rel, n_arm))
+        d_lat = float(np.dot(rel, lat_arm))
+        d_z = float(rel[2])
+        facing = float(np.dot(n_hit, n_arm))
+
+        half_w = 0.5 * self.armor_hit_width_m
+        half_h = 0.5 * self.armor_hit_height_m
+        # Front armor depth spans CAD sloped face (-0.043..+0.066m) & vertical board (+0.055m)
+        in_depth = -0.075 <= d_n <= 0.085
+        in_lat = abs(d_lat) <= half_w
+        in_z = abs(d_z) <= half_h
+        is_armor_hit = bool(is_target_base and facing > 0.55 and in_depth and in_lat and in_z)
+
+        miss_parts: list[str] = []
+        if not is_armor_hit and is_target_base:
+            if d_z < -half_h:
+                miss_parts.append("偏下")
+            elif d_z > half_h:
+                miss_parts.append("偏上")
+            if abs(d_lat) > half_w:
+                miss_parts.append("偏侧")
+            if facing <= 0.55 or not in_depth:
+                miss_parts.append("非正面装甲")
+        miss_tag = "/".join(miss_parts) if miss_parts else "非装甲"
+        return is_target_base, is_armor_hit, p_contact, (d_n, d_lat, d_z), miss_tag
 
     def _rc_throttle_to_thrust(self, rc_us: int, voltage: float) -> float:
         hw = self.hw_real
@@ -686,9 +757,10 @@ class RMUC2027Session:
         if self.fc_armed:
             w_imu = w_imu + self.rng.normal(0.0, hw.imu_gyro_noise_rad_s)
         self.imu_queue.append((roll_i + self.ahrs_err_roll, pitch_i + self.ahrs_err_pitch, yaw_i, w_imu))
-        # Read delayed FC attitude (~20ms attitude_age_ms) + fresh gyro (matches real BF snapshot + full_sim_bridge.c)
+        # Read delayed FC attitude (~19ms attitude_age_ms) + 1-tick delayed gyro (~14.3ms gyro_age_ms,
+        # matching real Betaflight 100Hz snapshot telemetry in Flight 2).
         roll_meas, pitch_meas, yaw_deg, _ = self.imu_queue[0]
-        w_meas = w_imu
+        w_meas = self.imu_queue[-2][3] if len(self.imu_queue) >= 2 else w_imu
 
         # 1. Betaflight 2026.6.2 Mahony AHRS convergence & arming/interlock state machine
         if not self.fc_armed and float(np.linalg.norm(self.w)) < 0.262:
@@ -971,10 +1043,17 @@ class RMUC2027Session:
         k_T = min(1.0, h / max(1e-4, hw.tau_thrust_s))
         k_w = min(1.0, h / max(1e-4, hw.tau_rate_s))
 
-        # Voltage-capped max physical thrust (real 1S battery sag reduces ceiling thrust!)
+        # Voltage-capped max physical thrust + realistic Betaflight high-throttle mixer
+        # headroom loss (real 2026-12-07 flight lost ~15% collective lift under high roll/pitch
+        # rate demand above ~75% throttle as motors clip against battery ceiling).
         v_cell_now = bat.v_terminal / max(1, hw.bat_cells)
         max_T_now = hw.max_thrust_n * (v_cell_now / hw.ref_v) ** 2 * hw.thrust_scale
         T_exec = min(T_exec, max_T_now)
+        if max_T_now > 0.2 and T_exec > 0.62 * max_T_now:
+            rp_dem = min(3.5, float(math.hypot(w_exec[0], w_exec[1])))
+            thr_frac = (T_exec / max_T_now - 0.62) / 0.38
+            mixer_scale = max(0.80, 1.0 - 0.045 * rp_dem * thr_frac)
+            T_exec *= mixer_scale
 
         for _ in range(self.n_sub):
             R = quat_to_R(self.q)
@@ -1049,7 +1128,7 @@ class RMUC2027Session:
                 vn = float(np.dot(self.v, n_hit))
                 if vn < 0.0:
                     imp_speed = float(np.linalg.norm(self.v))
-                    is_horiz_hit = (n_hit[2] < 0.55) and (-vn > 0.35)
+                    is_horiz_hit = (n_hit[2] <= 0.65) and (-vn > 0.35)
                     restitution = 0.36 if is_horiz_hit else (0.05 if -vn < 0.6 else 0.18)
                     self.v = self.v - (1.0 + restitution) * vn * n_hit
                     vt = self.v - np.dot(self.v, n_hit) * n_hit
@@ -1080,17 +1159,38 @@ class RMUC2027Session:
                     if is_horiz_hit and now_ms - self.last_hit_event_ms > 350:
                         self.last_hit_event_ms = now_ms
                         cname = CAT_NAMES.get(cat, f"cat_{cat}")
+                        is_target_base, is_armor_hit, p_contact, (d_n, d_lat, d_z), miss_tag = (
+                            self._classify_target_armor_hit(cat, n_hit, hw)
+                        )
                         rec = {
                             "t_s": round(self.t_s, 3),
                             "speed_m_s": round(imp_speed, 3),
                             "normal_speed_m_s": round(-vn, 3),
                             "category": cname,
                             "pos": [round(float(x), 3) for x in self.p],
-                            "dist_to_target_m": round(float(np.linalg.norm(self.p - self.target_armor_center)), 3),
+                            "contact_pos": [round(float(x), 3) for x in p_contact],
+                            "armor_offset_m": [round(d_n, 3), round(d_lat, 3), round(d_z, 3)],
+                            "armor_hit": is_armor_hit,
+                            "dist_to_target_m": round(float(np.linalg.norm(p_contact - self.target_armor_center)), 3),
                         }
-                        if cat in (CAT_BASE_PLUS_X, CAT_BASE_MINUS_X, CAT_BASE_PLUS_X_ARMOR, CAT_BASE_MINUS_X_ARMOR):
+                        if is_armor_hit:
                             self.base_hits.append(rec)
-                            self.events.append({"t_s": rec["t_s"], "event": f"BASE_HIT ({cname})", "speed": rec["speed_m_s"]})
+                            self.events.append({
+                                "t_s": rec["t_s"],
+                                "event": "ARMOR_HIT",
+                                "speed": rec["speed_m_s"],
+                                "reason": f"dy={d_lat:+.3f}m dz={d_z:+.3f}m",
+                            })
+                        elif is_target_base:
+                            rec["miss_reason"] = miss_tag
+                            self.base_miss_hits.append(rec)
+                            self.obstacle_hits.append(rec)
+                            self.events.append({
+                                "t_s": rec["t_s"],
+                                "event": f"BASE_MISS ({miss_tag})",
+                                "speed": rec["speed_m_s"],
+                                "reason": f"dy={d_lat:+.3f}m dz={d_z:+.3f}m",
+                            })
                         else:
                             self.obstacle_hits.append(rec)
                             self.events.append({"t_s": rec["t_s"], "event": f"COLLISION ({cname})", "speed": rec["speed_m_s"]})
@@ -1190,6 +1290,8 @@ class RMUC2027Session:
             "mtf_offset_m": [round(float(x), 4) for x in hw.mtf_offset_m],
             "dist_to_target_m": round(dist_target, 3),
             "target_pos": [round(float(x), 3) for x in self.target_armor_center],
+            "target_normal": [round(float(x), 3) for x in self.target_armor_normal],
+            "armor_hit_size_m": [round(self.armor_hit_width_m, 4), round(self.armor_hit_height_m, 4)],
             "human_arm": bool(self.human_arm),
             "human_override": bool(self.human_override),
             "fc_armed": bool(self.fc_armed),
@@ -1220,6 +1322,8 @@ class RMUC2027Session:
             "impact_peak_g": round(float(self.impact_peak_g), 2),
             "ctrl_impacts": int(out.impact_count),
             "base_hits_count": len(self.base_hits),
+            "armor_hits_count": len(self.base_hits),
+            "base_miss_hits_count": len(self.base_miss_hits),
             "first_hit_s": first_hit_s,
             "consecutive_hits": live_consec,
             "max_consecutive_hits": max_consec,
@@ -1237,6 +1341,7 @@ class RMUC2027Session:
             },
             "pilot_waypoints_remaining": len(self.pilot_waypoints) - self.pilot_wp_idx if self.pilot_waypoints else 0,
             "base_hits": self.base_hits[-10:],
+            "base_miss_hits": self.base_miss_hits[-10:],
             "events": self.events[-18:],
         }
 
@@ -1282,7 +1387,7 @@ class RMUC2027Session:
         col_v = (60, 255, 130) if vis.valid else (130, 145, 165)
         cv2.putText(
             bgr,
-            f"C-Vision: {vis_tag} | BaseHits={len(self.base_hits)}",
+            f"C-Vision: {vis_tag} | ArmorHits={len(self.base_hits)} Miss={len(self.base_miss_hits)}",
             (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.46, col_v, 1, cv2.LINE_AA,
         )
         return bgr
@@ -1300,5 +1405,6 @@ class RMUC2027Session:
         snap["sim_fps"] = round(self.step_idx / max(1e-6, wall_s), 1)
         snap["states_visited"] = list(self.states_visited)
         snap["all_base_hits"] = list(self.base_hits)
+        snap["all_base_miss_hits"] = list(self.base_miss_hits)
         snap["all_obstacle_hits"] = list(self.obstacle_hits)
         return snap

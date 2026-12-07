@@ -239,7 +239,7 @@ void *full_sim_ctrl_create(int mode, float approach_speed_m_s, float low_battery
         cfg.approach_speed_m_s = approach_speed_m_s;
         cfg.ram_speed_m_s = approach_speed_m_s;
     }
-    if (low_battery_volts >= 2.8f && low_battery_volts <= 4.2f)
+    if (low_battery_volts >= 2.4f && low_battery_volts <= 4.2f)
         cfg.low_battery_volts = low_battery_volts;
     if (impact_fwd_decel_g >= 0.8f && impact_fwd_decel_g <= 10.0f)
         cfg.impact_fwd_decel_g = impact_fwd_decel_g;
@@ -269,6 +269,7 @@ void full_sim_ctrl_set_params(
     void *ptr,
     float hold_altitude_m,
     float takeoff_altitude_m,
+    float aim_altitude_m,
     float approach_speed_m_s,
     float search_yaw_rate_deg_s,
     float hit_retreat_dist_m,
@@ -290,8 +291,14 @@ void full_sim_ctrl_set_params(
             cfg.search_altitude_m = 0.0f;
         }
     }
-    if (isfinite(takeoff_altitude_m) && takeoff_altitude_m >= 0.35f && takeoff_altitude_m <= 3.0f)
+    if (isfinite(takeoff_altitude_m) && takeoff_altitude_m >= 0.25f && takeoff_altitude_m <= 3.0f)
         cfg.takeoff_altitude_m = takeoff_altitude_m;
+    if (isfinite(aim_altitude_m)) {
+        if (aim_altitude_m >= 0.30f && aim_altitude_m <= 3.0f)
+            cfg.aim_altitude_m = aim_altitude_m;
+        else if (aim_altitude_m <= 0.0f)
+            cfg.aim_altitude_m = 0.0f;
+    }
     if (isfinite(approach_speed_m_s) && approach_speed_m_s >= 0.8f && approach_speed_m_s <= 3.5f) {
         cfg.approach_speed_m_s = approach_speed_m_s;
         cfg.ram_speed_m_s = approach_speed_m_s;
@@ -302,7 +309,7 @@ void full_sim_ctrl_set_params(
         cfg.hit_retreat_dist_m = hit_retreat_dist_m;
     if (isfinite(retreat_speed_m_s) && retreat_speed_m_s >= 0.3f && retreat_speed_m_s <= 2.2f)
         cfg.retreat_speed_m_s = retreat_speed_m_s;
-    if (isfinite(low_battery_volts) && low_battery_volts >= 2.8f && low_battery_volts <= 4.2f)
+    if (isfinite(low_battery_volts) && low_battery_volts >= 2.4f && low_battery_volts <= 4.2f)
         cfg.low_battery_volts = low_battery_volts;
     if (isfinite(impact_fwd_decel_g) && impact_fwd_decel_g >= 0.8f && impact_fwd_decel_g <= 8.0f)
         cfg.impact_fwd_decel_g = impact_fwd_decel_g;
@@ -390,15 +397,15 @@ int full_sim_ctrl_step(
     m->rates_rad_s[1] = wy_rad_s;
     m->rates_rad_s[2] = wz_rad_s;
     m->snapshot_sample_ms = (double)now_ms;
-    m->attitude_sample_ms = now_ms >= 20 ? (double)(now_ms - 20) : 0.0;
-    m->gyro_sample_ms = (double)now_ms;
+    m->attitude_sample_ms = now_ms >= 19 ? (double)(now_ms - 19) : 0.0;
+    m->gyro_sample_ms = now_ms >= 14 ? (double)(now_ms - 14) : 0.0;
     if (m->gyro_history_count == MSP_GYRO_HISTORY) {
         memmove(m->gyro_history, m->gyro_history + 1,
                 sizeof(m->gyro_history) - sizeof(m->gyro_history[0]));
         --m->gyro_history_count;
     }
     m->gyro_history[m->gyro_history_count++] = (MspGyroSample){
-        .time_ms = (double)now_ms,
+        .time_ms = m->gyro_sample_ms,
         .rates = {wx_rad_s, wy_rad_s, wz_rad_s}
     };
     m->battery_volts = battery_volts;
@@ -429,6 +436,8 @@ int full_sim_ctrl_step(
         h->mtf.flow_quality = (uint8_t)(flow_quality > 0 ? flow_quality : 0);
         h->mtf.flow_delta_ms = flow_dt_ms;
         h->mtf.flow_delta_us = (uint64_t)flow_dt_ms * 1000ULL;
+        h->mtf.has_flow_delay = 1;
+        h->mtf.flow_delay_ms = 35.0f;
         h->mtf.valid = flow_quality > 0;
         h->mtf.received_ms = now_ms;
         h->mtf.received_us = now_ms * 1000ULL;

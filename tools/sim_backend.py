@@ -69,7 +69,10 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     if "takeoff_altitude" in rp:
         v = _parse_opt_float(rp["takeoff_altitude"])
         if v is not None:
-            cfg.takeoff_altitude_m = max(0.35, min(3.0, v))
+            cfg.takeoff_altitude_m = max(0.25, min(3.0, v))
+    if "aim_altitude" in rp:
+        v = _parse_opt_float(rp["aim_altitude"])
+        cfg.aim_altitude_m = 0.0 if v is None or v <= 0.0 else max(0.30, min(3.0, v))
     if "approach_speed" in rp:
         v = _parse_opt_float(rp["approach_speed"])
         if v is not None:
@@ -88,7 +91,7 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
             cfg.retreat_speed_m_s = max(0.3, min(2.2, v))
     if "low_battery" in rp:
         v = _parse_opt_float(rp["low_battery"])
-        cfg.low_battery_volts = None if v is None else max(2.8, min(4.2, v))
+        cfg.low_battery_volts = None if v is None else max(2.4, min(4.2, v))
     if "impact_g" in rp:
         v = _parse_opt_float(rp["impact_g"])
         if v is not None:
@@ -238,6 +241,7 @@ def _sim_worker_main(
                         spawn_pos=spawn_pos,
                         hold_altitude_m=sess.cfg.hold_altitude_m,
                         takeoff_altitude_m=sess.cfg.takeoff_altitude_m,
+                        aim_altitude_m=sess.cfg.aim_altitude_m,
                         approach_speed_m_s=sess.cfg.approach_speed_m_s,
                         search_yaw_rate_deg_s=sess.cfg.search_yaw_rate_deg_s,
                         retreat_dist_m=sess.cfg.retreat_dist_m,
@@ -261,6 +265,7 @@ def _sim_worker_main(
                         "event": (
                             f"params: hold_z={sess.cfg.hold_altitude_m:.2f}m "
                             f"tkf={sess.cfg.takeoff_altitude_m:.2f}m "
+                            f"aim={sess.cfg.aim_altitude_m:.2f}m "
                             f"spd={sess.cfg.approach_speed_m_s:.2f}m/s "
                             f"yaw={sess.cfg.search_yaw_rate_deg_s:.0f}deg/s"
                         ),
@@ -384,6 +389,7 @@ class SimManager:
                 randomize=randomize,
                 hold_altitude_m=self.base_cfg.hold_altitude_m,
                 takeoff_altitude_m=self.base_cfg.takeoff_altitude_m,
+                aim_altitude_m=self.base_cfg.aim_altitude_m,
                 approach_speed_m_s=self.base_cfg.approach_speed_m_s,
                 search_yaw_rate_deg_s=self.base_cfg.search_yaw_rate_deg_s,
                 retreat_dist_m=self.base_cfg.retreat_dist_m,
@@ -498,15 +504,21 @@ class SimManager:
             except Exception:
                 pass
         if proc is not None:
-            proc.join(timeout=2.5)
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=1.5)
-            if proc.is_alive():
-                proc.kill()
+            try:
                 proc.join(timeout=1.0)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=0.8)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=0.5)
+            except Exception:
+                pass
         if pump_thread is not None and pump_thread.is_alive():
-            pump_thread.join(timeout=1.0)
+            try:
+                pump_thread.join(timeout=0.8)
+            except Exception:
+                pass
         for q in (cmd_q, ready_q, frame_q):
             if q is not None:
                 try:
@@ -580,12 +592,15 @@ def run_headless_sim(cfg: RMUC2027SimConfig, duration_s: float, out_path: Path |
             "final_pos": res["pos"],
             "first_hit_s": res["first_hit_s"],
             "base_hits_count": res["base_hits_count"],
+            "armor_hits_count": res["armor_hits_count"],
+            "base_miss_hits_count": res["base_miss_hits_count"],
             "max_consecutive_hits": res["max_consecutive_hits"],
             "ctrl_impacts": res["ctrl_impacts"],
             "obstacle_hits_count": res["obstacle_hits_count"],
             "turtle_flips": res["turtle_flips"],
             "states_visited": res["states_visited"],
             "all_base_hits": res["all_base_hits"],
+            "all_base_miss_hits": res["all_base_miss_hits"],
         }
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if out_path is not None:
