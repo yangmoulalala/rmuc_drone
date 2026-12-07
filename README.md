@@ -41,7 +41,6 @@ drone/
 ```sh
 make -C onboard all test
 .venv/bin/python -m tools.webui --port 8770
-python3 tools/live_preview.py --port 8765 --every 8
 ```
 
 训练见[docs/training.md](docs/training.md)，RMUC2027三维闭环仿真见[docs/rmuc2027-sim.md](docs/rmuc2027-sim.md)，工具见[tools/README.md](tools/README.md)，机载状态/保护见[onboard/README.md](onboard/README.md)，观测/动作见[docs/policy-design.md](docs/policy-design.md)，标定见[docs/hardware-calibration.md](docs/hardware-calibration.md)。
