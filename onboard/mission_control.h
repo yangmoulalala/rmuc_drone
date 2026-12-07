@@ -35,6 +35,7 @@ typedef enum {
 typedef struct {
     float takeoff_altitude_m;
     float search_altitude_m;      /* 0 = auto (~0.90 m arena Z) */
+    float aim_altitude_m;         /* 0 = auto track visual target Z; >=0.30 = explicit strike Z (default 1.06 m) */
     float min_attack_height_m;
     float approach_speed_m_s;     /* Strike closing speed (default 2.25 m/s) */
     float cruise_speed_m_s;       /* Midcourse corridor transit speed (default 2.95 m/s) */

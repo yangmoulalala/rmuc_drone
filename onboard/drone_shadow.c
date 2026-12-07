@@ -65,6 +65,8 @@ typedef struct {
     const char *mtf_device;
     float mtf_rotation_deg;
     float mtf_flow_scale;
+    float mtf_flow_delay_ms;
+    int has_mtf_flow_delay;
     unsigned mtf_alignment;
     const char *log_path;
     const char *flight_log_path;
@@ -88,6 +90,9 @@ typedef struct {
     int mission_mode;
     float hold_altitude_m;
     float mission_takeoff_alt_m;
+    float mission_aim_alt_m;
+    int has_mission_aim_alt;
+    int mission_route_mode;
     float mission_speed_m_s;
     float mission_search_yaw_deg_s;
     int has_mission_search_yaw;
@@ -373,6 +378,7 @@ static void defaults(Options *opt)
     opt->mtf_device = "/dev/ttyS3";
     opt->mtf_rotation_deg = 0.0f;
     opt->mtf_flow_scale = MTF02_CONFIGURED_FLOW_SCALE;
+    opt->mtf_flow_delay_ms = POSITION_HOLD_FLOW_DELAY_MS;
     opt->mtf_alignment = MTF02_CONFIGURED_ALIGNMENT;
     opt->log_path = "/tmp/drone-shadow.log";
     opt->flight_log_path = NULL;
@@ -442,6 +448,11 @@ static int parse_options(int argc, char **argv, Options *opt)
             if (parse_camera_number(argv[++i], &opt->mtf_rotation_deg) ||
                 fabsf(opt->mtf_rotation_deg) > 360.0f) return -1;
         }
+        else if (!strcmp(argv[i], "--mtf-flow-delay-ms") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mtf_flow_delay_ms) ||
+                opt->mtf_flow_delay_ms < 0.0f || opt->mtf_flow_delay_ms > 120.0f) return -1;
+            opt->has_mtf_flow_delay = 1;
+        }
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) opt->log_path = argv[++i];
         else if (!strcmp(argv[i], "--flight-log") && i + 1 < argc) opt->flight_log_path = argv[++i];
         else if (!strcmp(argv[i], "--viewer-shm") && i + 1 < argc) opt->viewer_shm_path = argv[++i];
@@ -464,7 +475,21 @@ static int parse_options(int argc, char **argv, Options *opt)
         }
         else if (!strcmp(argv[i], "--mission-takeoff-alt") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_takeoff_alt_m) ||
-                opt->mission_takeoff_alt_m < 0.35f || opt->mission_takeoff_alt_m > 3.0f) return -1;
+                opt->mission_takeoff_alt_m < 0.25f || opt->mission_takeoff_alt_m > 3.0f) return -1;
+        }
+        else if (!strcmp(argv[i], "--mission-aim-alt") && i + 1 < argc) {
+            if (parse_camera_number(argv[++i], &opt->mission_aim_alt_m) ||
+                opt->mission_aim_alt_m < 0.0f ||
+                (opt->mission_aim_alt_m > 0.0f && opt->mission_aim_alt_m < 0.30f) ||
+                opt->mission_aim_alt_m > 3.0f) return -1;
+            opt->has_mission_aim_alt = 1;
+        }
+        else if (!strcmp(argv[i], "--mission-route") && i + 1 < argc) {
+            const char *rm = argv[++i];
+            if (!strcmp(rm, "auto") || !strcmp(rm, "0")) opt->mission_route_mode = MISSION_ROUTE_AUTO;
+            else if (!strcmp(rm, "corridor") || !strcmp(rm, "1")) opt->mission_route_mode = MISSION_ROUTE_CORRIDOR;
+            else if (!strcmp(rm, "floor") || !strcmp(rm, "2")) opt->mission_route_mode = MISSION_ROUTE_FLOOR_SEARCH;
+            else { fprintf(stderr, "invalid mission route: %s\n", rm); return -1; }
         }
         else if (!strcmp(argv[i], "--mission-speed") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_speed_m_s) ||
@@ -485,7 +510,7 @@ static int parse_options(int argc, char **argv, Options *opt)
         }
         else if (!strcmp(argv[i], "--mission-low-battery") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_low_battery_v) ||
-                opt->mission_low_battery_v < 2.8f || opt->mission_low_battery_v > 4.2f) return -1;
+                opt->mission_low_battery_v < 2.4f || opt->mission_low_battery_v > 4.2f) return -1;
         }
         else if (!strcmp(argv[i], "--mission-impact-g") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->mission_impact_g) ||
@@ -666,6 +691,9 @@ int main(int argc, char **argv)
     const char *control_state="starting";
     FlightRecorder recorder, hold_trace;
     ViewerPublisher viewer;
+    FlowCalibPublisher flow_pub;
+    memset(&flow_pub, 0, sizeof(flow_pub));
+    flow_pub.fd = -1;
     uint64_t last_flight_record_ms=0,last_hold_trace_ms=0;
     int previous_flight=-1,previous_valid=-1,previous_geometry=-1;
     const char *previous_flight_state=NULL;
@@ -682,6 +710,9 @@ int main(int argc, char **argv)
         mission_config_default(&mcfg);
         if (opt.mission_takeoff_alt_m > 0.0f)
             mcfg.takeoff_altitude_m = opt.mission_takeoff_alt_m;
+        if (opt.has_mission_aim_alt)
+            mcfg.aim_altitude_m = opt.mission_aim_alt_m;
+        mcfg.route_mode = opt.mission_route_mode;
         if (opt.hold_altitude_m >= 0.25f)
             mcfg.search_altitude_m = opt.hold_altitude_m;
         if (opt.mission_speed_m_s > 0.0f) {
@@ -754,6 +785,12 @@ int main(int argc, char **argv)
         perror("hold trace start");
     if (viewer_publisher_open(&viewer,opt.viewer_shm_path))
         perror("viewer publisher start");
+    if (!opt.input_path) {
+        if (flow_calib_publisher_open(&flow_pub, "/tmp/drone-flow.shm",
+                                      opt.mtf_alignment, opt.mtf_flow_scale,
+                                      opt.mtf_rotation_deg, opt.mtf_flow_delay_ms))
+            perror("flow calib publisher start");
+    }
     /* Always keep nice -10 (expected by deploy_onboard.py and fallback CFS),
      * and also upgrade the 70 Hz control loop to SCHED_FIFO prio=18 (below UART
      * workers at 21/22 and strictly above the SCHED_OTHER nice-0 camera thread). */
@@ -827,6 +864,8 @@ int main(int argc, char **argv)
     }
 
     if (!opt.input_path && mtf_link_start(&mtf_link,opt.mtf_device,opt.mtf_flow_scale)==0) {
+        if (opt.has_mtf_flow_delay)
+            mtf_link_set_flow_delay(&mtf_link, opt.mtf_flow_delay_ms);
         mtf_link_read(&mtf_link,&mtf);
         have_mtf=1;
     }
@@ -834,14 +873,14 @@ int main(int argc, char **argv)
     started = last_status_ms = monotonic_ms();
     fprintf(log, "{\"event\":\"start\",\"mode\":\"%s\",\"pid\":%ld,"
                  "\"camera\":\"%s\",\"uart\":\"%s\",\"msp_open\":%d,"
-                 "\"mtf_device\":\"%s\",\"mtf_open\":%d,\"mtf_flow_scale\":%.4f,\"mtf_alignment\":%u,\"mtf_rotation_deg\":%.1f,"
+                 "\"mtf_device\":\"%s\",\"mtf_open\":%d,\"mtf_flow_scale\":%.4f,\"mtf_alignment\":%u,\"mtf_rotation_deg\":%.1f,\"mtf_flow_delay_ms\":%.1f,"
                  "\"msp_api\":\"%d.%d\",\"fc_variant\":\"%s\","
                  "\"fc_version\":\"%d.%d.%d\",\"board\":\"%s\","
                  "\"target_width_m\":%.4f,\"target_height_m\":%.4f,"
                  "\"rx_map\":[%u,%u,%u,%u],\"output_enabled\":%d,\"output_initialization_version\":2,"
                  "\"position_hold_version\":14}\n",
             output_name, (long)getpid(), opt.device, opt.uart, have_msp,
-            opt.mtf_device, have_mtf, opt.mtf_flow_scale, opt.mtf_alignment, opt.mtf_rotation_deg,
+            opt.mtf_device, have_mtf, opt.mtf_flow_scale, opt.mtf_alignment, opt.mtf_rotation_deg, opt.mtf_flow_delay_ms,
             msp.api_major, msp.api_minor, msp.fc_variant,
             msp.fc_major, msp.fc_minor, msp.fc_patch, msp.board,
             opt.target_width_m, opt.target_height_m,
@@ -990,6 +1029,30 @@ int main(int argc, char **argv)
             uint64_t sensor_now=monotonic_ms();
             if (mtf.fd<0 || mtf02_read(&mtf,sensor_now,MTF02_MAX_AGE_MS,&mtf_sample))
                 mtf_sample.valid=0;
+        }
+        if (flow_pub.shared) {
+            FlowCalibSample fs;
+            memset(&fs, 0, sizeof(fs));
+            fs.t_us = monotonic_us();
+            if (have_mtf && mtf.fd >= 0) fs.flags |= FLOW_FLAG_MTF_OPEN;
+            if (mtf_sample.valid) fs.flags |= FLOW_FLAG_MTF_VALID;
+            if (mtf_sample.range_valid) fs.flags |= FLOW_FLAG_RANGE_VALID;
+            if (msp.attitude_valid) fs.flags |= FLOW_FLAG_ATT_VALID;
+            if (msp.imu_valid) fs.flags |= FLOW_FLAG_IMU_VALID;
+            fs.flow_rx_us = mtf_sample.received_us;
+            fs.flow_delta_us = mtf_sample.flow_delta_us;
+            fs.range_rx_ms = mtf_sample.range_received_ms;
+            fs.gyro_sample_ms = msp_gyro_sample_ms(&msp);
+            fs.flow_x = mtf_sample.flow_x;
+            fs.flow_y = mtf_sample.flow_y;
+            fs.distance_mm = mtf_sample.distance_mm;
+            fs.flow_quality = mtf_sample.flow_quality;
+            fs.range_quality = mtf_sample.range_quality;
+            memcpy(fs.gyro_rad_s, msp.rates_rad_s, sizeof(fs.gyro_rad_s));
+            fs.att_deg[0] = msp.roll_deg;
+            fs.att_deg[1] = msp.pitch_deg;
+            fs.att_deg[2] = msp.yaw_deg;
+            flow_calib_publish(&flow_pub, &fs);
         }
 
         {
@@ -1903,6 +1966,7 @@ int main(int argc, char **argv)
     }
     if (have_msp) msp_close(&msp);
     viewer_publisher_close(&viewer);
+    flow_calib_publisher_close(&flow_pub);
     flight_recorder_stop(&recorder);
     flight_recorder_stop(&hold_trace);
     if (log && log != stdout) fclose(log);

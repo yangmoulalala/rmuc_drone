@@ -433,6 +433,216 @@ static void test_audit_p0_regressions(void)
     assert(mc.est.target_init == 1 && mc.est.target_locked == 1 && out.state == MISSION_APPROACH);
 }
 
+static void test_real_flight_20261207_regressions(void)
+{
+    MissionController mc;
+    MissionConfig cfg;
+    MissionOutput out;
+    MissionVisionInput vis = {0};
+    mission_config_default(&cfg);
+
+    /* 1. Floor crash (h=0.05 m, 17.7 g) during APPROACH must NEVER register as Base hit */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.05f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 0.8f;
+    mc.est.target_pos_m[2] = 1.05f;
+    MspClient m = make_msp(1200, -2.5f, 1.6f, 0.0f, 3.33f, 1, 1, 0, 1, 17.74f, 10.99f, 1);
+    Mtf02Sample s = make_mtf(1200, 50, 80);
+    assert(mission_step(&mc, 1200, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.impact_count == 0 && mc.est.base_anchored == 0);
+
+    /* 2. Mid-air roll oscillation at z=1.15 m (fwd_g=0, imp_g=3.4 g, gx=-4.7 rad/s) must NOT trigger impact */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.04f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 1.15f;
+    mc.est.target_pos_m[2] = 1.05f;
+    vis.present = 1; vis.stable = 1; vis.new_frame = 1; vis.lamp_pair = 1;
+    vis.range_m = 1.15f; vis.uv[0] = -0.05f; vis.uv[1] = 0.35f;
+    m = make_msp(1200, -3.2f, 28.0f, 0.0f, 3.14f, 1, 1, 0, 1, 3.36f, 0.0f, 1);
+    m.rates_rad_s[0] = -4.67f;
+    s = make_mtf(1200, 1180, 67);
+    assert(mission_step(&mc, 1200, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_APPROACH && mc.impact_count == 0);
+
+    /* 3. Sustained real descent to ground (<0.16 m) during TERMINAL_RAM must override base-occlusion gate */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.75f);
+    mc.state = MISSION_TERMINAL_RAM;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.ram_entry_dist_m = 0.90f;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.est.target_pos_m[0] = 0.50f;
+    mc.est.target_pos_m[2] = 1.05f;
+    mc.thrust_n = 2.10f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    for (uint64_t t = 1020; t <= 1400; t += 20) {
+        int mm = (t < 1160) ? (int)(650 - (t - 1000) * 3) : 60;
+        m = make_msp(t, 0.0f, 12.0f, 0.0f, 3.16f, 1, 1, 0, 1, 0.2f, 0.0f, 1);
+        s = make_mtf(t, mm, 65);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.height_m < 0.16f);
+
+    /* 4. MISSION_ROUTE_FLOOR_SEARCH must never enter pad step-off or corridor sprint even after a cliff */
+    mission_reset(&mc, &cfg);
+    mc.cfg.route_mode = MISSION_ROUTE_FLOOR_SEARCH;
+    strike_estimator_start_session(&mc.est, 0.0f, 0.28f);
+    mc.state = MISSION_TAKEOFF;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.launched_via_takeoff = 1;
+    m = make_msp(1020, 0.0f, 0.0f, 0.0f, 3.6f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 280, 110);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_TAKEOFF && fabsf(out.action[2]) < 0.05f); /* no blind forward lunge */
+    s = make_mtf(1040, 1500, 110); /* +1.22 m cliff */
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1040;
+    assert(mission_step(&mc, 1040, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_SEARCH && strcmp(out.reason, "transit_corridor_sprint") != 0 &&
+           strcmp(out.reason, "transit_pad_probe") != 0);
+
+    /* 5. Premature close_commit_ram must NOT fire on 100 ms blink at 0.94 m with low closing speed (0.24 m/s) */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.90f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.seen_in_approach = 1;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 0.94f;
+    mc.est.target_pos_m[2] = 1.05f;
+    mc.est.last_vis_ms = 1000;
+    mc.est.last_vis_range_m = 0.94f;
+    mc.est.vel_fwd_m_s = 0.24f;
+    mc.est.vel_x_m_s = 0.24f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 1;
+    m = make_msp(1105, 0.0f, 2.0f, 0.0f, 3.20f, 1, 1, 0, 1, 0.2f, 0.0f, 1);
+    s = make_mtf(1105, 900, 70);
+    assert(mission_step(&mc, 1105, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_APPROACH);
+
+    /* 6. 8 Hz roll-rate optical-flow residual must be damped by LPF + rotational deweighting */
+    StrikeEstimator est;
+    strike_estimator_reset(&est);
+    strike_estimator_start_session(&est, 0.0f, 1.0f);
+    float max_vl = 0.0f;
+    for (uint64_t t = 1020; t <= 2000; t += 20) {
+        float phase = 2.0f * 3.14159265f * 8.0f * (t - 1000) * 0.001f;
+        float gx = 4.0f * sinf(phase);
+        m = make_msp(t, 3.0f * sinf(phase - 1.57f), 0.0f, 0.0f, 3.3f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        m.rates_rad_s[0] = gx;
+        s = make_mtf(t, 1000, 70);
+        /* 20% scale overestimate on pure roll rotation: flow_y = -1.2 * gx */
+        s.flow_rate_y_rad_s = -1.20f * gx;
+        strike_estimator_step(&est, t, 0.02f, &m, &s, 8, 0.0f, 0, 0, 0, 1, vis.uv, 30.0f);
+        if (fabsf(est.vel_left_m_s) > max_vl) max_vl = fabsf(est.vel_left_m_s);
+    }
+    assert(max_vl < 0.35f);
+
+    /* 7. search_yaw_360 must NOT snap yaw backwards on single-frame lp=2 clutter with stale attack_yaw */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.0f);
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.yaw_target_deg = 120.0f;
+    mc.est.attack_yaw_cw_deg = 10.0f; /* stale from earlier approach */
+    mc.est.lock_score = 0.0f;
+    vis.present = 1; vis.stable = 0; vis.new_frame = 1; vis.lamp_pair = 2;
+    vis.range_m = 4.0f; vis.uv[0] = 0.50f; vis.uv[1] = -0.60f;
+    m = make_msp(1020, 0.0f, 0.0f, 118.0f, 3.7f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 1000, 120);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_SEARCH && strcmp(out.reason, "search_yaw_360") == 0);
+    assert(out.action[3] < 0.0f); /* keeps turning CW (negative body-Z), never snaps CCW to 10 deg */
+
+    /* 8. anchored_standoff_reacquire must drop base_anchored and switch to 360 search after 2.0 s blind */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.05f);
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.est.target_pos_m[0] = 1.0f;
+    mc.est.target_pos_m[2] = 1.05f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    m = make_msp(3100, 0.0f, 0.0f, 15.0f, 3.7f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(3100, 1050, 120);
+    assert(mission_step(&mc, 3100, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.est.base_anchored == 0 && strcmp(out.reason, "search_yaw_360") == 0);
+
+    /* 9. Fast pass over RMUC Base pyramid (tof=0.15 m for 260 ms at vf=1.8 m/s) must NOT snap h_est down */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.08f);
+    mc.state = MISSION_TERMINAL_RAM;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.ram_entry_dist_m = 0.70f;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.est.target_pos_m[0] = 0.50f;
+    mc.est.target_pos_m[2] = 1.05f;
+    mc.est.vel_fwd_m_s = 1.80f;
+    mc.est.vel_x_m_s = 1.80f;
+    mc.thrust_n = FLIGHT_MASS_KG * 9.81f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    for (uint64_t t = 1020; t <= 1280; t += 20) {
+        m = make_msp(t, 0.0f, 10.0f, 0.0f, 3.7f, 1, 1, 0, 1, 0.1f, 0.0f, 1);
+        s = make_mtf(t, 150, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.height_m > 0.85f);
+
+    /* 10. IMPACT_RECOVER must immediately pitch nose-up (action[2] < -0.15) to prevent Base-roof vaulting */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.10f);
+    mc.state = MISSION_IMPACT_RECOVER;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.est.target_pos_m[0] = 0.12f;
+    mc.est.target_pos_m[2] = 1.05f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    m = make_msp(1020, 0.0f, 12.0f, 0.0f, 3.4f, 1, 1, 0, 1, 0.2f, 0.0f, 1);
+    s = make_mtf(1020, 220, 80);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_IMPACT_RECOVER && out.action[2] < -0.20f);
+
+    /* 11. MISSION_MISS_BRAKE over Base roof (tof=0.25 m) must NOT snap h_est down */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.10f);
+    mc.state = MISSION_MISS_BRAKE;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.base_anchored = 1;
+    mc.est.target_pos_m[0] = 0.20f;
+    mc.est.target_pos_m[2] = 1.05f;
+    mc.thrust_n = FLIGHT_MASS_KG * 9.81f;
+    for (uint64_t t = 1020; t <= 1200; t += 20) {
+        m = make_msp(t, 0.0f, -5.0f, 0.0f, 3.3f, 1, 1, 0, 1, 0.1f, 0.0f, 1);
+        s = make_mtf(t, 250, 80);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.height_m > 0.85f);
+}
+
 int main(void)
 {
     test_mandatory_0x2f31_gate();
@@ -440,6 +650,7 @@ int main(void)
     test_auto_turtle_ahrs_settle_camera_fault_and_tof_dropout_land();
     test_online_drag_and_terminal_fade();
     test_audit_p0_regressions();
-    puts("Mission control hardened PASS: 0x2F31 gate, directional -X impact + vibration rejection, 850ms AHRS turtle, camera-fault & ToF-dropout landing, online drag, terminal fade & P0 audit fixes");
+    test_real_flight_20261207_regressions();
+    puts("Mission control hardened PASS: 0x2F31 gate, directional -X impact + vibration rejection, 850ms AHRS turtle, camera-fault & ToF-dropout landing, online drag, terminal fade, P0 audit & real-flight regressions");
     return 0;
 }

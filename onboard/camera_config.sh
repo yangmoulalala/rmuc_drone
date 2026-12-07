@@ -1,9 +1,10 @@
 #!/bin/sh
 # Sourced by service/preview/preparation. Sets capture arguments in caller's $@.
 CAMERA_MODE=${DRONE_CAMERA_MODE:-raw10}
-if [ -r /oem/drone/camera_mode ]; then
+if [ -s /oem/drone/camera_mode ]; then
     IFS= read -r CAMERA_MODE < /oem/drone/camera_mode || [ -n "$CAMERA_MODE" ]
 fi
+CAMERA_MODE=${CAMERA_MODE:-raw10}
 case "$CAMERA_MODE" in
     raw10) CAMERA_DEVICE=/dev/video0 ;;
     nv12) CAMERA_DEVICE=/dev/video12 ;;
@@ -24,20 +25,14 @@ elif [ -r "$camera_intrinsics_file" ]; then
     }
     set -- "$@" --fx "$camera_fx" --fy "$camera_fy" --cx "$camera_cx" --cy "$camera_cy"
 fi
-if [ "${DRONE_MISSION:-0}" = "1" ] || [ -e /oem/drone/mission_mode ]; then
-    set -- "$@" --mission
-    if [ -r /oem/drone/mission_mode ]; then
-        IFS=' ' read -r mission_speed mission_low_bat _ < /oem/drone/mission_mode || true
-        if [ -n "${mission_speed:-}" ]; then set -- "$@" --mission-speed "$mission_speed"; fi
-        if [ -n "${mission_low_bat:-}" ]; then set -- "$@" --mission-low-battery "$mission_low_bat"; fi
-    fi
-fi
 if [ -r /oem/drone/runtime_params ]; then
     while IFS='=' read -r param_k param_v; do
         case "$param_k" in
             ''|'#'*) continue ;;
+            mission_enabled) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission ;;
             hold_altitude) [ -n "${param_v:-}" ] && set -- "$@" --hold-altitude "$param_v" ;;
             takeoff_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-takeoff-alt "$param_v" ;;
+            aim_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-aim-alt "$param_v" ;;
             approach_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-speed "$param_v" ;;
             search_yaw_rate) [ -n "${param_v:-}" ] && set -- "$@" --mission-search-yaw "$param_v" ;;
             retreat_dist) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-dist "$param_v" ;;
@@ -46,7 +41,19 @@ if [ -r /oem/drone/runtime_params ]; then
             impact_g) [ -n "${param_v:-}" ] && set -- "$@" --mission-impact-g "$param_v" ;;
             max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --mission-max-turtle "$param_v" ;;
             use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
+            route_mode) [ -n "${param_v:-}" ] && set -- "$@" --mission-route "$param_v" ;;
             target_color) [ -n "${param_v:-}" ] && set -- "$@" --target-color "$param_v" ;;
         esac
     done < /oem/drone/runtime_params
+fi
+if [ -r /oem/drone/mtf_calib ]; then
+    while IFS='=' read -r mtf_k mtf_v; do
+        case "$mtf_k" in
+            ''|'#'*) continue ;;
+            mtf_alignment) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-alignment "$mtf_v" ;;
+            mtf_rotation_deg) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-rotation-deg "$mtf_v" ;;
+            mtf_flow_scale) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-scale "$mtf_v" ;;
+            mtf_flow_delay_ms) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-delay-ms "$mtf_v" ;;
+        esac
+    done < /oem/drone/mtf_calib
 fi

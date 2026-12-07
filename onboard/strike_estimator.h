@@ -24,7 +24,10 @@ typedef struct {
     int vertical_init;
     uint64_t last_tof_fused_ms;
     float prev_raw_tof_h_m;
+    float prev_occ_tof_h_m;
     uint64_t tof_step_until_ms;
+    uint64_t tof_occluded_since_ms;
+    uint64_t tof_low_since_ms;
     float z_launch_m;
     float floor_ground_m;
     float arena_z_m;           /* True height above arena floor */
@@ -46,6 +49,9 @@ typedef struct {
     int flow_valid;
     uint8_t last_flow_quality;
     float flow_confidence;
+    float flow_lpf_vf;
+    float flow_lpf_vl;
+    int flow_lpf_init;
     float trim_fwd_m_s2;
     float trim_left_m_s2;
     float drag_c1_est;
@@ -54,11 +60,13 @@ typedef struct {
     uint64_t prev_drag_ms;
     int drag_init;
 
-    /* Visual relative velocity fallback for zero-flow dark floors */
+    /* Visual relative velocity fallback & online camera-yaw mounting bias */
     int vis_vel_valid;
     uint64_t vis_vel_ms;
     float prev_rel_fwd_m;
     float prev_rel_left_m;
+    float prev_cam_theta_rad;
+    float cam_yaw_bias_rad;    /* Online estimated camera horizontal mounting offset (+ = CCW/left) */
     float vis_vel_fwd_m_s;
     float vis_vel_left_m_s;
 

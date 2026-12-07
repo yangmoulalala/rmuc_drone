@@ -96,16 +96,16 @@ static int flow_gyro_window(const Mtf02Sample *s, const MspClient *m, float rate
     if (!s->flow_delta_ms || s->flow_delta_ms > 100 || s->received_ms < s->flow_delta_ms ||
         m->gyro_history_count > MSP_GYRO_HISTORY)
         return -1;
-    double end = (s->received_us ? s->received_us * 0.001 : (double)s->received_ms) -
-                 POSITION_HOLD_FLOW_DELAY_MS;
+    double delay_ms = s->has_flow_delay ? (double)s->flow_delay_ms : (double)POSITION_HOLD_FLOW_DELAY_MS;
+    double end = (s->received_us ? s->received_us * 0.001 : (double)s->received_ms) - delay_ms;
     double interval = s->flow_delta_us ? s->flow_delta_us * 0.001 : (double)s->flow_delta_ms;
     double start = end - interval;
     unsigned n = m->gyro_history_count, idx = 0;
-    if (m->gyro_history[0].time_ms > start || end > m->gyro_history[n - 1].time_ms) {
-        rates[0] = m->rates_rad_s[0];
-        rates[1] = m->rates_rad_s[1];
-        return 0;
-    }
+    if (m->gyro_history[0].time_ms > start || end > m->gyro_history[n - 1].time_ms)
+        return -1;
+    for (unsigned i = 1; i < n; ++i)
+        if (m->gyro_history[i].time_ms <= m->gyro_history[i - 1].time_ms)
+            return -1;
     while (idx + 1 < n && m->gyro_history[idx + 1].time_ms <= start) ++idx;
     rates[0] = rates[1] = 0.0f;
     double t = start;
@@ -147,8 +147,10 @@ void strike_estimator_reset(StrikeEstimator *est)
 {
     if (!est) return;
     float kept_c1 = (est->initialized && isfinite(est->drag_c1_est)) ? est->drag_c1_est : DRAG_C1_DEFAULT;
+    float kept_cam_yaw = (est->initialized && isfinite(est->cam_yaw_bias_rad)) ? est->cam_yaw_bias_rad : 0.0f;
     memset(est, 0, sizeof(*est));
     est->drag_c1_est = kept_c1;
+    est->cam_yaw_bias_rad = clipf(kept_cam_yaw, -0.105f, 0.105f);
     est->last_vis_range_m = 30.0f;
 }
 
@@ -158,6 +160,7 @@ void strike_estimator_start_session(StrikeEstimator *est, float launch_yaw_cw_de
     float c1 = isfinite(est->drag_c1_est) && est->drag_c1_est > 0.2f ? est->drag_c1_est : DRAG_C1_DEFAULT;
     float tf = est->trim_fwd_m_s2 * 0.5f;
     float tl = est->trim_left_m_s2 * 0.5f;
+    float cyaw = isfinite(est->cam_yaw_bias_rad) ? clipf(est->cam_yaw_bias_rad, -0.105f, 0.105f) : 0.0f;
     memset(est, 0, sizeof(*est));
     est->initialized = 1;
     est->launch_yaw_cw_deg = launch_yaw_cw_deg;
@@ -167,6 +170,7 @@ void strike_estimator_start_session(StrikeEstimator *est, float launch_yaw_cw_de
     est->drag_c1_est = c1;
     est->trim_fwd_m_s2 = tf;
     est->trim_left_m_s2 = tl;
+    est->cam_yaw_bias_rad = cyaw;
     est->last_vis_range_m = 30.0f;
 }
 
@@ -188,7 +192,8 @@ static void body_to_launch_xy(const StrikeEstimator *est, float yaw_cw_deg,
     *ly = s * fwd + c * left;
 }
 
-static void uv_to_level_ray(const float uv[2], float roll_deg, float pitch_deg,
+static void uv_to_level_ray(const float uv[2], float cam_yaw_bias_rad,
+                            float roll_deg, float pitch_deg,
                             float unit_level[3], float cam_off_level[3])
 {
     float x = uv[0] * 0.8540813798f;
@@ -198,6 +203,13 @@ static void uv_to_level_ray(const float uv[2], float roll_deg, float pitch_deg,
         -x,
         -CAMERA_TILT_COS * y + CAMERA_TILT_SIN
     };
+    if (fabsf(cam_yaw_bias_rad) > 1e-5f) {
+        float cy = cosf(cam_yaw_bias_rad), sy = sinf(cam_yaw_bias_rad);
+        float bx = cy * ray_b[0] - sy * ray_b[1];
+        float by = sy * ray_b[0] + cy * ray_b[1];
+        ray_b[0] = bx;
+        ray_b[1] = by;
+    }
     float n = sqrtf(ray_b[0] * ray_b[0] + ray_b[1] * ray_b[1] + ray_b[2] * ray_b[2]);
     if (n > 1e-6f) { ray_b[0] /= n; ray_b[1] /= n; ray_b[2] /= n; }
 
@@ -235,9 +247,16 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
     int r_close = upright_tof && tof_close_fresh(mtf, now_ms);
     float raw_h = r_close ? mtf->distance_mm * 0.001f * fmaxf(0.55f, vcos) : est->arena_z_m;
 
-    /* Propagate vertical velocity & altitude physically using delayed thrust command! */
+    /* Propagate vertical velocity & altitude physically using delayed thrust command,
+     * capped at the real 2026-12-07 measured 1S ceiling (2.05 N @ 3.5 V * (v_bat/3.5)^2)
+     * so open-loop prediction never hallucinates upward climb when high throttle saturates. */
     if (dt_s > 0.0f && dt_s <= 0.1f && est->cmd_hist_count > 0 && est->arena_z_m > 0.06f && vcos > 0.45f) {
         float t_exec = est->cmd_hist[0].thrust_n;
+        if (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > 2.0f) {
+            float sc = fmaxf(2.50f, msp->battery_volts) / 3.5f;
+            float t_ceil = 2.25f * sc * sc;
+            if (t_exec > t_ceil) t_exec = t_ceil;
+        }
         float az_kin = (t_exec * vcos) / HARDWARE_MASS_KG - GRAV + est->hover_acc_bias_m_s2 - 0.50f * est->vz_m_s;
         est->vz_m_s = clipf(est->vz_m_s + az_kin * dt_s, -3.2f, 3.2f);
         est->arena_z_m = clipf(est->arena_z_m + est->vz_m_s * dt_s, 0.02f, 4.20f);
@@ -250,8 +269,21 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
 
     float dist_to_base = est->base_anchored ?
         hypotf(est->target_pos_m[0] - est->pos_x_m, est->target_pos_m[1] - est->pos_y_m) : 99.0f;
-    int near_base_ledge = suppress_upward_tof_step || (est->base_anchored && dist_to_base < 1.12f);
-    int base_surface_occluded = near_base_ledge && r_close &&
+    /* Base pedestal extends ~0.75 m in front of armor; outside 0.78 m is open arena floor
+     * so every retreat onto open floor immediately re-anchors arena_z_m with zero dive lag. */
+    int near_base_ledge = suppress_upward_tof_step || (est->base_anchored && dist_to_base < 0.78f);
+
+    if (r_close && raw_h < 0.095f) {
+        if (!est->tof_low_since_ms) est->tof_low_since_ms = now_ms;
+    } else {
+        est->tof_low_since_ms = 0;
+    }
+    /* Sustained floor contact (<0.095 m for >=200 ms) always breaks occlusion rejection
+     * (catches real floor crashes at 20-80 mm even under high commanded thrust), while
+     * never firing on a fast pass over the RMUC Base pyramid (tof >= 0.14 m). */
+    int ground_contact_override = est->tof_low_since_ms && now_ms >= est->tof_low_since_ms &&
+                                  (now_ms - est->tof_low_since_ms >= 200);
+    int base_surface_occluded = near_base_ledge && r_close && !ground_contact_override &&
                                 est->arena_z_m > 0.45f && (raw_h < est->arena_z_m - 0.12f);
 
     if (r_close && mtf->range_received_ms != est->last_tof_fused_ms) {
@@ -259,31 +291,67 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                     clipf((mtf->range_received_ms - est->last_tof_fused_ms) * 0.001f, 0.008f, 0.12f) : 0.02f;
         est->last_tof_fused_ms = mtf->range_received_ms;
 
-        /* Detect 1.64m Takeoff Pad Cliff step-off! */
+        /* Detect 1.64 m Takeoff Pad Cliff step-off (onto 0.64 m tower ring -> ~1.0 m drop). */
         if (!est->pad_launched && est->arena_z_m >= 0.16f && est->arena_z_m <= 1.30f &&
-            raw_h - est->arena_z_m > 0.78f) {
+            raw_h - est->arena_z_m > 0.82f) {
             est->pad_launched = 1;
             est->floor_ground_m = clipf(est->arena_z_m - raw_h, -1.70f, -0.80f);
             est->arena_z_m = raw_h; /* Seamless shift to Arena-Floor Z with ZERO vz kick! */
             est->prev_raw_tof_h_m = raw_h;
+            est->tof_occluded_since_ms = 0;
         } else {
-            /* Reject upward Base-pyramid / close-pedestal ToF occlusions */
-            if (!base_surface_occluded) {
-                float step_dh = (est->prev_raw_tof_h_m > 0.02f) ? (raw_h - est->prev_raw_tof_h_m) : 0.0f;
+            /* Reject transient upward Base-pyramid / pedestal bevel ToF occlusions,
+             * but bound rejection to 550 ms and never reject sustained ground contact (<0.16 m). */
+            float step_dh = (est->prev_raw_tof_h_m > 0.02f) ? (raw_h - est->prev_raw_tof_h_m) : 0.0f;
+            float vz_step_est = step_dh / rdt;
+            int bevel_step_occluded = near_base_ledge && !ground_contact_override &&
+                                      est->arena_z_m > 0.45f &&
+                                      est->prev_raw_tof_h_m > 0.20f &&
+                                      step_dh < -0.022f &&
+                                      (vz_step_est < est->vz_m_s - 0.65f);
+            int occluded = base_surface_occluded || bevel_step_occluded;
+            if (occluded) {
+                if (!est->tof_occluded_since_ms) est->tof_occluded_since_ms = now_ms;
+                if (now_ms >= est->tof_occluded_since_ms &&
+                    now_ms - est->tof_occluded_since_ms >= 2400) {
+                    occluded = 0;
+                    est->tof_occluded_since_ms = 0;
+                }
+            } else {
+                est->tof_occluded_since_ms = 0;
+            }
+            if (!occluded) {
                 float z_err = raw_h - est->arena_z_m;
-                int sharp_step = (step_dh < -0.15f && est->prev_raw_tof_h_m > 0.20f);
-                float az_gain = sharp_step ? 0.22f : (est->prev_raw_tof_h_m < 0.12f ? 0.95f : 0.58f);
+                int sharp_step = (step_dh < -0.15f && est->prev_raw_tof_h_m > 0.20f && !ground_contact_override);
+                float az_gain = sharp_step ? 0.22f : (est->prev_raw_tof_h_m < 0.12f || ground_contact_override ? 0.90f : 0.58f);
                 est->arena_z_m = clipf(est->arena_z_m + az_gain * z_err, 0.02f, 4.20f);
                 if (est->prev_raw_tof_h_m > 0.02f && fabsf(step_dh) <= 0.14f) {
-                    float vz_meas = clipf(step_dh / rdt, -3.0f, 3.0f);
-                    float vz_err = vz_meas - est->vz_m_s;
+                    float vz_meas = clipf(vz_step_est, -3.0f, 3.0f);
+                    float vz_err = clipf(vz_meas - est->vz_m_s, -0.60f, 0.60f);
                     est->vz_m_s += 0.42f * vz_err;
-                    if (est->arena_z_m > 0.25f && fabsf(est->vz_m_s) < 0.8f) {
-                        est->hover_acc_bias_m_s2 = clipf(est->hover_acc_bias_m_s2 + 0.65f * vz_err * rdt,
-                                                         -2.2f, 2.2f);
+                    if (est->arena_z_m > 0.25f && fabsf(est->vz_m_s) < 0.9f) {
+                        est->hover_acc_bias_m_s2 = clipf(est->hover_acc_bias_m_s2 + 0.75f * vz_err * rdt,
+                                                         -3.8f, 2.5f);
                     }
+                } else if (ground_contact_override) {
+                    est->vz_m_s = clipf(est->vz_m_s, -1.0f, 0.15f);
                 }
                 est->prev_raw_tof_h_m = raw_h;
+                est->prev_occ_tof_h_m = 0.0f;
+            } else {
+                /* While pinned right against the Base armor (dist < 0.38 m and NOT yet retreating
+                 * fast off the downward-sloping bevel), smooth upward d(raw_h)/dt reveals true
+                 * upward impact bounce velocity so the vertical controller arrests roof vaults! */
+                if (est->prev_occ_tof_h_m > 0.05f && dist_to_base < 0.38f &&
+                    est->vel_fwd_m_s > -0.35f && fabsf(est->vel_fwd_m_s) < 0.90f) {
+                    float occ_dh = raw_h - est->prev_occ_tof_h_m;
+                    if (occ_dh > 0.004f && occ_dh < 0.12f) {
+                        float vz_occ = clipf(occ_dh / rdt, 0.0f, 1.80f);
+                        if (vz_occ > est->vz_m_s + 0.15f)
+                            est->vz_m_s += 0.30f * (vz_occ - est->vz_m_s);
+                    }
+                }
+                est->prev_occ_tof_h_m = raw_h;
             }
         }
     }
@@ -369,19 +437,39 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                     if (mtf->received_ms != est->last_flow_ms) {
                         float fdt = (est->last_flow_ms && mtf->received_ms > est->last_flow_ms) ?
                                     clipf((mtf->received_ms - est->last_flow_ms) * 0.001f, 0.005f, 0.12f) : 0.02f;
-                        float ef = meas_vf - est->vel_fwd_m_s;
-                        float el = meas_vl - est->vel_left_m_s;
-                        float gain_v = 0.42f + 0.34f * q_norm;
-                        est->vel_fwd_m_s += gain_v * ef;
-                        est->vel_left_m_s += gain_v * el;
+                        /* 25 ms pre-filter on gyro-compensated optical flow paired with strong
+                         * rotational deweighting suppresses 7-8 Hz roll-rate leakage without
+                         * creating double-pole phase lag during 1-2 Hz lateral re-strike tracking. */
+                        if (!est->flow_lpf_init || !est->last_flow_ms ||
+                            mtf->received_ms > est->last_flow_ms + 180) {
+                            est->flow_lpf_vf = meas_vf;
+                            est->flow_lpf_vl = meas_vl;
+                            est->flow_lpf_init = 1;
+                        } else {
+                            float alpf = fdt / (0.025f + fdt);
+                            est->flow_lpf_vf += alpf * (meas_vf - est->flow_lpf_vf);
+                            est->flow_lpf_vl += alpf * (meas_vl - est->flow_lpf_vl);
+                        }
+                        /* Deweight optical-flow velocity during rapid roll/pitch maneuvers
+                         * where gyro-flow scale/delay residual dominates translation. */
+                        float rot_w_f = 1.0f / (1.0f + 1.15f * gyro[1] * gyro[1] +
+                                                0.55f * msp->rates_rad_s[1] * msp->rates_rad_s[1]);
+                        float rot_w_l = 1.0f / (1.0f + 1.15f * gyro[0] * gyro[0] +
+                                                0.55f * msp->rates_rad_s[0] * msp->rates_rad_s[0]);
+                        float ef = clipf(est->flow_lpf_vf - est->vel_fwd_m_s, -1.35f, 1.35f);
+                        float el = clipf(est->flow_lpf_vl - est->vel_left_m_s, -1.10f, 1.10f);
+                        float gain_base = 0.30f + 0.22f * q_norm;
+                        est->vel_fwd_m_s += (gain_base * rot_w_f) * ef;
+                        est->vel_left_m_s += (gain_base * rot_w_l) * el;
                         body_to_launch_xy(est, msp->yaw_deg, est->vel_fwd_m_s, est->vel_left_m_s,
                                           &est->vel_x_m_s, &est->vel_y_m_s);
 
-                        if (est->arena_z_m > 0.25f && fabsf(msp->rates_rad_s[0]) < 1.8f &&
-                            fabsf(msp->rates_rad_s[1]) < 1.8f) {
-                            float ki_trim = 4.2f * est->flow_confidence * fdt;
-                            est->trim_fwd_m_s2 = clipf(est->trim_fwd_m_s2 + ki_trim * ef, -1.15f, 1.15f);
-                            est->trim_left_m_s2 = clipf(est->trim_left_m_s2 + ki_trim * el, -1.15f, 1.15f);
+                        if (est->arena_z_m > 0.25f && fabsf(msp->rates_rad_s[0]) < 0.85f &&
+                            fabsf(msp->rates_rad_s[1]) < 0.85f) {
+                            float ki_f = 1.8f * est->flow_confidence * rot_w_f * fdt;
+                            float ki_l = 1.8f * est->flow_confidence * rot_w_l * fdt;
+                            est->trim_fwd_m_s2 = clipf(est->trim_fwd_m_s2 + ki_f * ef, -1.80f, 1.80f);
+                            est->trim_left_m_s2 = clipf(est->trim_left_m_s2 + ki_l * el, -1.80f, 1.80f);
                         }
 
                         if (est->vel_fwd_m_s >= 0.85f && fabsf(msp->rates_rad_s[1]) < 0.55f) {
@@ -420,6 +508,7 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
     if (!flow_ok && !step_blanked) {
         est->flow_valid = 0;
         est->flow_confidence = 0.0f;
+        est->flow_lpf_init = 0;
         if (!est->flow_bad_since_ms) est->flow_bad_since_ms = now_ms;
         if (dt_s > 0.0f && now_ms - est->flow_bad_since_ms > 1800) {
             float dec = expf(-dt_s / 1.2f);
@@ -431,12 +520,15 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
     }
     if (est->base_anchored && est->arena_z_m < 1.35f) {
         /* Physical solid-wall half-space constraint: prevent blind bounce dead-reckoning
-         * from ever integrating ego position through the solid Base armor! */
+         * from integrating ego position through the solid Base armor face, without falsely
+         * snapping the drone back to the front if it was blown around the side (|d_lat| >= 0.45 m). */
         float ay_ccw = -wrap_deg(est->attack_yaw_cw_deg - est->launch_yaw_cw_deg) * DEG2RAD;
         float ux_w = cosf(ay_ccw), uy_w = sinf(ay_ccw);
-        float d_long = (est->target_pos_m[0] - est->pos_x_m) * ux_w +
-                       (est->target_pos_m[1] - est->pos_y_m) * uy_w;
-        if (d_long < 0.08f) {
+        float dx_w = est->target_pos_m[0] - est->pos_x_m;
+        float dy_w = est->target_pos_m[1] - est->pos_y_m;
+        float d_long = dx_w * ux_w + dy_w * uy_w;
+        float d_lat = -dx_w * uy_w + dy_w * ux_w;
+        if (fabsf(d_lat) < 0.45f && d_long > -0.22f && d_long < 0.08f) {
             float push_back = 0.08f - d_long;
             est->pos_x_m -= push_back * ux_w;
             est->pos_y_m -= push_back * uy_w;
@@ -453,9 +545,11 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
     /* ── 3. Anisotropic Spherical 3D Target Filter + Base-Landmark Re-Anchoring ── */
     if (vis_present && isfinite(vis_range_m) && vis_range_m > 0.08f && vis_range_m < 14.0f) {
         float u_lvl[3], cam_lvl[3];
-        uv_to_level_ray(vis_uv, est->pred_att_deg[0], est->pred_att_deg[1], u_lvl, cam_lvl);
+        uv_to_level_ray(vis_uv, est->cam_yaw_bias_rad, est->pred_att_deg[0], est->pred_att_deg[1],
+                        u_lvl, cam_lvl);
         float rel_b_fwd = cam_lvl[0] + vis_range_m * u_lvl[0];
         float rel_b_left = cam_lvl[1] + vis_range_m * u_lvl[1];
+        float theta_cam = atanf(-vis_uv[0] * 0.85408138f);
 
         if (vis_new_frame) {
             if (est->vis_vel_valid && now_ms > est->vis_vel_ms && now_ms - est->vis_vel_ms <= 120) {
@@ -474,6 +568,20 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                     body_to_launch_xy(est, msp->yaw_deg, est->vel_fwd_m_s, est->vel_left_m_s,
                                       &est->vel_x_m_s, &est->vel_y_m_s);
                 }
+                /* Online camera horizontal mounting bias estimator:
+                 * theta_true = theta_cam + cam_yaw_bias ~= (r*(dtheta_cam/dt + wz) + v_left) / v_fwd */
+                if (lamp_pair == 1 && est->flow_valid && est->vel_fwd_m_s > 0.75f &&
+                    vis_range_m >= 0.55f && vis_range_m <= 3.8f && vdt >= 0.012f &&
+                    fabsf(wz) < 0.65f && fabsf(msp->rates_rad_s[0]) < 1.2f &&
+                    fabsf(vis_uv[0]) < 0.55f) {
+                    float dtheta_dt = (theta_cam - est->prev_cam_theta_rad) / vdt;
+                    float theta_true_meas = (vis_range_m * (dtheta_dt + wz) + est->vel_left_m_s) /
+                                            est->vel_fwd_m_s;
+                    float bias_meas = clipf(theta_true_meas - theta_cam, -0.14f, 0.14f);
+                    float ab = vdt / (0.65f + vdt);
+                    est->cam_yaw_bias_rad = clipf(est->cam_yaw_bias_rad + ab * (bias_meas - est->cam_yaw_bias_rad),
+                                                  -0.105f, 0.105f);
+                }
             } else {
                 est->vis_vel_fwd_m_s = est->vel_fwd_m_s;
                 est->vis_vel_left_m_s = est->vel_left_m_s;
@@ -481,6 +589,7 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
             }
             est->prev_rel_fwd_m = rel_b_fwd;
             est->prev_rel_left_m = rel_b_left;
+            est->prev_cam_theta_rad = theta_cam;
             est->vis_vel_ms = now_ms;
         }
 
@@ -522,7 +631,8 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
 
         if (!corridor_point_clutter) {
             if (vis_new_frame || !est->target_init) {
-                float direct_yaw = wrap_deg(msp->yaw_deg + atanf(vis_uv[0] * 0.85408138f) * RAD2DEG);
+                float direct_left = theta_cam + est->cam_yaw_bias_rad;
+                float direct_yaw = wrap_deg(msp->yaw_deg - direct_left * RAD2DEG);
                 if (!est->target_init) {
                     memcpy(est->target_pos_m, z_meas, sizeof(z_meas));
                     est->target_init = 1;
@@ -669,13 +779,16 @@ void strike_estimator_confirm_impact(StrikeEstimator *est, float current_yaw_cw_
     }
     est->pos_x_m = est->target_pos_m[0] - 0.12f * ux;
     est->pos_y_m = est->target_pos_m[1] - 0.12f * uy;
+    /* Sloped RMUC armor often bounces the drone UP while still keeping small positive
+     * forward velocity; never pretend v_in is already -0.25 m/s backward so IMPACT_RECOVER
+     * and RETREAT command full immediate backward snapback instead of coasting over the roof! */
     float v_in = est->vel_x_m_s * ux + est->vel_y_m_s * uy;
-    if (v_in > -0.25f) {
-        float dv = -0.25f - v_in;
+    if (v_in > 0.12f) {
+        float dv = 0.12f - v_in;
         est->vel_x_m_s += dv * ux;
         est->vel_y_m_s += dv * uy;
     }
-    est->vz_m_s = clipf(est->vz_m_s, -0.50f, 1.25f);
+    est->vz_m_s = clipf(est->vz_m_s, -0.50f, 1.35f);
     est->target_locked = 1;
     est->lock_score = 6.0f;
 }

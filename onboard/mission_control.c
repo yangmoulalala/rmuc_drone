@@ -30,12 +30,22 @@ static float resolve_search_altitude(const MissionConfig *cfg)
     return 0.90f;
 }
 
+static float resolve_aim_altitude(const MissionController *mc)
+{
+    if (mc && isfinite(mc->cfg.aim_altitude_m) && mc->cfg.aim_altitude_m >= 0.30f)
+        return clipf(mc->cfg.aim_altitude_m, 0.30f, 3.00f);
+    if (mc && mc->est.target_init && isfinite(mc->est.target_pos_m[2]))
+        return clipf(mc->est.target_pos_m[2], 0.35f, 2.80f);
+    return 1.05f;
+}
+
 void mission_config_default(MissionConfig *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
-    cfg->takeoff_altitude_m = 0.92f;
+    cfg->takeoff_altitude_m = 0.35f;
     cfg->search_altitude_m = 0.0f;
+    cfg->aim_altitude_m = 1.05f;
     cfg->min_attack_height_m = 0.40f;
     cfg->approach_speed_m_s = 2.45f;
     cfg->cruise_speed_m_s = 3.95f;
@@ -50,8 +60,8 @@ void mission_config_default(MissionConfig *cfg)
     cfg->impact_combo_fwd_g = 1.12f;
     cfg->impact_combo_gyro_rad_s = 1.35f;
     cfg->impact_total_fallback_g = 3.20f;
-    cfg->low_battery_volts = 3.25f;
-    cfg->low_battery_confirm_ms = 1500;
+    cfg->low_battery_volts = 2.80f;
+    cfg->low_battery_confirm_ms = 2500;
     cfg->max_turtle_attempts = 3;
     cfg->turtle_pulse_ms = 320;
     cfg->turtle_stick_deflection = 0.48f;
@@ -146,7 +156,7 @@ static float compute_vertical_accel(MissionController *mc, const MspClient *msp,
     float p_acc = 6.2f * speed_err;
     float az_max = fminf(7.5f, flim * cos_safe / FLIGHT_MASS_KG - GRAV);
     if (update_integral && step_dt > 0.0f && step_dt <= 0.1f) {
-        float next_i = clipf(mc->vertical_integral + 2.8f * speed_err * step_dt, -2.2f, 2.2f);
+        float next_i = clipf(mc->vertical_integral + 3.2f * speed_err * step_dt, -2.5f, 4.2f);
         if ((p_acc + next_i <= az_max || speed_err < 0.0f) &&
             (p_acc + next_i >= -4.5f || speed_err > 0.0f)) {
             mc->vertical_integral = next_i;
@@ -182,12 +192,22 @@ static void accel_body_to_rates_and_thrust(MissionController *mc, const MspClien
     float a_up = fmaxf(4.2f, compute_vertical_accel(mc, msp, target_vz, vertical_cos,
                                                     step_dt, update_z_int, thrust_out));
     float flim = force_limit_for_battery(msp);
-    /* Low-voltage thrust-tilt envelope: reserve 94% of current battery-limited total thrust
-     * for vertical lift so late-battery (3.25..3.50V) high-speed maneuvers never saturate! */
+    /* Battery-aware thrust-tilt envelope matched to the measured 1S ceiling (2.05 N @ 3.5 V):
+     * reserve 92% of real usable thrust for vertical lift so low-voltage flight (<3.2 V)
+     * automatically trims horizontal tilt instead of diving toward the floor. */
+    float v_eff = (msp && isfinite(msp->battery_volts) && msp->battery_volts > 0.0f) ?
+                  fmaxf(2.60f, msp->battery_volts) : 3.5f;
+    float sc = v_eff / 3.5f;
+    float f_real_ceil = fminf(flim, 2.05f * sc * sc);
     float req_fz = FLIGHT_MASS_KG * fmaxf(GRAV * 0.90f, a_up);
-    float max_h_bat = (0.94f * flim > req_fz) ?
-        sqrtf((0.94f * flim) * (0.94f * flim) - req_fz * req_fz) / FLIGHT_MASS_KG : 1.5f;
-    float max_h = fminf(a_up * tanf(max_tilt_rad), fmaxf(1.5f, max_h_bat));
+    float max_h_bat = (0.94f * f_real_ceil > req_fz) ?
+        sqrtf((0.94f * f_real_ceil) * (0.94f * f_real_ceil) - req_fz * req_fz) / FLIGHT_MASS_KG : 1.5f;
+    float eff_max_tilt = max_tilt_rad;
+    if ((target_vz > 0.30f && mc->est.vz_m_s < -0.25f) ||
+        (*thrust_out > 0.88f * flim && target_vz > 0.10f)) {
+        eff_max_tilt = fminf(eff_max_tilt, 0.28f);
+    }
+    float max_h = fminf(a_up * tanf(eff_max_tilt), fmaxf(1.5f, max_h_bat));
     float h_mag = hypotf(a_fwd_cmd, a_left_cmd);
     if (h_mag > max_h && h_mag > 1e-4f) {
         float s = max_h / h_mag;
@@ -207,7 +227,7 @@ static void accel_body_to_rates_and_thrust(MissionController *mc, const MspClien
 
     float roll_now = mc->est.pred_att_deg[0] * DEG2RAD;
     float pitch_now = mc->est.pred_att_deg[1] * DEG2RAD;
-    const float kd_cap = 0.09f;
+    const float kd_cap = 0.125f;
     rates_out[0] = clipf(att_kp * (target_roll - roll_now) - kd_cap * msp->rates_rad_s[0],
                          -max_rp_rate, max_rp_rate);
     rates_out[1] = clipf(att_kp * (target_pitch - pitch_now) - kd_cap * msp->rates_rad_s[1],
@@ -249,7 +269,10 @@ static int detect_impact(const MissionController *mc, const MspClient *msp,
         return 1;
     if (in_close_zone && horiz_g >= 1.38f && gyro_norm >= 0.85f)
         return 1;
-    if (total_peak_g >= mc->cfg.impact_total_fallback_g && gyro_norm >= 1.15f)
+    /* Fallback total-G trigger requires either close-zone proximity or real horizontal
+     * deceleration so mid-air roll oscillations with fwd_decel_g == 0 never false-fire. */
+    if (total_peak_g >= mc->cfg.impact_total_fallback_g && gyro_norm >= 1.15f &&
+        (in_close_zone || fwd_decel_g >= 0.70f || horiz_g >= 1.35f))
         return 1;
     return 0;
 }
@@ -260,14 +283,16 @@ static void update_battery_monitor(MissionController *mc, const MspClient *msp,
     if (!msp || !msp->battery_valid || !isfinite(msp->battery_volts) || msp->battery_volts < 1.0f)
         return;
     float f_hov = FLIGHT_MASS_KG * GRAV;
-    float excess = (f_hov > 0.1f && mc->thrust_n > 1.12f * f_hov) ?
-                   clipf((mc->thrust_n - f_hov) / f_hov, 0.0f, 1.4f) : 0.0f;
-    float v_comp = msp->battery_volts + 0.38f * excess;
+    float thrust_ratio = (f_hov > 0.1f && mc->thrust_n > 1.05f * f_hov) ?
+                         clipf(mc->thrust_n / f_hov, 1.0f, 2.2f) : 1.0f;
+    float power_excess = (thrust_ratio > 1.05f) ?
+                         clipf(thrust_ratio * sqrtf(thrust_ratio) - 1.0f, 0.0f, 1.4f) : 0.0f;
+    float v_comp = msp->battery_volts + 0.55f * power_excess;
     if (!mc->battery_filter_init) {
         mc->battery_filtered_v = v_comp;
         mc->battery_filter_init = 1;
     } else if (step_dt > 0.0f) {
-        float alpha = step_dt / (0.85f + step_dt);
+        float alpha = step_dt / (1.20f + step_dt);
         mc->battery_filtered_v += alpha * (v_comp - mc->battery_filtered_v);
     }
     if (mc->battery_filtered_v < mc->cfg.low_battery_volts) {
@@ -430,11 +455,19 @@ int mission_step(MissionController *mc, uint64_t now_ms,
     if (vis.camera_fault) mc->camera_fault_latched = 1;
     if (mc->camera_fault_latched) { vis.present = 0; vis.stable = 0; }
 
+    float dist_target_xy = mc->est.target_init ?
+        hypotf(mc->est.target_pos_m[0] - mc->est.pos_x_m,
+               mc->est.target_pos_m[1] - mc->est.pos_y_m) : 99.0f;
+    int near_base_zone = (dist_target_xy < 0.78f) || (mc->est.last_vis_range_m < 0.78f);
     int suppress_upward_step =
         (mc->state == MISSION_TERMINAL_RAM) ||
         (mc->state == MISSION_IMPACT_RECOVER) ||
-        (mc->state == MISSION_RETREAT && mc->retreat_traveled_m < 0.70f) ||
-        (mc->state == MISSION_APPROACH && mc->est.last_vis_range_m < 1.15f);
+        (mc->state == MISSION_MISS_BRAKE && near_base_zone) ||
+        (mc->state == MISSION_RETREAT &&
+         (dist_target_xy < 0.78f ||
+          (!mc->est.target_init && now_ms >= mc->state_entered_ms && now_ms - mc->state_entered_ms < 300))) ||
+        (mc->state == MISSION_SEARCH && mc->est.base_anchored && dist_target_xy < 0.78f) ||
+        (mc->state == MISSION_APPROACH && near_base_zone);
 
     int lp = vis.lamp_pair > 0 ? vis.lamp_pair : 1;
     if (mc->state == MISSION_GROUND_RECOVER || mc->state == MISSION_TURTLE_PREP ||
@@ -578,7 +611,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             ++mc->attack_attempts;
             enter_state(mc, MISSION_APPROACH, now_ms, "takeoff_early_strike_lock");
         } else if (mc->est.pad_launched ||
-                   mc->est.arena_z_m >= fminf(0.46f, mc->cfg.takeoff_altitude_m - 0.06f)) {
+                   mc->est.arena_z_m >= fmaxf(0.22f, fminf(0.46f, mc->cfg.takeoff_altitude_m - 0.04f))) {
             mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
             mc->yaw_target_deg = msp->yaw_deg;
             mc->search_swept_deg = 0.0f;
@@ -588,20 +621,20 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
         if (mc->state == MISSION_TAKEOFF) {
             float flim = force_limit_for_battery(msp);
-            if (mc->est.arena_z_m < 0.14f) {
-                /* Instant jump to hover support + brisk ballistic punch: zero 0.5s pad spool-up waste! */
-                float min_lift = fminf(flim, 1.16f * FLIGHT_MASS_KG * GRAV);
-                float max_lift = fminf(flim, 2.15f * FLIGHT_MASS_KG * GRAV);
+            if (mc->est.arena_z_m < 0.10f) {
+                /* Crisp liftoff ramp capped at 2.05*mg to avoid violent overshoot while lifting briskly. */
+                float min_lift = fminf(flim, 1.18f * FLIGHT_MASS_KG * GRAV);
+                float max_lift = fminf(flim, 2.05f * FLIGHT_MASS_KG * GRAV);
                 if (mc->thrust_n < min_lift) mc->thrust_n = min_lift;
-                mc->thrust_n = clipf(mc->thrust_n + 8.5f * step_dt, min_lift, max_lift);
-                rates[0] = clipf(-2.5f * (mc->est.pred_att_deg[0] * DEG2RAD) - 0.09f * msp->rates_rad_s[0], -2.0f, 2.0f);
-                rates[1] = clipf(-2.5f * (mc->est.pred_att_deg[1] * DEG2RAD) - 0.09f * msp->rates_rad_s[1], -2.0f, 2.0f);
+                mc->thrust_n = clipf(mc->thrust_n + 7.5f * step_dt, min_lift, max_lift);
+                rates[0] = clipf(-2.5f * (mc->est.pred_att_deg[0] * DEG2RAD) - 0.12f * msp->rates_rad_s[0], -1.8f, 1.8f);
+                rates[1] = clipf(-2.5f * (mc->est.pred_att_deg[1] * DEG2RAD) - 0.12f * msp->rates_rad_s[1], -1.8f, 1.8f);
                 rates[2] = 0.0f;
                 pack_action_output(mc, out, mc->thrust_n, rates, DRONE_FC_MODE_NORMAL, 1,
                                    MISSION_TAKEOFF, "takeoff_ballistic_punch", step_dt);
                 return 0;
             }
-            float vz_des = clipf(3.0f * (mc->cfg.takeoff_altitude_m - mc->est.arena_z_m), 0.55f, 1.65f);
+            float vz_des = clipf(2.8f * (mc->cfg.takeoff_altitude_m - mc->est.arena_z_m), 0.22f, 1.25f);
             float vf_des = 0.0f, vl_des = 0.0f;
             if (mc->est.arena_z_m >= 0.22f && !mc->midflight_relaunch &&
                 mc->cfg.route_mode != MISSION_ROUTE_FLOOR_SEARCH &&
@@ -609,12 +642,12 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 vf_des = 1.65f;
                 vl_des = -0.75f; /* Step briskly forward-right off the 0.59m pad! */
             }
-            float af = 2.8f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
-            float al = 2.8f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
+            float af = 2.4f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
+            float al = 2.1f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
             float y_err = wrap_deg(mc->yaw_target_deg - msp->yaw_deg) * DEG2RAD;
             float y_rate = -2.8f * y_err - 0.28f * msp->rates_rad_s[2];
             accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                           0.34f, 5.2f, 2.8f, vertical_cos, step_dt, 1,
+                                           0.34f, 4.4f, 2.8f, vertical_cos, step_dt, 1,
                                            &thrust, rates);
             pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                MISSION_TAKEOFF, "takeoff_stepoff_climb", step_dt);
@@ -666,8 +699,10 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                     }
                     float v_cruise = clipf(mc->cfg.cruise_speed_m_s, 2.2f, 4.1f);
                     vx_des = (x < 6.2f) ? clipf(2.8f + 0.65f * x, 2.75f, v_cruise) : 2.55f;
-                    /* Smooth high-speed descent from pad height to FOV-centered Z=0.92m! */
-                    z_des = clipf(1.85f - 0.36f * (x - 0.20f), 0.92f, 2.00f);
+                    /* Smooth descent from configured takeoff height toward aim height */
+                    float z_corr = clipf(resolve_aim_altitude(mc) - 0.06f, 0.45f, 2.00f);
+                    float z_start = clipf((-mc->est.floor_ground_m) + mc->cfg.takeoff_altitude_m, z_corr, 2.50f);
+                    z_des = clipf(z_start - 0.45f * fmaxf(0.0f, x - 0.20f), z_corr, 2.50f);
                 }
                 float vy_des = clipf(2.2f * (y_des - y), -2.2f, 2.2f);
 
@@ -686,8 +721,8 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
                 float vf_des, vl_des;
                 strike_launch_to_body_xy(&mc->est, msp->yaw_deg, vx_des, vy_des, &vf_des, &vl_des);
-                float af = 3.0f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
-                float al = 3.0f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
+                float af = 2.8f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
+                float al = 2.5f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
                 float vz_des = clipf(2.5f * (z_des - mc->est.arena_z_m), -0.95f, 0.95f);
                 if (r_close_fresh) {
                     float raw_clr = mtf->distance_mm * 0.001f * vertical_cos;
@@ -698,7 +733,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 float y_rate = clipf(-3.4f * y_err - 0.28f * msp->rates_rad_s[2], -2.8f, 2.8f);
 
                 accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                               0.56f, 5.4f, 3.2f, vertical_cos, step_dt, 1,
+                                               0.56f, 4.8f, 3.6f, vertical_cos, step_dt, 1,
                                                &thrust, rates);
                 mc->height_target_m = z_des;
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
@@ -708,56 +743,98 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 return 0;
             }
 
-            /* Post-Hit Anchored Re-Acquire: NEVER spin 360 deg away from the fixed Base!
-             * Aim straight at Base (+/-22 deg local scan) and pull out to 1.20m standoff! */
+            /* Post-Hit Anchored Re-Acquire: try local +/-18 deg scan for up to 2.0s while
+             * pulling back into open floor; if still no target, drop anchor and spin 360 deg! */
+            if (mc->est.base_anchored && elapsed >= 2000 && !vis.present) {
+                mc->est.base_anchored = 0;
+                mc->est.target_locked = 0;
+                mc->yaw_target_deg = msp->yaw_deg;
+                mc->search_swept_deg = 0.0f;
+                mc->search_anchor_set = 0;
+            }
             if (mc->est.base_anchored) {
                 float ay_ccw = -wrap_deg(mc->est.attack_yaw_cw_deg - mc->est.launch_yaw_cw_deg) * DEG2RAD;
                 float ux = cosf(ay_ccw), uy = sinf(ay_ccw);
-                /* If vision hasn't re-acquired after 0.5s, expand standoff so even if ego pos
+                float nx_b = -uy, ny_b = ux;
+                /* If vision hasn't re-acquired after 0.35s, expand standoff so even if ego pos
                  * drifted forward against the Base wall, we actively pull back into FOV! */
                 float extra_back = (elapsed > 350) ? clipf((elapsed - 350) * 0.0011f, 0.0f, 1.35f) : 0.0f;
                 float sx = mc->est.target_pos_m[0] - (0.96f + extra_back) * ux;
                 float sy = mc->est.target_pos_m[1] - (0.96f + extra_back) * uy;
+                /* If overshot behind the armor plane, sidestep around the Base instead of
+                 * flying straight back through the solid Base / onto its roof! */
+                float dx_b = mc->est.target_pos_m[0] - mc->est.pred_pos_m[0];
+                float dy_b = mc->est.target_pos_m[1] - mc->est.pred_pos_m[1];
+                float d_long_b = dx_b * ux + dy_b * uy;
+                float d_lat_b = -dx_b * uy + dy_b * ux; /* >0 means target is to left -> drone is on right */
+                if (d_long_b < 0.10f && fabsf(d_lat_b) < 0.90f) {
+                    float side_sign = (d_lat_b >= 0.0f) ? -1.0f : 1.0f;
+                    sx += side_sign * 1.15f * nx_b;
+                    sy += side_sign * 1.15f * ny_b;
+                }
 
-                float scan_deg = vis.present ? 0.0f : (24.0f * sinf(elapsed * 0.0088f));
+                float scan_deg = vis.present ? 0.0f : (18.0f * sinf(elapsed * 0.0048f));
                 mc->yaw_target_deg = vis.present ? mc->est.attack_yaw_cw_deg :
                                      wrap_deg(mc->est.attack_yaw_cw_deg + scan_deg);
 
                 float vx_des = clipf(2.2f * (sx - mc->est.pred_pos_m[0]), -1.45f, 1.45f);
                 float vy_des = clipf(2.2f * (sy - mc->est.pred_pos_m[1]), -1.45f, 1.45f);
+                /* Never fly blindly forward toward the solid Base / over its roof when
+                 * vision is absent (protects against odometry drift behind target_pos_m). */
+                if (!vis.present) {
+                    float v_along = vx_des * ux + vy_des * uy;
+                    float max_fwd = (d_long_b > 2.20f) ? 0.45f : 0.0f;
+                    if (v_along > max_fwd) {
+                        float dv = max_fwd - v_along;
+                        vx_des += dv * ux;
+                        vy_des += dv * uy;
+                    }
+                }
                 float vf_des, vl_des;
                 strike_launch_to_body_xy(&mc->est, msp->yaw_deg, vx_des, vy_des, &vf_des, &vl_des);
-                float af = 2.6f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
-                float al = 2.6f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
+                float af = 2.2f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
+                float al = 2.0f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
 
-                float z_des = 0.86f;
+                float z_des = clipf(resolve_aim_altitude(mc) - 0.06f, 0.35f, 2.80f);
                 mc->height_target_m = z_des;
-                float vz_des = clipf(2.6f * (z_des - mc->est.arena_z_m), -0.85f, 0.85f);
+                float vz_des = clipf(2.8f * (z_des - mc->est.arena_z_m), -1.05f, 0.75f);
                 float y_err = wrap_deg(mc->yaw_target_deg - msp->yaw_deg) * DEG2RAD;
                 float y_rate = clipf(-3.2f * y_err - 0.28f * msp->rates_rad_s[2], -2.6f, 2.6f);
 
+                int allow_z_int = (d_long_b >= 0.90f);
                 accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                               0.30f, 5.0f, 2.8f, vertical_cos, step_dt, 1,
-                                               &thrust, rates);
+                                               0.32f, 4.4f, 2.8f, vertical_cos, step_dt,
+                                               allow_z_int, &thrust, rates);
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                    MISSION_SEARCH, "anchored_standoff_reacquire", step_dt);
                 return 0;
             }
 
-            /* Initial unanchored Floor Search (e.g. midrange_5m_search facing 150 deg away):
-             * Brisk yaw sweep + immediate lock! */
+            /* Initial / post-miss unanchored Floor Search:
+             * Continuous unidirectional yaw 360 sweep! Only pause sweep to lock onto live
+             * visual bearing (never stale attack_yaw_cw_deg, and ignore single-frame lp=2 clutter). */
             if (!mc->search_anchor_set) {
                 mc->search_hold_x_m = mc->est.pos_x_m;
                 mc->search_hold_y_m = mc->est.pos_y_m;
                 mc->search_anchor_set = 1;
             }
-            if (vis.present) {
-                mc->yaw_target_deg = mc->est.attack_yaw_cw_deg;
+            int search_vis_lock = vis.present && (vis.lamp_pair == 1 || vis.stable ||
+                                                  mc->est.lock_score >= 1.35f);
+            if (search_vis_lock) {
+                float direct_left = atanf(-vis.uv[0] * 0.85408138f) + mc->est.cam_yaw_bias_rad;
+                mc->yaw_target_deg = wrap_deg(msp->yaw_deg - direct_left * RAD2DEG);
             } else if (mc->cfg.search_yaw_rate_deg_s > 0.0f) {
                 float yspd = mc->est.flow_valid ? mc->cfg.search_yaw_rate_deg_s :
                              fmaxf(mc->cfg.search_yaw_rate_deg_s, 110.0f);
                 float dyaw = yspd * step_dt;
-                mc->yaw_target_deg = wrap_deg(mc->yaw_target_deg + dyaw);
+                /* Keep yaw_target_deg leading msp->yaw_deg smoothly without ever wrapping +/-180 deg */
+                float lead = wrap_deg(mc->yaw_target_deg - msp->yaw_deg);
+                if (lead < -25.0f)
+                    mc->yaw_target_deg = wrap_deg(msp->yaw_deg + dyaw);
+                else if (lead > 65.0f)
+                    mc->yaw_target_deg = wrap_deg(msp->yaw_deg + 65.0f);
+                else
+                    mc->yaw_target_deg = wrap_deg(mc->yaw_target_deg + dyaw);
                 mc->search_swept_deg += dyaw;
                 if (mc->search_swept_deg >= 370.0f) {
                     mc->search_swept_deg = 0.0f;
@@ -786,7 +863,7 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             }
             float af_pd, al_pd;
             strike_launch_to_body_xy(&mc->est, msp->yaw_deg, ax_L, ay_L, &af_pd, &al_pd);
-            if (vis.present && vis.range_m > 1.8f)
+            if (search_vis_lock && vis.range_m > 1.8f)
                 af_pd += 1.25f;
             float af = af_pd - mc->est.trim_fwd_m_s2;
             float al = al_pd - mc->est.trim_left_m_s2;
@@ -794,10 +871,10 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float y_rate = clipf(-3.2f * y_err - 0.25f * msp->rates_rad_s[2], -2.6f, 2.6f);
 
             accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                           0.24f, 4.5f, 2.4f, vertical_cos, step_dt, 1,
+                                           0.24f, 4.2f, 2.4f, vertical_cos, step_dt, 1,
                                            &thrust, rates);
             pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
-                               MISSION_SEARCH, vis.present ? "search_locking" : "search_yaw_360",
+                               MISSION_SEARCH, search_vis_lock ? "search_locking" : "search_yaw_360",
                                step_dt);
             return 0;
         }
@@ -816,15 +893,21 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
         int close_impact_zone = !(vis.present && vis.range_m > 0.62f) &&
                                 ((d_check <= 0.75f) || (!vis.present && d_check <= 1.15f));
-        if (elapsed >= 70 && (d_check <= 1.75f || mc->est.base_anchored) &&
+        /* Gate impact on estimated arena_z_m >= 0.22 m (rejects floor crashes once ToF pulls
+         * arena_z_m down, without blocking RMUC Base hits where ToF over the pyramid is 0.10-0.15 m). */
+        int can_hit_target = mc->est.arena_z_m >= 0.22f &&
+                             !(vis.present && vis.range_m > 0.75f);
+        if (elapsed >= 70 && can_hit_target && (d_check <= 1.75f || mc->est.base_anchored) &&
             detect_impact(mc, msp, now_ms, close_impact_zone)) {
             ++mc->impact_count;
             mc->last_impact_succeeded = 1;
             strike_estimator_confirm_impact(&mc->est, mc->approach_yaw_deg);
             enter_state(mc, MISSION_IMPACT_RECOVER, now_ms, "impact_detected_in_approach");
-            pack_action_output(mc, out, FLIGHT_MASS_KG * GRAV / fmaxf(0.55f, cos_tilt),
-                               (float[3]){0, 0, 0}, DRONE_FC_MODE_NORMAL, 1,
-                               mc->state, mc->reason, step_dt);
+            float th = 0.85f * FLIGHT_MASS_KG * GRAV / fmaxf(0.60f, cos_tilt);
+            float rr = clipf(7.0f * g_b[1] - 0.30f * msp->rates_rad_s[0], -5.5f, 5.5f);
+            float pr = clipf(7.5f * (-0.28f - g_b[0]) - 0.28f * msp->rates_rad_s[1], -6.5f, 6.5f);
+            pack_action_output(mc, out, th, (float[3]){rr, pr, -0.4f * msp->rates_rad_s[2]},
+                               DRONE_FC_MODE_NORMAL, 1, mc->state, mc->reason, step_dt);
             return 0;
         }
 
@@ -845,14 +928,16 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
         if (!vis.present) {
             int close_commit = mc->seen_in_approach && lost_ms <= 280 &&
-                               ((mc->est.last_vis_range_m <= 0.52f) ||
-                                (d_xy <= 0.52f && mc->est.last_vis_range_m <= 0.95f) ||
-                                (mc->est.last_vis_range_m <= 0.95f && lost_ms >= 90));
+                               ((mc->est.last_vis_range_m <= 0.50f) ||
+                                (mc->est.last_vis_range_m <= 0.65f && mc->est.vel_fwd_m_s >= 0.55f) ||
+                                (d_xy <= 0.60f && mc->est.last_vis_range_m <= 0.90f && mc->est.vel_fwd_m_s >= 0.65f) ||
+                                (mc->est.last_vis_range_m <= 0.88f && d_xy <= 0.88f &&
+                                 lost_ms >= 110 && mc->est.vel_fwd_m_s >= 1.00f));
             if (close_commit && fabsf(mc->est.last_vis_uv[0]) <= 0.90f) {
                 mc->ram_entry_dist_m = clipf(fminf(d_xy, mc->est.last_vis_range_m), 0.18f, 1.05f);
                 mc->ram_traveled_m = 0.0f;
                 enter_state(mc, MISSION_TERMINAL_RAM, now_ms, "close_commit_ram");
-            } else if (lost_ms >= 480 && mc->est.last_vis_range_m <= 1.70f) {
+            } else if (lost_ms >= 480 && (mc->est.last_vis_range_m <= 1.70f || d_xy <= 1.35f)) {
                 ++mc->miss_count;
                 mc->last_impact_succeeded = 0;
                 enter_state(mc, MISSION_MISS_BRAKE, now_ms, "approach_near_lost_brake");
@@ -877,7 +962,8 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float uy = (s_len > 1e-4f) ? (safe_dy / s_len) : ry;
             float geom_yaw = wrap_deg(mc->est.launch_yaw_cw_deg - atan2f(uy, ux) * RAD2DEG);
             if (vis.present) {
-                float direct_yaw = wrap_deg(msp->yaw_deg + atanf(vis.uv[0] * 0.85408138f) * RAD2DEG);
+                float direct_left = atanf(-vis.uv[0] * 0.85408138f) + mc->est.cam_yaw_bias_rad;
+                float direct_yaw = wrap_deg(msp->yaw_deg - direct_left * RAD2DEG);
                 /* Blend direct visual bearing for nose pointing, while keeping 3D (ux, uy)
                  * aimed straight at target_pos_m for zero-miss lateral True-PN guidance! */
                 mc->approach_yaw_deg = wrap_deg(geom_yaw + 0.60f * wrap_deg(direct_yaw - geom_yaw));
@@ -887,8 +973,9 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
             float bearing_err_rad = -wrap_deg(mc->approach_yaw_deg - msp->yaw_deg) * DEG2RAD;
             if (vis.present) {
-                float direct_left = atanf(-vis.uv[0] * 0.85408138f);
-                bearing_err_rad = 0.30f * bearing_err_rad + 0.70f * direct_left;
+                float direct_left = atanf(-vis.uv[0] * 0.85408138f) + mc->est.cam_yaw_bias_rad;
+                float vis_w = (d_check < 2.0f) ? 0.88f : 0.72f;
+                bearing_err_rad = (1.0f - vis_w) * bearing_err_rad + vis_w * direct_left;
             }
             float cos_b = fmaxf(0.0f, cosf(bearing_err_rad));
             float align_scale = (d_check > 1.20f) ? (0.45f + 0.55f * cos_b * cos_b) :
@@ -909,14 +996,15 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
             float r_eff = fmaxf(0.32f, d_check);
             float vc_eff = fmaxf(1.40f, fmaxf(v_par, v_close_des));
-            float pn_gain = clipf(4.0f * vc_eff / r_eff, 2.8f, 6.8f);
+            float pn_gain = clipf(3.8f * vc_eff / r_eff, 2.6f, 5.8f);
             float term_fade = clipf((r_eff - 0.25f) / 0.35f, 0.55f, 1.0f);
             float a_perp = -pn_gain * term_fade * v_perp;
-            if (vis.present && r_eff > 0.30f) {
+            if (vis.present && r_eff > 0.28f) {
                 float lat_vis = r_eff * sinf(bearing_err_rad);
                 float tgo = clipf(r_eff / vc_eff, 0.22f, 1.5f);
-                a_perp += clipf(2.4f * term_fade * lat_vis / (tgo * tgo), -3.6f, 3.6f);
+                a_perp += clipf(2.4f * term_fade * lat_vis / (tgo * tgo), -4.2f, 4.2f);
             }
+            a_perp = clipf(a_perp, -7.2f, 7.2f);
             float a_par = 3.2f * (v_close_des - v_par);
 
             float ax_fb = a_par * ux + a_perp * nx;
@@ -931,15 +1019,16 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float af = af_fb + c1 * vf_des - mc->est.trim_fwd_m_s2;
             float al = al_fb + c1 * vl_des - mc->est.trim_left_m_s2;
 
-            /* Strike at Z=0.90..0.96m (solid Base wall backing, 16cm below 1.12m top lip -> ZERO roof vaulting!) */
-            float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.09f, 0.90f, 0.96f) : 0.93f;
+            /* Aim directly at configured armor strike height (or visual target Z when aim_altitude_m == 0) */
+            float z_tgt = resolve_aim_altitude(mc);
             float pitch_deg_now = mc->est.pred_att_deg[1];
             float eff_cam_up_rad = clipf((CAMERA_TILT_DEG - pitch_deg_now) * DEG2RAD, 0.0f, 0.14f);
-            float z_fov = clipf(z_tgt - fminf(r_eff, 3.8f) * tanf(eff_cam_up_rad), 0.78f, 0.97f);
-            float blend_ram = clipf((1.85f - r_eff) / 1.05f, 0.0f, 1.0f);
+            float z_fov = clipf(z_tgt - fminf(r_eff, 2.5f) * tanf(eff_cam_up_rad),
+                                fmaxf(0.35f, z_tgt - 0.06f), z_tgt);
+            float blend_ram = clipf((2.40f - r_eff) / 0.80f, 0.0f, 1.0f);
             float z_des = z_fov + blend_ram * (z_tgt - z_fov);
             mc->height_target_m = z_des;
-            float vz_des = clipf(3.0f * (z_des - mc->est.arena_z_m), -0.85f, 1.05f);
+            float vz_des = clipf(3.2f * (z_des - mc->est.arena_z_m), -0.95f, 0.95f);
             if (r_close_fresh && r_eff > 1.20f) {
                 float raw_clr = mtf->distance_mm * 0.001f * vertical_cos;
                 if (raw_clr < 0.50f)
@@ -947,13 +1036,13 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             }
 
             float yaw_fade = clipf((r_eff - 0.30f) / 0.55f, 0.42f, 1.0f);
-            float y_rate = clipf(3.6f * yaw_fade * bearing_err_rad - 0.32f * msp->rates_rad_s[2],
-                                 -2.6f, 2.6f);
+            float y_rate = clipf(3.4f * yaw_fade * bearing_err_rad - 0.32f * msp->rates_rad_s[2],
+                                 -2.4f, 2.4f);
 
-            float max_app_tilt = (d_check > 0.95f) ? 0.54f : 0.36f;
+            float max_app_tilt = (d_check > 0.95f) ? 0.52f : 0.38f;
             accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                           max_app_tilt, 5.4f, 3.2f, vertical_cos, step_dt, 1,
-                                           &thrust, rates);
+                                           max_app_tilt, 4.8f, 3.5f, vertical_cos, step_dt,
+                                           !suppress_upward_step, &thrust, rates);
             pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                MISSION_APPROACH,
                                vis.present ? "strike_pn_homing" : "strike_eskf_coast",
@@ -964,14 +1053,14 @@ int mission_step(MissionController *mc, uint64_t now_ms,
 
     if (mc->state == MISSION_TERMINAL_RAM) {
         elapsed = now_ms >= mc->state_entered_ms ? now_ms - mc->state_entered_ms : 0;
-        if (detect_impact(mc, msp, now_ms, 1)) {
+        if (mc->est.arena_z_m >= 0.22f && detect_impact(mc, msp, now_ms, 1)) {
             ++mc->impact_count;
             mc->last_impact_succeeded = 1;
             strike_estimator_confirm_impact(&mc->est, mc->approach_yaw_deg);
             enter_state(mc, MISSION_IMPACT_RECOVER, now_ms, "impact_detected");
-            float th = FLIGHT_MASS_KG * GRAV / fmaxf(0.55f, cos_tilt);
-            float rr = clipf(6.8f * g_b[1] - 0.32f * msp->rates_rad_s[0], -5.0f, 5.0f);
-            float pr = clipf(-6.8f * g_b[0] - 0.32f * msp->rates_rad_s[1], -5.0f, 5.0f);
+            float th = 0.85f * FLIGHT_MASS_KG * GRAV / fmaxf(0.60f, cos_tilt);
+            float rr = clipf(7.0f * g_b[1] - 0.30f * msp->rates_rad_s[0], -5.5f, 5.5f);
+            float pr = clipf(7.5f * (-0.28f - g_b[0]) - 0.28f * msp->rates_rad_s[1], -6.5f, 6.5f);
             pack_action_output(mc, out, th, (float[3]){rr, pr, -0.5f * msp->rates_rad_s[2]},
                                DRONE_FC_MODE_NORMAL, 1, mc->state, mc->reason, step_dt);
             return 0;
@@ -988,14 +1077,20 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 mc->last_impact_succeeded = 0;
                 enter_state(mc, MISSION_MISS_BRAKE, now_ms, "ram_miss_overshoot");
             } else {
-                float af = 3.0f * (v_ram - mc->est.vel_fwd_m_s) + c1 * v_ram - mc->est.trim_fwd_m_s2;
-                float al = -2.8f * mc->est.vel_left_m_s - mc->est.trim_left_m_s2;
-                float z_tgt = mc->est.target_init ? clipf(mc->est.target_pos_m[2] - 0.09f, 0.90f, 0.96f) : 0.93f;
-                float vz_des = clipf(2.8f * (z_tgt - mc->est.arena_z_m), -0.65f, 0.75f);
+                float af = 2.6f * (v_ram - mc->est.vel_fwd_m_s) + c1 * v_ram - mc->est.trim_fwd_m_s2;
+                float dx_ram = mc->est.target_pos_m[0] - mc->est.pred_pos_m[0];
+                float dy_ram = mc->est.target_pos_m[1] - mc->est.pred_pos_m[1];
+                float df_ram, dl_ram;
+                strike_launch_to_body_xy(&mc->est, msp->yaw_deg, dx_ram, dy_ram, &df_ram, &dl_ram);
+                float dl_err = clipf(dl_ram, -0.35f, 0.35f);
+                float al = clipf(4.0f * dl_err - 2.4f * mc->est.vel_left_m_s, -3.2f, 3.2f) -
+                           mc->est.trim_left_m_s2;
+                float z_tgt = resolve_aim_altitude(mc);
+                float vz_des = clipf(3.2f * (z_tgt - mc->est.arena_z_m), -0.80f, 0.95f);
                 float y_err = wrap_deg(mc->approach_yaw_deg - msp->yaw_deg) * DEG2RAD;
                 float y_rate = -2.6f * y_err - 0.30f * msp->rates_rad_s[2];
                 accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                               0.46f, 5.2f, 3.0f, vertical_cos, step_dt, 1,
+                                               0.46f, 4.8f, 3.4f, vertical_cos, step_dt, 0,
                                                &thrust, rates);
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                    MISSION_TERMINAL_RAM, "terminal_commit_ram", step_dt);
@@ -1013,28 +1108,34 @@ int mission_step(MissionController *mc, uint64_t now_ms,
         float gyro_norm = sqrtf(msp->rates_rad_s[0] * msp->rates_rad_s[0] +
                                 msp->rates_rad_s[1] * msp->rates_rad_s[1] +
                                 msp->rates_rad_s[2] * msp->rates_rad_s[2]);
-        /* Snappy 115ms bounce arrest -> immediate piston retreat! */
-        if ((elapsed >= 115 && tilt_deg < 20.0f && gyro_norm < 1.65f && mc->est.arena_z_m >= 0.28f) ||
-            (elapsed >= 480 && tilt_deg < 26.0f && mc->est.arena_z_m >= 0.25f)) {
+        /* Snappy 95ms bounce arrest -> immediate piston retreat before crossing Base lip! */
+        if ((elapsed >= 95 && tilt_deg < 24.0f && gyro_norm < 2.20f && mc->est.arena_z_m >= 0.28f) ||
+            (elapsed >= 360 && tilt_deg < 28.0f && mc->est.arena_z_m >= 0.25f)) {
+            float z_aim = resolve_aim_altitude(mc);
             mc->retreat_target_dist_m = mc->cfg.hit_retreat_dist_m;
             mc->retreat_traveled_m = 0.0f;
-            mc->retreat_height_m = mc->est.target_init ? 0.85f : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
+            mc->retreat_height_m = mc->est.target_init ? clipf(z_aim - 0.06f, 0.35f, 2.80f) : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
             mc->yaw_target_deg = mc->est.base_anchored ? mc->est.attack_yaw_cw_deg : mc->approach_yaw_deg;
             enter_state(mc, MISSION_RETREAT, now_ms, "impact_stabilized_retreat");
         } else {
-            float rec_z = mc->est.target_init ? 0.85f : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
-            float vz_des = clipf(2.4f * (rec_z - mc->est.arena_z_m), -0.85f, 0.35f);
+            float z_aim = resolve_aim_altitude(mc);
+            float rec_z = mc->est.target_init ? clipf(z_aim - 0.14f, 0.35f, 2.80f) : clipf(mc->est.arena_z_m, 0.70f, 1.15f);
+            /* Never climb during post-impact recovery; actively arrest upward armor-bevel bounce! */
+            float vz_des = clipf(3.0f * (rec_z - mc->est.arena_z_m), -1.15f, 0.0f);
+            if (mc->est.arena_z_m > z_aim + 0.10f && mc->hover_bias_valid)
+                mc->vertical_integral += clipf(step_dt * 2.5f, 0.0f, 0.3f) * (mc->learned_hover_bias - mc->vertical_integral);
             compute_vertical_accel(mc, msp, vz_des, vertical_cos, step_dt, 0, &thrust);
-            /* Already begin gentle backward acceleration during recover! */
-            float tp = -0.10f, tr = 0.0f;
-            if (tilt_deg < 24.0f && mc->est.flow_valid) {
-                float af = clipf(-2.4f * (mc->est.vel_fwd_m_s + 0.45f), -2.5f, 2.0f);
+            /* Immediately snap pitch nose-up (-16 deg) to kill residual forward velocity
+             * BEFORE the drone can coast over the 1.12m Base top lip onto the roof! */
+            float tp = -0.28f, tr = 0.0f;
+            if (tilt_deg < 26.0f && mc->est.flow_valid) {
+                float af = clipf(-3.2f * (mc->est.vel_fwd_m_s + 0.85f), -3.8f, -1.8f);
                 float al = clipf(-2.6f * mc->est.vel_left_m_s, -2.5f, 2.5f);
-                tp = clipf(atan2f(af, GRAV), -0.22f, 0.16f);
+                tp = clipf(atan2f(af, GRAV), -0.34f, -0.18f);
                 tr = clipf(atan2f(-al, GRAV), -0.22f, 0.22f);
             }
             rates[0] = clipf(7.2f * (tr + g_b[1]) - 0.30f * msp->rates_rad_s[0], -5.5f, 5.5f);
-            rates[1] = clipf(7.2f * (tp - g_b[0]) - 0.30f * msp->rates_rad_s[1], -5.5f, 5.5f);
+            rates[1] = clipf(7.8f * (tp - g_b[0]) - 0.28f * msp->rates_rad_s[1], -6.5f, 6.5f);
             float ref_yaw = mc->est.base_anchored ? mc->est.attack_yaw_cw_deg : mc->approach_yaw_deg;
             rates[2] = clipf(-2.8f * wrap_deg(ref_yaw - msp->yaw_deg) * DEG2RAD -
                              0.35f * msp->rates_rad_s[2], -2.8f, 2.8f);
@@ -1047,22 +1148,25 @@ int mission_step(MissionController *mc, uint64_t now_ms,
     if (mc->state == MISSION_MISS_BRAKE) {
         elapsed = now_ms >= mc->state_entered_ms ? now_ms - mc->state_entered_ms : 0;
         float hspd = hypotf(mc->est.vel_fwd_m_s, mc->est.vel_left_m_s);
-        if ((elapsed >= 130 && hspd < 0.45f) || elapsed >= 380) {
+        if ((elapsed >= 120 && hspd < 0.45f) || elapsed >= 340) {
+            float z_aim = resolve_aim_altitude(mc);
             mc->retreat_target_dist_m = mc->cfg.miss_retreat_dist_m;
             mc->retreat_traveled_m = 0.0f;
-            mc->retreat_height_m = 0.96f;
+            mc->retreat_height_m = clipf(z_aim - 0.08f, 0.35f, 2.80f);
             mc->yaw_target_deg = mc->est.base_anchored ? mc->est.attack_yaw_cw_deg : mc->approach_yaw_deg;
             enter_state(mc, MISSION_RETREAT, now_ms, "miss_braked_retreat");
         } else {
-            float af = -3.6f * mc->est.vel_fwd_m_s - mc->est.trim_fwd_m_s2;
+            float z_aim = resolve_aim_altitude(mc);
+            /* Actively brake AND pull backward so a near-Base miss never coasts onto the roof */
+            float af = -3.8f * fmaxf(-0.55f, mc->est.vel_fwd_m_s) - 1.8f - mc->est.trim_fwd_m_s2;
             float al = -3.2f * mc->est.vel_left_m_s - mc->est.trim_left_m_s2;
-            float vz_des = clipf(2.4f * (0.96f - mc->est.arena_z_m), -0.55f, 0.65f);
+            float vz_des = clipf(2.6f * ((z_aim - 0.08f) - mc->est.arena_z_m), -0.95f, 0.45f);
             float ref_yaw = mc->est.base_anchored ? mc->est.attack_yaw_cw_deg : mc->approach_yaw_deg;
             float y_rate = -2.8f * wrap_deg(ref_yaw - msp->yaw_deg) * DEG2RAD -
                            0.30f * msp->rates_rad_s[2];
             accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                           0.38f, 5.4f, 3.0f, vertical_cos, step_dt, 1,
-                                           &thrust, rates);
+                                           0.38f, 4.6f, 3.2f, vertical_cos, step_dt,
+                                           !suppress_upward_step, &thrust, rates);
             pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                MISSION_MISS_BRAKE, "miss_braking", step_dt);
             return 0;
@@ -1095,17 +1199,19 @@ int mission_step(MissionController *mc, uint64_t now_ms,
             float aim_yaw_cw = wrap_deg(mc->est.attack_yaw_cw_deg - atan2f(d_lat_aim, d_long_aim) * RAD2DEG);
             int nose_on_target = fabsf(wrap_deg(aim_yaw_cw - msp->yaw_deg)) <= 26.0f;
 
-            /* Fast piston re-strike as soon as standoff >= 0.56m, centered in FOV, & LEDs visible! */
-            if (elapsed >= 150 && dist_from_target >= 0.56f && vis.present &&
-                nose_on_target && fabsf(vis.uv[0]) <= 0.65f) {
+            /* Fast piston re-strike once pulled onto open floor (>=0.74m), centered, & near strike height! */
+            float z_aim_ret = resolve_aim_altitude(mc);
+            if (elapsed >= 150 && dist_from_target >= 0.74f && vis.present &&
+                nose_on_target && fabsf(vis.uv[0]) <= 0.24f &&
+                mc->est.arena_z_m >= z_aim_ret - 0.25f && mc->est.vz_m_s > -0.35f) {
                 mc->est.target_locked = 1;
                 mc->approach_yaw_deg = aim_yaw_cw;
                 ++mc->attack_attempts;
                 enter_state(mc, MISSION_APPROACH, now_ms, "retreat_piston_restrike");
                 mc->seen_in_approach = 1;
-                float vz0 = clipf(2.6f * (0.96f - mc->est.arena_z_m), -0.6f, 0.6f);
-                accel_body_to_rates_and_thrust(mc, msp, 3.4f, 0.0f, vz0, 0.0f,
-                                               0.45f, 5.4f, 3.0f, vertical_cos, step_dt, 1,
+                float vz0 = clipf(3.0f * (z_aim_ret - mc->est.arena_z_m), -0.75f, 0.85f);
+                accel_body_to_rates_and_thrust(mc, msp, 3.0f, 0.0f, vz0, 0.0f,
+                                               0.40f, 4.0f, 2.4f, vertical_cos, step_dt, 1,
                                                &thrust, rates);
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                    mc->state, mc->reason, step_dt);
@@ -1116,27 +1222,40 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 mc->est.target_locked = 0;
                 mc->est.lock_score = fminf(mc->est.lock_score, 0.75f);
                 mc->yaw_target_deg = aim_yaw_cw;
-                mc->search_altitude_m = 0.86f;
+                mc->search_altitude_m = clipf(resolve_aim_altitude(mc) - 0.04f, 0.35f, 2.80f);
                 enter_state(mc, MISSION_SEARCH, now_ms, "retreat_done_reacquire");
             } else {
                 float ex = sx - mc->est.pred_pos_m[0];
                 float ey = sy - mc->est.pred_pos_m[1];
-                float v_ret = clipf(mc->cfg.retreat_speed_m_s * 1.10f, 0.75f, 2.05f);
-                float vx_des = clipf(2.9f * ex, -v_ret, v_ret);
-                float vy_des = clipf(2.9f * ey, -v_ret, v_ret);
+                float v_ret = clipf(mc->cfg.retreat_speed_m_s * 1.15f, 0.85f, 2.15f);
+                float vx_des = clipf(2.8f * ex, -v_ret, v_ret);
+                float vy_des = clipf(2.8f * ey, -v_ret, v_ret);
+                /* Enforce strong immediate backward velocity along -attack_axis while close
+                 * to the Base lip (<0.55 m or first 320 ms) so upward bounce never vaults onto roof! */
+                if (elapsed < 320 || dist_from_target < 0.55f) {
+                    float v_along = vx_des * ux + vy_des * uy;
+                    if (v_along > -1.35f) {
+                        float dv = -1.35f - v_along;
+                        vx_des += dv * ux;
+                        vy_des += dv * uy;
+                    }
+                }
                 float vf_des, vl_des;
                 strike_launch_to_body_xy(&mc->est, msp->yaw_deg, vx_des, vy_des, &vf_des, &vl_des);
 
                 float af = 3.0f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
-                float al = 3.0f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
-                float vz_des = clipf(2.6f * (mc->retreat_height_m - mc->est.arena_z_m), -0.75f, 0.75f);
+                float al = 2.6f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
+                float min_ret_vz = (mc->est.arena_z_m > z_aim_ret + 0.16f) ? -1.15f : -0.55f;
+                float vz_des = clipf(3.0f * (mc->retreat_height_m - mc->est.arena_z_m), min_ret_vz, 0.65f);
+                if (mc->est.arena_z_m > z_aim_ret + 0.14f && mc->hover_bias_valid)
+                    mc->vertical_integral += clipf(step_dt * 2.0f, 0.0f, 0.25f) * (mc->learned_hover_bias - mc->vertical_integral);
                 float y_rate = clipf(-3.2f * wrap_deg(aim_yaw_cw - msp->yaw_deg) * DEG2RAD -
-                                     0.28f * msp->rates_rad_s[2], -2.8f, 2.8f);
+                                     0.28f * msp->rates_rad_s[2], -2.6f, 2.6f);
 
-                float ret_max_tilt = (dist_from_target < 0.42f) ? 0.34f : 0.25f;
+                float ret_max_tilt = (dist_from_target < 0.55f || elapsed < 320) ? 0.40f : 0.30f;
                 accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                               ret_max_tilt, 5.2f, 2.8f, vertical_cos, step_dt, 1,
-                                               &thrust, rates);
+                                               ret_max_tilt, 5.0f, 3.8f, vertical_cos, step_dt,
+                                               !suppress_upward_step, &thrust, rates);
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                    MISSION_RETREAT,
                                    !nose_on_target ? "retreat_holonomic_realign" : "retreat_snapback",
@@ -1152,12 +1271,12 @@ int mission_step(MissionController *mc, uint64_t now_ms,
                 mc->search_altitude_m = resolve_search_altitude(&mc->cfg);
                 enter_state(mc, MISSION_SEARCH, now_ms, "retreat_done_search");
             } else {
-                float af = 2.6f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
-                float al = 2.6f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
+                float af = 2.4f * (vf_des - mc->est.vel_fwd_m_s) + c1 * vf_des - mc->est.trim_fwd_m_s2;
+                float al = 2.1f * (vl_des - mc->est.vel_left_m_s) + c1 * vl_des - mc->est.trim_left_m_s2;
                 float vz_des = clipf(2.2f * (mc->retreat_height_m - mc->est.arena_z_m), -0.55f, 0.65f);
                 float y_rate = clipf(-2.8f * yaw_err_rad - 0.30f * msp->rates_rad_s[2], -2.4f, 2.4f);
                 accel_body_to_rates_and_thrust(mc, msp, af, al, vz_des, y_rate,
-                                               0.28f, 5.0f, 2.4f, vertical_cos, step_dt, 1,
+                                               0.26f, 3.8f, 2.2f, vertical_cos, step_dt, 1,
                                                &thrust, rates);
                 pack_action_output(mc, out, thrust, rates, DRONE_FC_MODE_NORMAL, 1,
                                    MISSION_RETREAT, "retreat_after_miss", step_dt);
