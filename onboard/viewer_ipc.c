@@ -77,3 +77,56 @@ void viewer_publish(ViewerPublisher *p, const unsigned char *data,
     __sync_synchronize();
     p->shared->sequence=sequence+2;
 }
+
+int flow_calib_publisher_open(FlowCalibPublisher *p, const char *path,
+                              uint32_t alignment, float flow_scale,
+                              float rotation_deg, float delay_ms)
+{
+    p->fd=-1; p->shared=NULL;
+    if(!path)return 0;
+    p->fd=open(path,O_CREAT | O_RDWR,0600);
+    if(p->fd<0)return -1;
+    if(ftruncate(p->fd,sizeof(FlowCalibShared))) {close(p->fd);p->fd=-1;return -1;}
+    p->shared=mmap(NULL,sizeof(FlowCalibShared),PROT_READ | PROT_WRITE,MAP_SHARED,p->fd,0);
+    if(p->shared==MAP_FAILED) {p->shared=NULL;close(p->fd);p->fd=-1;return -1;}
+    memset(p->shared,0,sizeof(*p->shared));
+    p->shared->magic=FLOW_SHM_MAGIC;
+    p->shared->version=FLOW_SHM_VERSION;
+    p->shared->configured_alignment=alignment;
+    p->shared->configured_flow_scale=flow_scale;
+    p->shared->configured_rotation_deg=rotation_deg;
+    p->shared->configured_delay_ms=delay_ms;
+    __sync_synchronize();
+    p->shared->owner_pid=(uint32_t)getpid();
+    return 0;
+}
+
+void flow_calib_publisher_close(FlowCalibPublisher *p)
+{
+    if(p->shared) {
+        p->shared->owner_pid=0;
+        __sync_synchronize();
+        munmap(p->shared,sizeof(FlowCalibShared));p->shared=NULL;
+    }
+    if(p->fd>=0)close(p->fd);
+    p->fd=-1;
+}
+
+void flow_calib_publish(FlowCalibPublisher *p, const FlowCalibSample *sample)
+{
+    uint32_t idx;
+    FlowCalibSample *slot;
+    uint32_t base_seq;
+    if(!p->shared || !sample)return;
+    idx=p->shared->write_seq;
+    slot=&p->shared->ring[idx % FLOW_SHM_RING_SIZE];
+    base_seq=(idx+1U)*2U;
+    slot->seq=base_seq-1U;
+    __sync_synchronize();
+    *slot=*sample;
+    slot->seq=base_seq-1U;
+    __sync_synchronize();
+    slot->seq=base_seq;
+    __sync_synchronize();
+    p->shared->write_seq=idx+1U;
+}

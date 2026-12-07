@@ -81,6 +81,9 @@ int main(void)
     assert(feed(&s,wire_flow,sizeof(wire_flow),1440)==1);
     assert(!mtf02_read(&s,1440,100,&out));
     assert(s.malformed_frames>=3);
+    s.has_flow_delay=1;s.flow_delay_ms=37.5f;
+    assert(!mtf02_read(&s,1440,100,&out));
+    assert(out.has_flow_delay==1 && fabsf(out.flow_delay_ms-37.5f)<1e-6f);
     s.flow_scale=0;
     assert(mtf02_read(&s,1440,100,&out)<0);
     puts("MTF02 MSPv2: captured frames, CRC, signed fields, split freshness, intervals, scaling and recovery PASS");

@@ -61,6 +61,14 @@ int mtf_link_start(MtfLink *link,const char *device,float scale)
     link->started=1;
     return 0;
 }
+void mtf_link_set_flow_delay(MtfLink *link, float delay_ms)
+{
+    if (!link) return;
+    if (link->started) pthread_mutex_lock(&link->mutex);
+    link->sensor.has_flow_delay = 1;
+    link->sensor.flow_delay_ms = delay_ms;
+    if (link->started) pthread_mutex_unlock(&link->mutex);
+}
 void mtf_link_read(MtfLink *link,Mtf02 *copy)
 {
     pthread_mutex_lock(&link->mutex);

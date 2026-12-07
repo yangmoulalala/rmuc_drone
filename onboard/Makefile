@@ -72,7 +72,7 @@ $(NATIVE)/libarena_geom.so: ../sim/arena_geom.c | $(NATIVE)
 	$(CC) -O3 -std=gnu99 -Wall -Wextra -Werror -fPIC -shared -o $@ ../sim/arena_geom.c $(LDLIBS)
 
 $(NATIVE)/viewer_stream: viewer_stream.c viewer_ipc.h vision.h | $(NATIVE)
-	$(CC) $(CFLAGS) -o $@ viewer_stream.c
+	$(CC) $(CFLAGS) -o $@ viewer_stream.c -lm
 
 $(NATIVE)/flight_recorder_worker: flight_recorder.c flight_recorder.h | $(NATIVE)
 	$(CC) $(CFLAGS) -DFLIGHT_RECORDER_WORKER -o $@ flight_recorder.c
@@ -134,7 +134,7 @@ $(ARM)/flight_recorder_worker: flight_recorder.c flight_recorder.h | $(ARM)
 	$(ARM_CC) $(CFLAGS) -DFLIGHT_RECORDER_WORKER -o $@ flight_recorder.c
 
 $(ARM)/viewer_stream: viewer_stream.c viewer_ipc.h vision.h | $(ARM)
-	$(ARM_CC) $(CFLAGS) -o $@ viewer_stream.c
+	$(ARM_CC) $(CFLAGS) -o $@ viewer_stream.c -lm
 
 $(ARM)/drone_shadow: drone_shadow.c $(COMMON) $(HEADERS) | $(ARM)
 	$(ARM_CC) $(CFLAGS) -pthread -o $@ drone_shadow.c $(COMMON) $(LDLIBS)

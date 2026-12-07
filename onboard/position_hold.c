@@ -151,8 +151,8 @@ static int flow_gyro(const Mtf02Sample *s, const MspClient *m, float rates[2])
     }
     if (!s->flow_delta_ms || s->flow_delta_ms > 100 || s->received_ms < s->flow_delta_ms ||
         m->gyro_history_count > MSP_GYRO_HISTORY) return -1;
-    double end = (s->received_us ? s->received_us * .001 : (double)s->received_ms) -
-                 POSITION_HOLD_FLOW_DELAY_MS;
+    double delay_ms = s->has_flow_delay ? (double)s->flow_delay_ms : (double)POSITION_HOLD_FLOW_DELAY_MS;
+    double end = (s->received_us ? s->received_us * .001 : (double)s->received_ms) - delay_ms;
     double interval = s->flow_delta_us ? s->flow_delta_us * .001 : (double)s->flow_delta_ms;
     double start = end - interval;
     unsigned n = m->gyro_history_count, index = 0;

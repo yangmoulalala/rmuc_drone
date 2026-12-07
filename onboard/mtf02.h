@@ -25,6 +25,8 @@ typedef struct {
     uint64_t range_received_ms;
     uint64_t received_ms;
     uint64_t received_us;
+    float flow_delay_ms;
+    int has_flow_delay;
     int range_valid;
     int valid;
 } Mtf02Sample;
@@ -37,6 +39,8 @@ typedef struct {
     uint64_t last_flow_received_ms, last_flow_received_us;
     uint64_t last_range_received_ms, last_byte_ms;
     float flow_scale;
+    float flow_delay_ms;
+    int has_flow_delay;
     Mtf02Sample sample;
     unsigned frames, checksum_errors, malformed_frames;
     unsigned ignored_frames, io_errors, rx_bytes, range_frames, flow_frames;

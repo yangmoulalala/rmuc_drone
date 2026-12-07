@@ -106,6 +106,8 @@ int mtf02_open(Mtf02 *sensor, const char *device)
     memset(sensor, 0, sizeof(*sensor));
     sensor->fd = -1;
     sensor->flow_scale = MTF02_DEFAULT_FLOW_SCALE;
+    sensor->flow_delay_ms = 0.0f;
+    sensor->has_flow_delay = 0;
     fd = open(device, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     if (tcgetattr(fd, &options) < 0) goto fail;
@@ -240,6 +242,8 @@ int mtf02_read(const Mtf02 *sensor, uint64_t now_ms,
     *sample = sensor->sample;
     sample->valid = 0;
     sample->range_valid = 0;
+    sample->has_flow_delay = sensor->has_flow_delay;
+    sample->flow_delay_ms = sensor->has_flow_delay ? sensor->flow_delay_ms : 0.0f;
     sample->received_ms = sensor->last_flow_received_ms;
     sample->received_us = sensor->last_flow_received_us;
     sample->range_received_ms = sensor->last_range_received_ms;
