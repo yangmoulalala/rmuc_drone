@@ -1476,8 +1476,8 @@ int main(int argc, char **argv)
         }
         if (new_frame) ++viewer_rx_count;
         if (opt.flight_log_path) {
-            int in_flight=msp_mode_active(&msp,0) || (opt.mission_mode && msp_mode_active(&msp,50));
-            int take_over=msp_mode_active(&msp,50);
+            int in_flight=msp_mode_active(&msp,0) || (opt.mission_mode && mission_ctrl.state != MISSION_IDLE);
+            int take_over=msp_mode_active(&msp,50) && in_flight;
             int state_changed=!previous_flight_state || strcmp(previous_flight_state,control_state) ||
                               previous_flight!=in_flight;
             int vision_changed=take_over && (previous_valid!=detection.valid ||
@@ -1542,17 +1542,18 @@ int main(int argc, char **argv)
             previous_flight=in_flight; previous_valid=detection.valid;
             previous_geometry=camera_geometry_valid; previous_flight_state=control_state;
             /* Compact 70 Hz trace avoids aliasing the roll/pitch oscillation.
-             * In --mission mode log mission controller internals so post-flight
-             * diagnosis never flies blind on a single battery. */
-            if (in_flight && opt.mission_mode) {
+             * Only record while armed or in an active mission state so leaving
+             * OVERRIDE switched on after disarming never wipes flight logs! */
+            if (opt.mission_mode && (msp_mode_active(&msp,0) || mission_ctrl.state != MISSION_IDLE)) {
                 char record[FLIGHT_RECORD_BYTES];
                 int length=snprintf(record,sizeof(record),
                     "{\"event\":\"mission_diag\",\"boot_id\":\"%s\",\"pid\":%ld,\"t_ms\":%llu,"
                     "\"state\":\"%s\",\"reason\":\"%s\",\"fc_mode\":%u,\"fc_flags\":%u,"
                     "\"att\":[%.1f,%.1f,%.1f],\"gyro\":[%.3f,%.3f,%.3f],"
                     "\"h\":%.3f,\"ht\":%.3f,\"vz\":%.3f,\"T\":%.3f,\"bat\":%.3f,\"bat_f\":%.3f,"
-                    "\"flow_ok\":%d,\"vf\":%.3f,\"vl\":%.3f,\"vis_v\":[%.3f,%.3f],"
-                    "\"trim\":%.3f,\"c1\":%.3f,\"imp_g\":%.2f,\"fwd_g\":%.2f,"
+                    "\"tof\":%u,\"fq\":%u,\"flow_ok\":%d,\"vf\":%.3f,\"vl\":%.3f,\"vis_v\":[%.3f,%.3f],"
+                    "\"pos\":[%.2f,%.2f],\"tgt\":[%.2f,%.2f,%.2f],"
+                    "\"tr\":[%.2f,%.2f],\"c1\":%.2f,\"imp_g\":%.2f,\"fwd_g\":%.2f,"
                     "\"hits\":%u,\"miss\":%u,\"turt\":%u,\"vis\":[%d,%.3f,%.3f,%.2f],"
                     "\"rc\":[%u,%u,%u,%u],\"out\":%d}\n",
                     boot_id,(long)getpid(),(unsigned long long)(now-started),
@@ -1564,9 +1565,14 @@ int main(int argc, char **argv)
                     mission_ctrl.height_m,mission_ctrl.height_target_m,
                     mission_ctrl.vertical_speed_m_s,mission_ctrl.thrust_n,
                     msp.battery_volts,mission_ctrl.battery_filtered_v,
+                    (unsigned)(have_mtf?mtf_sample.distance_mm:0),
+                    (unsigned)(have_mtf?mtf_sample.flow_quality:0),
                     mission_ctrl.flow_valid,mission_ctrl.vel_fwd_m_s,mission_ctrl.vel_left_m_s,
                     mission_ctrl.vis_vel_fwd_m_s,mission_ctrl.vis_vel_left_m_s,
-                    mission_ctrl.lateral_trim_m_s2,mission_ctrl.drag_c1_est,
+                    mission_ctrl.est.pos_x_m,mission_ctrl.est.pos_y_m,
+                    mission_ctrl.est.target_pos_m[0],mission_ctrl.est.target_pos_m[1],mission_ctrl.est.target_pos_m[2],
+                    mission_ctrl.est.trim_fwd_m_s2,mission_ctrl.est.trim_left_m_s2,
+                    mission_ctrl.drag_c1_est,
                     msp.mission_impact_peak_g,msp.mission_forward_decel_peak_g,
                     mission_ctrl.impact_count,mission_ctrl.miss_count,mission_ctrl.total_turtle_flips,
                     detection.valid,aligned_uv[0],aligned_uv[1],z_est,

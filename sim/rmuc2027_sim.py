@@ -334,7 +334,7 @@ class RMUC2027SimConfig:
     takeoff_altitude_m: float = 0.35
     aim_altitude_m: float = 1.05           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
     approach_speed_m_s: float = 2.65
-    search_yaw_rate_deg_s: float = 120.0
+    search_yaw_rate_deg_s: float = 72.0
     retreat_dist_m: float = 0.82
     retreat_speed_m_s: float = 1.65
     low_battery_volts: float | None = None  # None -> profile default (3.25 V)

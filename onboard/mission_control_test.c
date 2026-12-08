@@ -641,6 +641,147 @@ static void test_real_flight_20261207_regressions(void)
         assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
     }
     assert(mc.height_m > 0.85f);
+
+    /* 12. 3D Euler kinematic decoupling during yaw-360 spin: with roll=-8 deg, pitch=0,
+     *     wz=-2.0 rad/s (CW), pitch rate command must include positive feedforward
+     *     (+sin(r)*wz > 0) to cancel nose-up gyroscopic precession! */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.90f);
+    mc.state = MISSION_SEARCH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1500;
+    mc.search_altitude_m = 0.90f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    m = make_msp(1520, -8.0f, 0.0f, 10.0f, 3.6f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    m.rates_rad_s[2] = -2.0f;
+    s = make_mtf(1520, 900, 90);
+    assert(mission_step(&mc, 1520, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_SEARCH && out.action[2] > 0.02f);
+
+    /* 13. Climb-before-charge & FOV-safe pitch cap: while 0.65 m below target (z=0.40 m,
+     *     target z=1.05 m, r=3.5 m), MISSION_APPROACH must cap nose-down pitch <= 16 deg
+     *     instead of pitching +29 deg and blinding the 14-deg camera! */
+    mission_reset(&mc, &cfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.40f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 3.50f;
+    mc.est.target_pos_m[1] = 0.0f;
+    mc.est.target_pos_m[2] = 1.05f;
+    vis.present = 1; vis.stable = 1; vis.new_frame = 1; vis.lamp_pair = 1;
+    vis.uv[0] = 0.0f; vis.uv[1] = -0.10f; vis.range_m = 3.50f;
+    /* At pitch=+16 deg already, controller must NOT push further nose-down (action[2] <= 0.05) */
+    m = make_msp(1020, 0.0f, 16.0f, 0.0f, 3.5f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 400, 90);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(out.state == MISSION_APPROACH && out.action[2] <= 0.05f);
+
+    /* 14. Floor-mode visual elevation gate bypass: in MISSION_ROUTE_FLOOR_SEARCH, a valid
+     *     target whose estimated z_meas_raw dips below 0.54 m (e.g. pitched-down approach at
+     *     d=3.5 m, v=-0.30) must still update last_vis_ms and never trigger approach_lost_reacquire. */
+    MissionConfig fcfg = cfg;
+    fcfg.route_mode = MISSION_ROUTE_FLOOR_SEARCH;
+    mission_reset(&mc, &fcfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.80f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 3.50f;
+    mc.est.target_pos_m[2] = 0.60f;
+    mc.est.last_vis_ms = 1000;
+    vis.present = 1; vis.stable = 1; vis.new_frame = 1; vis.lamp_pair = 1;
+    vis.uv[0] = -0.02f; vis.uv[1] = -0.30f; vis.range_m = 3.50f;
+    for (uint64_t t = 1020; t <= 2000; t += 20) {
+        m = make_msp(t, 0.0f, 14.0f, 0.0f, 3.2f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 820, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(out.state == MISSION_APPROACH && mc.est.last_vis_ms == 2000);
+
+    /* 15a. Obstacle flyover isolation: flying over a 0.62 m obstacle (tof 950->330->950 mm)
+     *      during approach must keep arena_z_m continuous and return terrain_offset_m to ~0. */
+    mission_reset(&mc, &fcfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.95f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.target_pos_m[0] = 2.00f;
+    mc.est.target_pos_m[2] = 0.90f;
+    mc.est.last_vis_ms = 1000;
+    mc.thrust_n = FLIGHT_MASS_KG * 9.81f;
+    for (uint64_t t = 1020; t <= 1120; t += 20) {
+        m = make_msp(t, 0.0f, 6.0f, 0.0f, 3.2f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 950, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    for (uint64_t t = 1140; t <= 1220; t += 20) {
+        m = make_msp(t, 0.0f, 6.0f, 0.0f, 3.2f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 330, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.height_m > 0.75f && mc.height_m < 1.15f && mc.est.terrain_offset_m > 0.45f);
+    for (uint64_t t = 1240; t <= 1320; t += 20) {
+        m = make_msp(t, 0.0f, 6.0f, 0.0f, 3.2f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 950, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    assert(mc.height_m > 0.75f && mc.height_m < 1.15f && mc.est.terrain_offset_m < 0.05f);
+
+    /* 15b. Raised takeoff step-off: drifting off a 0.44 m bench (tof 260->700 mm with offset=0)
+     *      must re-anchor arena_z_m to the real floor (~0.70 m) instead of trapping -0.44 m! */
+    mission_reset(&mc, &fcfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 0.26f);
+    mc.state = MISSION_TAKEOFF;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.thrust_n = FLIGHT_MASS_KG * 9.81f;
+    for (uint64_t t = 1020; t <= 1080; t += 20) {
+        m = make_msp(t, 0.0f, 0.0f, 0.0f, 3.5f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+        s = make_mtf(t, 260, 90);
+        assert(mission_step(&mc, t, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    }
+    m = make_msp(1100, 0.0f, 0.0f, 0.0f, 3.5f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1100, 700, 90);
+    assert(mission_step(&mc, 1100, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.height_m > 0.62f && mc.est.terrain_offset_m == 0.0f);
+
+    /* 16. Turtle flip pulse must exceed the ~140 ms DShot reversal dead-time and drive >=70% stick */
+    assert(cfg.turtle_pulse_ms >= 600 && cfg.turtle_stick_deflection >= 0.70f);
+
+    /* 17. Distance-weighted aim altitude: at far range (3.8 m), noisy low vis_z (0.65 m)
+     *     must NOT pull height_target_m down; at close/terminal range (0.48 m), converged
+     *     target_pos_m[2] (0.86 m) must be retained without snapping back to cfg_z (1.05 m). */
+    mission_reset(&mc, &fcfg);
+    strike_estimator_start_session(&mc.est, 0.0f, 1.00f);
+    mc.state = MISSION_APPROACH;
+    mc.state_entered_ms = 1000;
+    mc.last_step_ms = 1000;
+    mc.est.target_init = 1;
+    mc.est.target_locked = 1;
+    mc.est.lock_score = 4.0f;
+    mc.est.last_vis_ms = 1000;
+    mc.est.target_pos_m[0] = 3.80f;
+    mc.est.target_pos_m[2] = 0.65f;
+    mc.est.last_vis_range_m = 3.80f;
+    vis.present = 0; vis.stable = 0; vis.new_frame = 0;
+    m = make_msp(1020, 0.0f, 18.0f, 0.0f, 3.3f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1020, 1000, 90);
+    assert(mission_step(&mc, 1020, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.height_target_m >= 0.98f);
+    mc.est.target_pos_m[0] = 0.48f;
+    mc.est.target_pos_m[2] = 0.86f;
+    mc.est.last_vis_range_m = 0.48f;
+    m = make_msp(1040, 0.0f, 6.0f, 0.0f, 3.3f, 1, 1, 0, 1, 0.0f, 0.0f, 1);
+    s = make_mtf(1040, 860, 90);
+    assert(mission_step(&mc, 1040, &m, &s, 8, 0.0f, &vis, NULL, 0, &out) == 0);
+    assert(mc.height_target_m < 0.95f);
 }
 
 int main(void)

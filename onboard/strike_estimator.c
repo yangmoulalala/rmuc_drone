@@ -161,8 +161,10 @@ void strike_estimator_start_session(StrikeEstimator *est, float launch_yaw_cw_de
     float tf = est->trim_fwd_m_s2 * 0.5f;
     float tl = est->trim_left_m_s2 * 0.5f;
     float cyaw = isfinite(est->cam_yaw_bias_rad) ? clipf(est->cam_yaw_bias_rad, -0.105f, 0.105f) : 0.0f;
+    int floor_mode = est->floor_mode;
     memset(est, 0, sizeof(*est));
     est->initialized = 1;
+    est->floor_mode = floor_mode;
     est->launch_yaw_cw_deg = launch_yaw_cw_deg;
     est->attack_yaw_cw_deg = launch_yaw_cw_deg;
     est->z_launch_m = init_h_m;
@@ -292,16 +294,18 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
         est->last_tof_fused_ms = mtf->range_received_ms;
 
         /* Detect 1.64 m Takeoff Pad Cliff step-off (onto 0.64 m tower ring -> ~1.0 m drop). */
-        if (!est->pad_launched && est->arena_z_m >= 0.16f && est->arena_z_m <= 1.30f &&
+        if (!est->floor_mode && !est->pad_launched && est->arena_z_m >= 0.16f && est->arena_z_m <= 1.30f &&
             raw_h - est->arena_z_m > 0.82f) {
             est->pad_launched = 1;
             est->floor_ground_m = clipf(est->arena_z_m - raw_h, -1.70f, -0.80f);
+            est->terrain_offset_m = 0.0f;
             est->arena_z_m = raw_h; /* Seamless shift to Arena-Floor Z with ZERO vz kick! */
             est->prev_raw_tof_h_m = raw_h;
             est->tof_occluded_since_ms = 0;
         } else {
             /* Reject transient upward Base-pyramid / pedestal bevel ToF occlusions,
-             * but bound rejection to 550 ms and never reject sustained ground contact (<0.16 m). */
+             * and isolate abrupt terrain/obstacle steps into terrain_offset_m so flying
+             * over tables, boxes, or raised edges never corrupts arena_z_m or target_pos_m[2]. */
             float step_dh = (est->prev_raw_tof_h_m > 0.02f) ? (raw_h - est->prev_raw_tof_h_m) : 0.0f;
             float vz_step_est = step_dh / rdt;
             int bevel_step_occluded = near_base_ledge && !ground_contact_override &&
@@ -321,7 +325,27 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                 est->tof_occluded_since_ms = 0;
             }
             if (!occluded) {
-                float z_err = raw_h - est->arena_z_m;
+                float prev_off = est->terrain_offset_m;
+                if (ground_contact_override) {
+                    est->terrain_offset_m = 0.0f;
+                } else if (est->prev_raw_tof_h_m > 0.05f && fabsf(step_dh) > 0.18f &&
+                           fabsf(vz_step_est - est->vz_m_s) > 2.2f) {
+                    /* Keep terrain_offset_m strictly non-negative [0, 1.5] m:
+                     * - Flying OVER an obstacle (step_dh < -0.18 m) raises offset > 0 so arena_z_m stays continuous.
+                     * - Flying OFF that obstacle (step_dh > +0.18 m) cancels offset back to 0.
+                     * - Stepping OFF a raised takeoff surface when offset == 0 must re-anchor arena_z_m
+                     *   to the real lower floor instead of trapping a negative offset! */
+                    if (step_dh > 0.25f && prev_off <= 0.02f) {
+                        est->terrain_offset_m = 0.0f;
+                        est->arena_z_m = clipf(raw_h, 0.02f, 4.20f);
+                        if (est->target_init)
+                            est->target_pos_m[2] = clipf(est->target_pos_m[2] + step_dh, 0.45f, 2.20f);
+                    } else {
+                        est->terrain_offset_m = clipf(prev_off - step_dh, 0.0f, 1.50f);
+                    }
+                }
+                float h_adj = clipf(raw_h + est->terrain_offset_m, 0.02f, 4.20f);
+                float z_err = h_adj - est->arena_z_m;
                 int sharp_step = (step_dh < -0.15f && est->prev_raw_tof_h_m > 0.20f && !ground_contact_override);
                 float az_gain = sharp_step ? 0.22f : (est->prev_raw_tof_h_m < 0.12f || ground_contact_override ? 0.90f : 0.58f);
                 est->arena_z_m = clipf(est->arena_z_m + az_gain * z_err, 0.02f, 4.20f);
@@ -450,12 +474,14 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                             est->flow_lpf_vf += alpf * (meas_vf - est->flow_lpf_vf);
                             est->flow_lpf_vl += alpf * (meas_vl - est->flow_lpf_vl);
                         }
-                        /* Deweight optical-flow velocity during rapid roll/pitch maneuvers
-                         * where gyro-flow scale/delay residual dominates translation. */
-                        float rot_w_f = 1.0f / (1.0f + 1.15f * gyro[1] * gyro[1] +
-                                                0.55f * msp->rates_rad_s[1] * msp->rates_rad_s[1]);
-                        float rot_w_l = 1.0f / (1.0f + 1.15f * gyro[0] * gyro[0] +
-                                                0.55f * msp->rates_rad_s[0] * msp->rates_rad_s[0]);
+                        /* Deweight optical-flow velocity during rapid roll/pitch/yaw maneuvers
+                         * where gyro-flow scale/delay residual and lever-arm (w_z x r_mtf) dominate. */
+                        float wz_now = msp->rates_rad_s[2];
+                        float rot_w_z = 1.0f / (1.0f + 0.12f * wz_now * wz_now);
+                        float rot_w_f = rot_w_z / (1.0f + 1.15f * gyro[1] * gyro[1] +
+                                                   0.55f * msp->rates_rad_s[1] * msp->rates_rad_s[1]);
+                        float rot_w_l = rot_w_z / (1.0f + 1.15f * gyro[0] * gyro[0] +
+                                                   0.55f * msp->rates_rad_s[0] * msp->rates_rad_s[0]);
                         float ef = clipf(est->flow_lpf_vf - est->vel_fwd_m_s, -1.35f, 1.35f);
                         float el = clipf(est->flow_lpf_vl - est->vel_left_m_s, -1.10f, 1.10f);
                         float gain_base = 0.30f + 0.22f * q_norm;
@@ -466,8 +492,9 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
 
                         if (est->arena_z_m > 0.25f && fabsf(msp->rates_rad_s[0]) < 0.85f &&
                             fabsf(msp->rates_rad_s[1]) < 0.85f) {
-                            float ki_f = 1.8f * est->flow_confidence * rot_w_f * fdt;
-                            float ki_l = 1.8f * est->flow_confidence * rot_w_l * fdt;
+                            float trim_wz = 1.0f / (1.0f + 0.35f * wz_now * wz_now);
+                            float ki_f = 1.8f * est->flow_confidence * rot_w_f * trim_wz * fdt;
+                            float ki_l = 1.8f * est->flow_confidence * rot_w_l * trim_wz * fdt;
                             est->trim_fwd_m_s2 = clipf(est->trim_fwd_m_s2 + ki_f * ef, -1.80f, 1.80f);
                             est->trim_left_m_s2 = clipf(est->trim_left_m_s2 + ki_l * el, -1.80f, 1.80f);
                         }
@@ -608,25 +635,31 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
         float z_meas[3] = {
             cam_pos[0] + r_clamped * ray_L[0],
             cam_pos[1] + r_clamped * ray_L[1],
-            clipf(z_meas_raw, 0.45f, 1.65f)
+            clipf(z_meas_raw, 0.45f, 2.20f)
         };
 
         /* Ground-robot armor elevation gate: Base board sits at Z=1.06 m, whereas ground
-         * robot armors sit at Z<=0.40 m; reject unanchored targets below 0.54 m! */
-        int corridor_point_clutter = (lamp_pair == 2 && vis_range_m < 3.35f) ? 1 : 0;
-        if (!est->base_anchored && est->arena_z_m >= 0.35f && r_clamped <= 7.2f &&
-            z_meas_raw < 0.54f && (est->pad_launched || z_meas_raw > -0.25f)) {
-            corridor_point_clutter = 1;
-        }
-        if (lamp_pair == 2 && est->pad_launched && !est->base_anchored) {
-            float glob_ang_deg = fabsf(atan2f(z_meas[1], fmaxf(1.0f, z_meas[0])) * RAD2DEG);
-            if (z_meas[0] < 6.0f || glob_ang_deg > 25.0f)
+         * robot armors sit at Z<=0.40 m. Only apply in RMUC arena modes (never in floor_mode),
+         * and once a lamp_pair==1 target is already initialized, only reject clearly ground-level
+         * detections (<0.36 m) so pitch-down elevation noise never freezes last_vis_ms! */
+        int corridor_point_clutter = 0;
+        if (!est->floor_mode) {
+            corridor_point_clutter = (lamp_pair == 2 && vis_range_m < 3.35f) ? 1 : 0;
+            float z_gate = (!est->target_init || lamp_pair == 2) ? 0.54f : 0.36f;
+            if (!est->base_anchored && est->arena_z_m >= 0.35f && r_clamped <= 7.2f &&
+                z_meas_raw < z_gate && (est->pad_launched || z_meas_raw > -0.25f)) {
                 corridor_point_clutter = 1;
-        }
-        /* Post-anchor gate: once Base is anchored, reject coarse POINT_PAIR > 1.8m from Base! */
-        if (lamp_pair == 2 && est->base_anchored &&
-            hypotf(z_meas[0] - est->target_pos_m[0], z_meas[1] - est->target_pos_m[1]) > 1.8f) {
-            corridor_point_clutter = 1;
+            }
+            if (lamp_pair == 2 && est->pad_launched && !est->base_anchored) {
+                float glob_ang_deg = fabsf(atan2f(z_meas[1], fmaxf(1.0f, z_meas[0])) * RAD2DEG);
+                if (z_meas[0] < 6.0f || glob_ang_deg > 25.0f)
+                    corridor_point_clutter = 1;
+            }
+            /* Post-anchor gate: once Base is anchored, reject coarse POINT_PAIR > 1.8m from Base! */
+            if (lamp_pair == 2 && est->base_anchored &&
+                hypotf(z_meas[0] - est->target_pos_m[0], z_meas[1] - est->target_pos_m[1]) > 1.8f) {
+                corridor_point_clutter = 1;
+            }
         }
 
         if (!corridor_point_clutter) {
@@ -677,7 +710,7 @@ void strike_estimator_step(StrikeEstimator *est, uint64_t now_ms, float dt_s,
                             est->target_pos_m[k] += a_perp * e_perp[k] + a_par * e_par * ray_L[k];
                         if (r_clamped < 0.52f)
                             est->target_pos_m[2] -= a_perp * e_perp[2] + a_par * e_par * ray_L[2];
-                        est->target_pos_m[2] = clipf(est->target_pos_m[2], 0.48f, 1.60f);
+                        est->target_pos_m[2] = clipf(est->target_pos_m[2], 0.48f, 2.20f);
                         /* Euclidean ray-ahead invariant: while target is visible at r_clamped,
                          * ego dead-reckoning scale drift can NEVER overtake target_pos_m! */
                         if (!est->base_anchored) {

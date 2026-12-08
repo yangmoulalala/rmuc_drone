@@ -108,6 +108,7 @@ typedef struct {
     float vis_vel_fwd_m_s;
     float vis_vel_left_m_s;
     float lateral_trim_m_s2;
+    float search_trim_fwd_m_s2;
     float search_trim_left_m_s2;
     float drag_c1_est;
     int flow_valid;

@@ -6,7 +6,7 @@
     "takeoff_altitude": 0.35,
     "aim_altitude": 1.05,
     "approach_speed": 2.65,
-    "search_yaw_rate": 120.0,
+    "search_yaw_rate": 72.0,
     "retreat_dist": 0.82,
     "retreat_speed": 1.65,
     "low_battery": 2.8,

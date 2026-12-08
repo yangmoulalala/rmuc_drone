@@ -30,10 +30,12 @@ typedef struct {
     uint64_t tof_low_since_ms;
     float z_launch_m;
     float floor_ground_m;
+    float terrain_offset_m;    /* Step-isolated surface offset: arena_z ~= raw_tof + terrain_offset_m */
     float arena_z_m;           /* True height above arena floor */
     float vz_m_s;
     float hover_acc_bias_m_s2; /* Online vertical hover accel bias */
     int pad_launched;          /* 1 once >0.78m downward pad cliff is crossed */
+    int floor_mode;            /* 1 in flat-floor test mode: bypass RMUC ground-armor/pad gates */
 
     /* Horizontal state in Launch-Local FLU frame (+X=launch nose, +Y=left) */
     float pos_x_m;
