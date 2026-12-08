@@ -1,14 +1,15 @@
 # 时序 DAgger（主分支）
 
-这是主分支当前部署的策略，训练种子55、round5，身份`hw110_14deg_lamp56_temporal_s55_r5`。`best/`仅保留这一次训练的checkpoint、配置、轮次指标、训练清单、C导出及正式留出证据。checkpoint SHA256为`b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794`。
+主分支当前已升级为**连续撞击（`continuous_impact`）**时序 DAgger 策略，最新训练与导出身份为 `hw110_14deg_lamp56_temporal_s55_cont_r7`（种子 55、round7，基于 `cfg/hardware-current.json` 当前 800×424 标定内参训练），C 权重已安装至 `onboard/policy.h`（同步 `onboard/hardware_config.h` 与 `cfg/current-policy.json`），checkpoint 与导出包位于 `work/s55-continuous-impact/`。
 
-round5按SEL1234/n512选中，验证成功率44.14%。固定测试种子98765/98766/98767，各2048回合、fresh start、完整840步，成功2530/6144（41.18%，测试种子样本标准差0.88个百分点）。这是仿真指标，不是飞行成功率。
+- 连续撞击仿真验证（SEL1234/n512，1.5–15.0 m，12 s）：单次命中率 `hit1=97.07%`、连续撞击率 `hit2=90.63%`、`hit3=74.41%`、场均有效装甲撞击 `3.45` 次、平均命中裕度 `48.0 mm`、平均撞击速度 `1.63 m/s`。
+- 留出多测试种子（98765/98766/98767，各 512 回合，1.5–15.0 m，12 s）：平均 `hit1=95.44%`、`hit2=87.96%`、`hit3=70.64%`、场均 `3.26` 次有效撞击；近距 0.8–3.0 m（seed=98765，n=512）`hit1=98.63%`、`hit2=91.80%`、`hit3=89.65%`、场均 `4.87` 次有效撞击。C 运行时 256 组 golden 基准最大绝对误差 `1.132e-6`。
+- `best/` 按项目约定保留原单次穿越基线 `hw110_14deg_lamp56_temporal_s55_r5`（SHA256 `b9fcdfcc35d3471329c2dd3e851263892220cffe058c376df36b7e3446285794`，测试 2530/6144 = 41.18%）不覆盖。
 
-网络使用42维原始观测、因果多尺度历史、两层192宽tanh网络。s55由s54初始化，在修正灯条几何上重新采集射线教师标签，采用初始水平射线教师、近门1.5 m样本权重8和等价重估固定归一化。共享训练入口为`train.temporal_dagger`，共享观测/网络/仿真实现位于`train/`与`sim/`。原始dataset随旧训练树保存在项目外归档；本best记录不含精确续训所需的dataset和优化器状态。
+网络使用 42 维原始观测、因果多尺度历史（142 维）、两层 192 宽 tanh 网络。连续撞击模式在 `sim/env.py` 中引入 0.36 弹性墙面反弹与撞击角速度扰动，使用 `train/approach_teacher.py` 中的 `ContinuousImpactTeacher`（撞击→受限仰角回退并下沉 0.14 m 保持 14° 上仰相机视场锁定→拉距至 0.90 m 再次冲锋）采集教师标签，共享训练入口为 `train.temporal_dagger`。
 
 ```sh
-.venv/bin/python -m strategies.temporal_dagger.train --cfg cfg/hardware-current.json --init strategies/temporal_dagger/best/policy.pt --out work/temporal-dagger-new --seed 56 --rounds 8 --iters 2000 --envs 256 --teacher-heading ray --near-weight 8 --renormalize
-.venv/bin/python -m tools.diagnose_current_policy --checkpoint strategies/temporal_dagger/best/policy.pt --out work/temporal-dagger-diagnosis.json
+PYTHONPATH=. .venv/bin/python -m strategies.temporal_dagger.train --cfg cfg/hardware-current.json --init strategies/temporal_dagger/best/policy.pt --out work/s55-continuous-impact --seed 55 --rounds 8 --iters 2500 --envs 192 --teacher-heading continuous_impact --objective continuous_impact --near-weight 6 --near-d 1.5 --renormalize
 ```
 
-三个目录分别代表三个控制方案。主分支DAgger和PPO共享时序网络表示；PPO使用独立的策略梯度更新。视觉惯性方案在s56网络上添加状态估计和几何控制。
+三个目录分别代表三个控制方案。主分支 DAgger 和 PPO 共享时序网络表示；PPO 使用独立的策略梯度更新。视觉惯性方案在 s56 网络上添加状态估计和几何控制。

@@ -132,8 +132,16 @@ class Gate:
 
 @dataclass
 class Task:
-    objective: str = 'gap'        # 'impact': body-centre error at target plane
+    objective: str = 'gap'        # 'gap', 'impact', or 'continuous_impact'
     impact_tolerance: float = 0.020  # m; user confirmed 2026-11-13
+    impact_restitution: float = 0.36  # horizontal wall bounce restitution (matches rmuc2027_sim)
+    impact_min_speed: float = 0.35    # m/s minimum normal speed to count as impact
+    impact_cooldown_s: float = 0.35   # s minimum interval between counted impacts
+    retreat_dist: float = 0.90        # m standoff distance for continuous re-strike
+    retreat_speed: float = 1.65       # m/s target retreat speed
+    retreat_z_offset: float = -0.14   # m vertical offset during retreat (keeps target in 14 deg camera FoV)
+    continuous_max_dist: float = 18.0 # m out-of-bounds radius in continuous_impact
+    continuous_wall_half_extent: float = 0.65  # m solid base wall half-extent around armor plate
     d_min: float = 1.5             # m, closest sampled start distance
     d_max: float = 15.0            # m
     cone_deg: float = 22.0         # half angle of the start "funnel"
@@ -254,7 +262,7 @@ def load(path: str) -> Params:
         raise ValueError('body.collision_box_side must be positive or null')
     if p.task.thrust_estimator not in ('legacy', 'imu'):
         raise ValueError('unknown thrust estimator')
-    if p.task.objective not in ('gap', 'impact') or p.task.impact_tolerance <= 0:
+    if p.task.objective not in ('gap', 'impact', 'continuous_impact') or p.task.impact_tolerance <= 0:
         raise ValueError('invalid task objective / impact tolerance')
     if p.cam.observation_contract not in ('legacy', 'lamp'):
         raise ValueError('unknown camera observation contract')

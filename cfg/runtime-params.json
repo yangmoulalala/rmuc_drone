@@ -1,6 +1,6 @@
 {
   "camera_mode": "raw10",
-  "mission_enabled": true,
+  "mission_enabled": false,
   "runtime_params": {
     "hold_altitude": 0.0,
     "takeoff_altitude": 0.35,
@@ -12,7 +12,7 @@
     "low_battery": 2.8,
     "impact_g": 2.0,
     "max_turtle": 3,
-    "use_s55_approach": false,
+    "use_s55_approach": true,
     "route_mode": "floor",
     "target_color": "red"
   }

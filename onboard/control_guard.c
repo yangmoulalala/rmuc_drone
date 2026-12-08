@@ -4,7 +4,8 @@
 
 void target_guard_reset(TargetGuard *s) {memset(s,0,sizeof(*s));}
 
-void target_guard_observe(TargetGuard *s,uint64_t now,int valid,unsigned stable_ms)
+static void target_guard_observe_grace(TargetGuard *s,uint64_t now,int valid,
+                                       unsigned stable_ms,unsigned grace_ms)
 {
     if(s->initialized && (now<s->last_step_ms || now-s->last_step_ms>250)) {
         int latched=s->loss_latched || s->can_coast;
@@ -20,12 +21,17 @@ void target_guard_observe(TargetGuard *s,uint64_t now,int valid,unsigned stable_
         s->valid_streak=0;
         /* Grace requires an actual, successful policy send after acquisition.
          * Never invent a detection or extend the last-valid deadline. */
-        if(!s->can_coast || !s->have_valid || now-s->last_valid_ms>TARGET_LOSS_RECOVERY_MS) {
+        if(!s->can_coast || !s->have_valid || now-s->last_valid_ms>grace_ms) {
             if(s->can_coast)s->loss_latched=1;
             s->acquired=0;s->can_coast=0;
         }
     }
     if(s->loss_latched)s->acquired=0;
+}
+
+void target_guard_observe(TargetGuard *s,uint64_t now,int valid,unsigned stable_ms)
+{
+    target_guard_observe_grace(s,now,valid,stable_ms,TARGET_LOSS_RECOVERY_MS);
 }
 
 void target_guard_rearm(TargetGuard *s)
@@ -37,6 +43,12 @@ void target_guard_rearm(TargetGuard *s)
 void target_guard_observe_frame(TargetGuard *s,uint64_t now,int new_frame,int valid,unsigned stable_ms)
 {
     if(new_frame || !valid)target_guard_observe(s,now,valid,stable_ms);
+}
+
+void target_guard_observe_frame_grace(TargetGuard *s,uint64_t now,int new_frame,
+                                      int valid,unsigned stable_ms,unsigned grace_ms)
+{
+    if(new_frame || !valid)target_guard_observe_grace(s,now,valid,stable_ms,grace_ms);
 }
 
 void target_guard_disengage(TargetGuard *s)

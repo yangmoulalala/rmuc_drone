@@ -122,6 +122,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
 {
     float ray[3]={0,0,0},xy[2]={0,0},jac[2][3]={{0}},w[3],force,dt,ramp,margin;
     const int level_recovery = mode == FLIGHT_SAFETY_LEVEL_RECOVERY;
+    const int continuous_strike = mode == FLIGHT_SAFETY_CONTINUOUS_STRIKE;
     const int no_visual_target = mode != FLIGHT_SAFETY_VISION;
     if(!isfinite(lamp))return -1;
     for(int i=0;i<4;++i)if(!isfinite(proposed[i]))return -1;
@@ -135,26 +136,27 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     float norm=g[0]*g[0]+g[1]*g[1]+g[2]*g[2];
     if(fabsf(norm-1)>0.02f)return -1;
     force=(clip(proposed[0],-1,1)+1)*.5f*FLIGHT_MAX_THRUST_N;
-    const float tilt_limit = (mode == FLIGHT_SAFETY_VISION) ? SAFETY_VISION_TILT_LIMIT : SAFETY_TILT_LIMIT;
+    const float tilt_limit = (mode == FLIGHT_SAFETY_VISION || continuous_strike) ? SAFETY_VISION_TILT_LIMIT : SAFETY_TILT_LIMIT;
     for(int i=0;i<3;++i) {
         float desired=level_recovery?(i==0?3*g[1]-.3f*rates[0]:
                          i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
         float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
-            (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) : SAFETY_RATE_LIMIT;
-        float limit=(level_recovery || mode==FLIGHT_SAFETY_POSITION_HOLD)?
+            (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) :
+            (continuous_strike ? (i==2 ? 1.4f : 2.2f) : SAFETY_RATE_LIMIT);
+        float limit=(level_recovery || mode==FLIGHT_SAFETY_POSITION_HOLD || continuous_strike)?
                     max_rate:(0.25f+(max_rate-0.25f)*ramp);
         w[i]=clip(desired,-limit,limit);
-        /* Keep fast 60 rad/s^2 slew for position_hold (no phase lag); preserve the
-         * proven Nov-19 3.0 rad/s^2 vision slew that stabilizes s55's raw rate spikes. */
+        /* Keep fast 60 rad/s^2 slew for position_hold (no phase lag); 25 rad/s^2 for
+         * continuous-strike homing/rebound; preserve 3.0 rad/s^2 for legacy vision mode. */
         if(!level_recovery && dt>0.0f) {
-            float slew=mode==FLIGHT_SAFETY_POSITION_HOLD?60.0f:3.0f;
+            float slew=mode==FLIGHT_SAFETY_POSITION_HOLD?60.0f:(continuous_strike?25.0f:3.0f);
             w[i]=clip(w[i],s->previous_rates[i]-slew*dt,s->previous_rates[i]+slew*dt);
         }
     }
     /* A bounded model-based level/tilt-compensated thrust command. It is not
      * an altitude controller: no uncalibrated height/velocity is invented. */
-    /* Range-based height hold must be able to command less than hover thrust. */
-    if(mode!=FLIGHT_SAFETY_POSITION_HOLD && (no_visual_target || ramp<1))
+    /* Range-based height hold and continuous-strike retreat must be able to command below-hover thrust. */
+    if(mode!=FLIGHT_SAFETY_POSITION_HOLD && !continuous_strike && (no_visual_target || ramp<1))
         force=fmaxf(force,FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1));
     if(level_recovery)force=FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1);
     if(!no_visual_target) {

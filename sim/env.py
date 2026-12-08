@@ -253,10 +253,17 @@ class GapEnv:
         if t.thrust_estimator == 'imu':
             self.accel_bias_z = (rnd(n)*2-1)*t.accel_bias
 
+        self.impact_count = torch.zeros(n, device=dev, dtype=dt)
+        self.miss_count = torch.zeros(n, device=dev, dtype=dt)
+        self.last_impact_t = torch.full((n,), -10.0, device=dev, dtype=dt)
+        self.just_impacted = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.just_hit_armor = torch.zeros(n, dtype=torch.bool, device=dev)
+
         self.stat = {k: torch.zeros(n, device=dev, dtype=dt) for k in
                      ("success", "collision", "miss", "timeout", "margin",
                       "margin_hit", "v_gate", "t_term", "thrust_commands",
-                      "thrust_local", "thrust_saturated", "rc_sum")}
+                      "thrust_local", "thrust_saturated", "rc_sum",
+                      "impacts", "miss_impacts", "v_impact", "oob")}
         return self._obs()
 
     # ------------------------------------------------------------------
@@ -318,7 +325,63 @@ class GapEnv:
         self.a_norm_prev = a_norm
         self._update_k_hat()
 
+        self.just_impacted = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.just_hit_armor = torch.zeros(n, dtype=torch.bool, device=dev)
+        cont_valid_hit = torch.zeros(n, dtype=torch.bool, device=dev)
+        cont_miss_hit = torch.zeros(n, dtype=torch.bool, device=dev)
+        cont_vn = torch.zeros(n, device=dev, dtype=dt)
+        cont_margin_c = torch.zeros(n, device=dev, dtype=dt)
+        if t.objective == 'continuous_impact':
+            n_G = self.R_G[:, :, 0]
+            contact_d = b.half_span
+            d_raw = self._signed_dist(self.s.p, self.p_G, self.R_G)
+            rel_now = self.s.p - self.p_G
+            eu_now = (rel_now * self.R_G[:, :, 1]).sum(-1)
+            ev_now = (rel_now * self.R_G[:, :, 2]).sum(-1)
+            at_wall = ((d_raw <= contact_d) & (self.d_prev > contact_d - 0.15)
+                       & (eu_now.abs() <= t.continuous_wall_half_extent)
+                       & (ev_now.abs() <= t.continuous_wall_half_extent)
+                       & (~self.done))
+            cont_vn = (self.s.v * n_G).sum(-1)
+            is_impact = at_wall & (cont_vn < -t.impact_min_speed)
+            alpha_c = ((self.d_prev - contact_d) / (self.d_prev - d_raw).clamp_min(1e-6)).clamp(0.0, 1.0)
+            p_contact = self.p_prev + alpha_c.unsqueeze(-1) * (self.s.p - self.p_prev)
+            rel_c = p_contact - self.p_G
+            eu_c = (rel_c * self.R_G[:, :, 1]).sum(-1)
+            ev_c = (rel_c * self.R_G[:, :, 2]).sum(-1)
+            board_w = self.p.cam.target_width if self.p.cam.target_width is not None else self.p.gate.width
+            board_h = self.p.cam.target_height if self.p.cam.target_height is not None else self.p.gate.height
+            cont_margin_c = torch.minimum(board_w * 0.5 - eu_c.abs(), board_h * 0.5 - ev_c.abs())
+            if bool(at_wall.any()):
+                push_d = (contact_d + 0.002 - d_raw).clamp_min(0.0)
+                p_bounced = self.s.p + (at_wall.to(dt) * push_d).unsqueeze(-1) * n_G
+                v_bounced = self.s.v - (at_wall.to(dt) * (1.0 + t.impact_restitution)
+                                        * cont_vn.clamp_max(0.0)).unsqueeze(-1) * n_G
+                dw_x = (torch.randn(n, device=dev, dtype=dt) * 1.5).clamp(-4.5, 4.5)
+                dw_y = (-1.8 + torch.randn(n, device=dev, dtype=dt) * 1.2).clamp(-5.5, 3.5)
+                dw_z = (torch.randn(n, device=dev, dtype=dt) * 1.0).clamp(-3.5, 3.5)
+                w_bounced = torch.where(is_impact.unsqueeze(-1),
+                                        self.s.w + torch.stack((dw_x, dw_y, dw_z), -1), self.s.w)
+                self.s = State(p_bounced, v_bounced, self.s.q, w_bounced, self.s.T)
+            can_count = (self.t - self.last_impact_t) >= t.impact_cooldown_s
+            cont_valid_hit = is_impact & can_count & (cont_margin_c >= 0.0)
+            cont_miss_hit = is_impact & can_count & (cont_margin_c < 0.0)
+            self.impact_count = self.impact_count + cont_valid_hit.to(dt)
+            self.miss_count = self.miss_count + cont_miss_hit.to(dt)
+            self.last_impact_t = torch.where(is_impact & can_count, self.t, self.last_impact_t)
+            self.just_impacted = is_impact
+            self.just_hit_armor = cont_valid_hit
+
         feat = self.perc.observe(self.s.p, self.s.q, self.p_G, self.R_G, noise=True)
+        if t.objective == 'continuous_impact':
+            # Real lamp detector clips/loses lock closer than ~0.28 m; mirror this
+            # close-range blind zone during training so S55 aims dead-center early.
+            dist_now = (self.s.p - self.p_G).norm(dim=-1)
+            too_close = dist_now < 0.28
+            if bool(too_close.any()):
+                feat = dict(feat)
+                feat["blob_ok"] = feat["blob_ok"] & (~too_close)
+                feat["quad_ok"] = feat["quad_ok"] & (~too_close)
         self.feat = feat
 
         d = self._signed_dist(self.s.p, self.p_G, self.R_G)
@@ -438,46 +501,60 @@ class GapEnv:
         # aircraft that merely got close, and the policy exploited it: park
         # next to the plane, never cross, and never pay the (differentiable)
         # crossing cost.  Crossing outside the aperture IS the collision.
-        success = crossed & (margin >= 0)
-        hit = crossed & (margin < 0)
-        miss = hit if t.objective == 'impact' else torch.zeros_like(success)
-        timeout = ((self.kstep + 1) >= self.horizon) & (~self.done)
-        new_done = (hit | success | timeout) & (~self.done)
+        if t.objective == 'continuous_impact':
+            oob = ((d < -0.5) | ((self.s.p - self.p_G).norm(dim=-1) > t.continuous_max_dist)) & (~self.done)
+            timeout = ((self.kstep + 1) >= self.horizon) & (~self.done)
+            new_done = (timeout | oob) & (~self.done)
+            success = cont_valid_hit
+            hit = cont_miss_hit
+            miss = cont_miss_hit
+            c["term"] = new_done.to(dt) * oob.to(dt) * t.coll_penalty
+            c["prog"] = t.w_prog * (d - self.d_prev)
+            ONE_SHOT = ("cross", "term", "prog")
+            cost = (sum(v for k_, v in c.items() if k_ not in ONE_SHOT) * b.dt_ctrl
+                    + sum(c[k_] for k_ in ONE_SHOT))
+            self.done = self.done | new_done
 
-        # Collision penalty, SMOOTHED in the crossing margin.  A boolean
-        # `hit * coll_penalty` has zero pathwise gradient, so BPTT never sees
-        # the collision probability rise: fine-tuning the DAgger policy
-        # (79.7% sel) traded accuracy for speed (tgo/time do have gradients)
-        # and fell to 7% within 75 iters, although its true expected cost was
-        # far worse (6-11 m: 48.9 -> 76.4, tools/costbreak.py).  A sigmoid of
-        # width coll_soft has the same value for |margin| >> coll_soft and a
-        # gradient of coll_penalty/(4*coll_soft) per metre at margin 0.
-        # The REPORTED outcome (success/hit) stays the exact boolean.
-        cross_new = (crossed & ~self.done).to(dt)
-        soft = getattr(t, "coll_soft", 0.0)
-        if soft > 0:
-            p_hit = torch.sigmoid(-margin / soft)
+            self.stat["impacts"] += cont_valid_hit.to(dt)
+            self.stat["miss_impacts"] += cont_miss_hit.to(dt)
+            self.stat["v_impact"] += cont_valid_hit.to(dt) * (-cont_vn).detach()
+            self.stat["margin"] += cont_valid_hit.to(dt) * cont_margin_c.detach()
+            self.stat["oob"] += (oob & new_done).to(dt)
+            self.stat["timeout"] += (timeout & ~oob & new_done).to(dt)
+            self.stat["success"] += ((self.impact_count >= 2) & new_done).to(dt)
+            self.stat["miss"] += ((self.impact_count == 0) & new_done).to(dt)
         else:
-            p_hit = (margin < 0).to(dt)
-        c["term"] = (cross_new * p_hit * t.coll_penalty
-                     + new_done.to(dt) * timeout.to(dt) * t.timeout_penalty)
-        # dense progress term (potential based; w_prog=0 by default)
-        c["prog"] = t.w_prog * (d - self.d_prev)
-        # rate terms are per second -> * dt; one-shot terms are added as is
-        ONE_SHOT = ("cross", "term", "prog")
-        cost = (sum(v for k_, v in c.items() if k_ not in ONE_SHOT) * b.dt_ctrl
-                + sum(c[k_] for k_ in ONE_SHOT))
-        self.done = self.done | new_done
+            success = crossed & (margin >= 0)
+            hit = crossed & (margin < 0)
+            miss = hit if t.objective == 'impact' else torch.zeros_like(success)
+            timeout = ((self.kstep + 1) >= self.horizon) & (~self.done)
+            new_done = (hit | success | timeout) & (~self.done)
 
-        self.stat["success"] += (success & new_done).to(dt)
-        if t.objective != 'impact':
-            self.stat["collision"] += (hit & new_done).to(dt)
-        self.stat["miss"] += (miss & new_done).to(dt)
-        self.stat["timeout"] += (timeout & new_done).to(dt)
-        self.stat["margin"] += (success & new_done).to(dt) * margin.detach()
-        self.stat["margin_hit"] += (hit & new_done).to(dt) * margin.detach()
-        self.stat["v_gate"] += (crossed & new_done).to(dt) * speed.detach()
-        self.stat["t_term"] += (crossed & new_done).to(dt) * self.t.detach()
+            cross_new = (crossed & ~self.done).to(dt)
+            soft = getattr(t, "coll_soft", 0.0)
+            if soft > 0:
+                p_hit = torch.sigmoid(-margin / soft)
+            else:
+                p_hit = (margin < 0).to(dt)
+            c["term"] = (cross_new * p_hit * t.coll_penalty
+                         + new_done.to(dt) * timeout.to(dt) * t.timeout_penalty)
+            # dense progress term (potential based; w_prog=0 by default)
+            c["prog"] = t.w_prog * (d - self.d_prev)
+            # rate terms are per second -> * dt; one-shot terms are added as is
+            ONE_SHOT = ("cross", "term", "prog")
+            cost = (sum(v for k_, v in c.items() if k_ not in ONE_SHOT) * b.dt_ctrl
+                    + sum(c[k_] for k_ in ONE_SHOT))
+            self.done = self.done | new_done
+
+            self.stat["success"] += (success & new_done).to(dt)
+            if t.objective != 'impact':
+                self.stat["collision"] += (hit & new_done).to(dt)
+            self.stat["miss"] += (miss & new_done).to(dt)
+            self.stat["timeout"] += (timeout & new_done).to(dt)
+            self.stat["margin"] += (success & new_done).to(dt) * margin.detach()
+            self.stat["margin_hit"] += (hit & new_done).to(dt) * margin.detach()
+            self.stat["v_gate"] += (crossed & new_done).to(dt) * speed.detach()
+            self.stat["t_term"] += (crossed & new_done).to(dt) * self.t.detach()
 
         self.p_prev = self.s.p
         self.d_prev = d
@@ -503,7 +580,8 @@ class GapEnv:
                      "a_hist", "age", "done", "t", "kstep", "prev_uv", "prev_logr",
                      "o_prev", "o_dot_state", "d_prev", "delay_extra", "informed",
                      "k_hat", "v_prev_k", "sensor_gain", "predicted_thrust", "accel_bias_z",
-                     "command_queue", "obs_timeline", "action_timeline")
+                     "command_queue", "obs_timeline", "action_timeline",
+                     "impact_count", "miss_count", "last_impact_t", "just_impacted", "just_hit_armor")
 
     def _delayed_commands(self):
         b = self.p.body
@@ -713,6 +791,10 @@ class GapEnv:
 
     def _margins(self):
         b = self.p.body
+        if self.p.task.objective == 'continuous_impact':
+            bw = self.p.cam.target_width if self.p.cam.target_width is not None else self.p.gate.width
+            bh = self.p.cam.target_height if self.p.cam.target_height is not None else self.p.gate.height
+            return (bw / 2, bh / 2, self.p.gate.bar / 2 + 0.05)
         if self.p.task.objective == 'impact':
             r = self.p.task.impact_tolerance
             return (min(r,self.p.gate.width/2),min(r,self.p.gate.height/2),self.p.gate.bar/2+.05)
@@ -741,6 +823,13 @@ class GapEnv:
         (+-15 mm): every yaw fits, but each degree costs ~0.23 mm of margin.
         """
         b = self.p.body
+        if self.p.task.objective == 'continuous_impact':
+            rel = p - self.p_G
+            eu = (rel * R_G[:, :, 1]).sum(-1)
+            ev = (rel * R_G[:, :, 2]).sum(-1)
+            bw = self.p.cam.target_width if self.p.cam.target_width is not None else self.p.gate.width
+            bh = self.p.cam.target_height if self.p.cam.target_height is not None else self.p.gate.height
+            return eu, ev, torch.minimum(bw / 2 - eu.abs(), bh / 2 - ev.abs())
         if self.p.task.objective == 'impact':
             # Intentional point targeting: no fictitious gate-frame penalty.
             # Reference is the body centre, not a rotor or first contact point.

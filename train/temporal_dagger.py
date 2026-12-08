@@ -13,17 +13,23 @@ from sim.params import load
 from train.evaluation import evaluate
 from train.dagger import BANDS, train
 from train.temporal_policy import TemporalPolicy, HISTORY_INDICES, HISTORY_DELAYS
-from train.approach_teacher import RayApproachTeacher, renormalize_policy
+from train.approach_teacher import ContinuousImpactTeacher, RayApproachTeacher, renormalize_policy
 
 
 @torch.no_grad()
 def collect(p, pol, n, seed, teacher=False, teacher_heading='gate'):
     xs, ys = [], []
-    for i, (lo, hi) in enumerate(BANDS):
+    bands = ((0.8, 3.0), (3.0, 6.0), (6.0, 11.0), (11.0, 15.0)) if teacher_heading == 'continuous_impact' else BANDS
+    for i, (lo, hi) in enumerate(bands):
         torch.manual_seed(seed+i*101)
         env = GapEnv(p, 'cuda')
         obs = env.reset(n*(3 if i == 0 else 1), d_min=lo, d_max=hi, informed_p=0.)
-        labeler = RayApproachTeacher(env) if teacher_heading == 'ray' else expert_action
+        if teacher_heading == 'continuous_impact':
+            labeler = ContinuousImpactTeacher(env)
+        elif teacher_heading == 'ray':
+            labeler = RayApproachTeacher(env)
+        else:
+            labeler = expert_action
         pol.reset_history()
         pol.history_period_s = p.body.dt_ctrl
         alive = torch.ones(len(obs), dtype=torch.bool, device=obs.device)
@@ -48,8 +54,10 @@ def main():
     ap.add_argument('--iters', type=int, default=2000)
     ap.add_argument('--envs', type=int, default=384)
     ap.add_argument('--resume', action='store_true')
-    ap.add_argument('--teacher-heading', choices=('gate', 'ray'), default='gate',
-                    help='Privileged label reference; ray avoids the hidden gate-normal yaw target')
+    ap.add_argument('--teacher-heading', choices=('gate', 'ray', 'continuous_impact'), default='gate',
+                    help='Privileged label reference; ray avoids hidden gate-normal; continuous_impact cycles strike+retreat')
+    ap.add_argument('--objective', choices=('gap', 'impact', 'continuous_impact'), default=None,
+                    help='Optional override for task.objective')
     ap.add_argument('--near-weight', type=float, default=4.)
     ap.add_argument('--near-d', type=float, default=1.5)
     ap.add_argument('--lr', type=float, default=.0003)
@@ -58,7 +66,10 @@ def main():
                     help='Refit fixed input scales on new data, preserving the warm-start function')
     args = ap.parse_args()
     torch.set_num_threads(4); torch.manual_seed(args.seed)
-    p = load(args.cfg); effective = dataclasses.asdict(p)
+    p = load(args.cfg)
+    if args.objective is not None:
+        p.task.objective = args.objective
+    effective = dataclasses.asdict(p)
     recipe = dict(teacher_heading=args.teacher_heading, near_weight=args.near_weight,
                   near_d=args.near_d, lr=args.lr, max_data=args.max_data,
                   renormalize=args.renormalize)
@@ -108,7 +119,10 @@ def main():
             X, Y = torch.cat((X,x)), torch.cat((Y,y))
         if len(X) > args.max_data:
             idx = torch.randperm(len(X), device='cuda')[:args.max_data]; X,Y = X[idx],Y[idx]
-        W = torch.where((X[:,9] < math.log(args.near_d)) & (X[:,8] > .5), args.near_weight, 1.)
+        if args.teacher_heading == 'continuous_impact':
+            W = torch.where(X[:, 9] < math.log(args.near_d), args.near_weight, 1.)
+        else:
+            W = torch.where((X[:,9] < math.log(args.near_d)) & (X[:,8] > .5), args.near_weight, 1.)
         print(f'round {r} samples={len(X)}', flush=True)
         train(pol, X, Y, args.iters, args.lr, 4096, 'cuda', W=W)
         pol.eval()

@@ -660,6 +660,12 @@ int main(int argc, char **argv)
     float aligned_uv[2]={0,0},aligned_gravity[3]={0,0,-1},safe_action[4]={-1,0,0,0};
     int alignment_valid=0;
     float last_vision_range_m=30.0f;
+    float last_valid_uv[2]={0,0};
+    int s55_retreat_active=0;
+    uint64_t s55_retreat_start_ms=0,s55_last_impact_ms=0,s55_last_hold_ms=0;
+    float s55_retreat_traveled_m=0.0f,s55_retreat_yaw_deg=0.0f;
+    float s55_attack_yaw_deg=0.0f,s55_retreat_height_m=0.96f;
+    int s55_attack_yaw_valid=0;
     TargetGuard target_guard;
     int last_control_session=-1;
     CameraModel camera_model;
@@ -1208,6 +1214,8 @@ int main(int argc, char **argv)
                 position_hold_reset(&position_hold);
                 position_hold_failed=0;
                 last_vision_range_m=30.0f;
+                s55_retreat_active=0;s55_retreat_start_ms=0;s55_last_impact_ms=0;
+                s55_last_hold_ms=0;s55_retreat_traveled_m=0.0f;s55_attack_yaw_valid=0;
                 memset(&hold_switch,0,sizeof(hold_switch));
             }
             if((session&3)!=(last_control_session&3))memset(&handoff,0,sizeof(handoff));
@@ -1239,8 +1247,17 @@ int main(int argc, char **argv)
             const char *visual_reason=control_visual_block_reason(
                 detection.valid && !camera_geometry_valid,policy_valid,alignment_valid,capture_fresh);
             const int target_present=!visual_reason && target_guard.current_valid;
-            if(target_present && camera_geometry_valid && isfinite(z_est) && z_est>0.05f && z_est<10.0f)
+            if(target_present && camera_geometry_valid && isfinite(z_est) && z_est>0.05f && z_est<10.0f) {
                 last_vision_range_m=z_est;
+                last_valid_uv[0]=aligned_uv[0];last_valid_uv[1]=aligned_uv[1];
+                if(!s55_attack_yaw_valid && z_est>=1.20f) {
+                    float bearing_deg=atanf(aligned_uv[0]*0.85408138f)*57.2957795f;
+                    s55_attack_yaw_deg=msp.yaw_deg+bearing_deg;
+                    while(s55_attack_yaw_deg>180.0f)s55_attack_yaw_deg-=360.0f;
+                    while(s55_attack_yaw_deg<-180.0f)s55_attack_yaw_deg+=360.0f;
+                    s55_attack_yaw_valid=1;
+                }
+            }
             const int target_stable=new_frame && target_present && target_guard.valid_streak>=5 &&
                 hold_now_ms-target_guard.valid_since_ms>=(opt.raw10?160:0) &&
                 !position_hold.range_fault;
@@ -1263,12 +1280,63 @@ int main(int argc, char **argv)
              * 30-50 cm in front of the armor plate (350+100=450 ms < 500 ms grace). */
             const long long vision_loss_ms=target_guard_loss_ms(&target_guard,hold_now_ms);
             const int close_coast_ms=(last_vision_range_m<=1.25f)?450:350;
-            const int hold_target_present=target_present ||
-                (target_guard_coasting(&target_guard) && vision_loss_ms>=0 && vision_loss_ms<close_coast_ms);
-            int hold_request=position_hold_select(&hold_switch,hold_now_ms,hold_eligible,
+            /* Continuous-strike supervisor for s55_hold (matches full_sim_bridge.c). */
+            if(hold_eligible && !s55_retreat_active &&
+               (target_guard.acquired || target_guard_coasting(&target_guard)) &&
+               hold_now_ms>=s55_last_impact_ms+650) {
+                float lin_mag_g=0.0f,fwd_dec_g=0.0f;
+                if(msp.mission_supported) {
+                    lin_mag_g=msp.mission_impact_peak_g;
+                    fwd_dec_g=msp.mission_forward_decel_peak_g;
+                } else if(msp.accel_valid) {
+                    float lx=msp.accel_body_g[0]+gravity[0];
+                    float ly=msp.accel_body_g[1]+gravity[1];
+                    float lz=msp.accel_body_g[2]+gravity[2];
+                    lin_mag_g=sqrtf(lx*lx+ly*ly+lz*lz);
+                    fwd_dec_g=fmaxf(0.0f,-lx);
+                }
+                const float impact_thresh=fminf(1.05f,fmaxf(0.85f,mission_ctrl.cfg.impact_fwd_decel_g*0.55f));
+                const float g_tilt_cos=-gravity[2];
+                const float g_gyro_norm=sqrtf(rates[0]*rates[0]+rates[1]*rates[1]+rates[2]*rates[2]);
+                const int impact_kick=(g_tilt_cos<0.78f || g_gyro_norm>5.5f);
+                const int impact_hit=(fwd_dec_g>=impact_thresh || lin_mag_g>=1.75f || impact_kick);
+                const int close_miss=(last_vision_range_m<=1.25f &&
+                                      target_guard_coasting(&target_guard) &&
+                                      vision_loss_ms>=380);
+                if(impact_hit || close_miss) {
+                    s55_retreat_active=1;
+                    s55_retreat_start_ms=hold_now_ms;
+                    s55_last_impact_ms=hold_now_ms;
+                    s55_retreat_traveled_m=0.0f;
+                    s55_retreat_yaw_deg=s55_attack_yaw_valid?s55_attack_yaw_deg:msp.yaw_deg;
+                    float z_aim=(mission_ctrl.cfg.aim_altitude_m>=0.30f)?mission_ctrl.cfg.aim_altitude_m:
+                                ((opt.hold_altitude_m>=0.25f)?opt.hold_altitude_m:1.00f);
+                    s55_retreat_height_m=fminf(2.0f,fmaxf(0.45f,z_aim-0.04f));
+                    target_guard_disengage(&target_guard);
+                    flight_policy_reset(&flight_policy);
+                }
+            }
+            if(s55_retreat_active) {
+                const uint64_t ret_elapsed=(hold_now_ms>=s55_retreat_start_ms)?(hold_now_ms-s55_retreat_start_ms):0;
+                const float ret_target=fminf(1.60f,fmaxf(0.92f,mission_ctrl.cfg.hit_retreat_dist_m));
+                const int dist_reached=(target_present && camera_geometry_valid && isfinite(z_est) && z_est>=ret_target) ||
+                                       (s55_retreat_traveled_m>=ret_target*1.15f);
+                if(!hold_eligible ||
+                   (ret_elapsed>=320 && dist_reached && target_present && fabsf(aligned_uv[0])<=0.16f) ||
+                   ret_elapsed>=3400) {
+                    s55_retreat_active=0;
+                    if(hold_eligible) {
+                        target_guard_rearm(&target_guard);
+                        flight_policy_reset(&flight_policy);
+                    }
+                }
+            }
+            const int hold_target_present=!s55_retreat_active && (target_present ||
+                (target_guard_coasting(&target_guard) && vision_loss_ms>=0 && vision_loss_ms<close_coast_ms));
+            int hold_request=s55_retreat_active?1:position_hold_select(&hold_switch,hold_now_ms,hold_eligible,
                 hold_target_present,target_stable,
                 hold_height_ready,position_hold.active);
-            if((!hold_eligible || target_stable) && !handoff.released) {
+            if((!hold_eligible || (target_stable && !s55_retreat_active)) && !handoff.released) {
                 position_hold_reset(&position_hold);
                 position_hold_failed=0;
             }
@@ -1295,26 +1363,115 @@ int main(int argc, char **argv)
                 flight_safety_reset(&safety);
             int visual_wait_leveling=0;
             if (hold_eligible && hold_request==1) {
-                int was_hold_active = position_hold.active;
-                if (!position_hold_step_prefiltered(&position_hold,&hold_prefilter,&mtf_sample,
-                                                    monotonic_ms(),&msp,opt.mtf_alignment,
-                                                    opt.mtf_rotation_deg,hold_rates)) {
-                    if (!was_hold_active && position_hold.active &&
-                        !position_hold.landing_active && opt.hold_altitude_m >= 0.25f)
-                        position_hold.height_target_m = opt.hold_altitude_m;
-                    if(camera_fault_latched)
-                        position_hold_request_landing(&position_hold,hold_now_ms,"camera_fault_landing");
-                    hold_action[0]=2.0f*position_hold.thrust_n/FLIGHT_MAX_THRUST_N-1.0f;
-                    for(int axis=0;axis<3;++axis)
-                        hold_action[axis+1]=hold_rates[axis]/FLIGHT_MAX_RATE_RAD_S;
+                float hold_dt=(s55_last_hold_ms && hold_now_ms>s55_last_hold_ms && hold_now_ms-s55_last_hold_ms<=100)?
+                              (hold_now_ms-s55_last_hold_ms)*0.001f:0.0142857f;
+                s55_last_hold_ms=hold_now_ms;
+                const uint64_t ret_elapsed_ms=(s55_retreat_active && hold_now_ms>=s55_retreat_start_ms)?
+                                              (hold_now_ms-s55_retreat_start_ms):0;
+                const float tilt_cos=fminf(1.0f,fmaxf(-1.0f,-gravity[2]));
+                const float gyro_norm=sqrtf(rates[0]*rates[0]+rates[1]*rates[1]+rates[2]*rates[2]);
+                const int retreat_stabilizing=s55_retreat_active &&
+                    (ret_elapsed_ms<220 || tilt_cos<0.90f || gyro_norm>2.8f || !hold_height_ready);
+                if(retreat_stabilizing) {
+                    float pitch_now=asinf(fminf(0.95f,fmaxf(-0.95f,gravity[0])));
+                    float roll_now=asinf(fminf(0.95f,fmaxf(-0.95f,-gravity[1])));
+                    float tp=(tilt_cos>=0.88f)?-0.24f:0.0f;
+                    float r_rate=fminf(2.4f,fmaxf(-2.4f,4.2f*(0.0f-roll_now)-0.18f*rates[0]));
+                    float p_rate=fminf(2.4f,fmaxf(-2.4f,4.2f*(tp-pitch_now)-0.18f*rates[1]));
+                    float y_err=s55_retreat_yaw_deg-msp.yaw_deg;
+                    while(y_err>180.0f)y_err-=360.0f;
+                    while(y_err<-180.0f)y_err+=360.0f;
+                    float y_rate=fminf(1.8f,fmaxf(-1.8f,-2.2f*y_err*0.0174532925f-0.25f*rates[2]));
+                    float f_hov=0.97f*FLIGHT_MASS_KG*9.81f/fmaxf(0.65f,tilt_cos);
+                    s55_retreat_traveled_m+=0.90f*hold_dt;
+                    float rec_action[4]={
+                        fminf(1.0f,fmaxf(-1.0f,2.0f*f_hov/FLIGHT_MAX_THRUST_N-1.0f)),
+                        r_rate/FLIGHT_MAX_RATE_RAD_S,
+                        p_rate/FLIGHT_MAX_RATE_RAD_S,
+                        y_rate/FLIGHT_MAX_RATE_RAD_S
+                    };
                     const float no_target[2]={0,0};
-                    if (!flight_safety_apply(&safety,monotonic_ms(),gravity,rates,
-                            no_target,0,FLIGHT_SAFETY_POSITION_HOLD,
-                            hold_action,safe_action) &&
-                        !flight_map_action(&msp_map,safe_action,semantic,mapped_action)) {
+                    if(tilt_cos>0.50f &&
+                       !flight_safety_apply(&safety,hold_now_ms,gravity,rates,no_target,0,
+                                            FLIGHT_SAFETY_POSITION_HOLD,rec_action,safe_action) &&
+                       !flight_map_action(&msp_map,safe_action,semantic,mapped_action)) {
                         position_hold_command=1;
-                    } else {hold_switch.failed=1;position_hold.reason="safety_or_mapping";}
-                } else hold_switch.failed=1;
+                    } else if(!flight_map_action(&msp_map,rec_action,semantic,mapped_action)) {
+                        memcpy(safe_action,rec_action,sizeof(safe_action));
+                        position_hold_command=1;
+                    }
+                    position_hold_reset(&position_hold);
+                } else {
+                    if(s55_retreat_active && position_hold.active && !position_hold.landing_active && !position_hold.range_fault) {
+                        const float base_yaw=s55_attack_yaw_valid?s55_attack_yaw_deg:s55_retreat_yaw_deg;
+                        float lateral_bias=0.0f;
+                        if(target_present) {
+                            float bearing_deg=atanf(aligned_uv[0]*0.85408138f)*57.2957795f;
+                            float diff=(msp.yaw_deg+bearing_deg)-base_yaw;
+                            while(diff>180.0f)diff-=360.0f;
+                            while(diff<-180.0f)diff+=360.0f;
+                            lateral_bias=fminf(0.75f,fmaxf(-0.75f,diff*0.0174532925f*2.4f));
+                            diff=fminf(26.0f,fmaxf(-26.0f,diff));
+                            position_hold.yaw_hold_deg=base_yaw+diff;
+                        } else if(ret_elapsed_ms>=420) {
+                            float dir=(last_valid_uv[0]>=0.0f)?1.0f:-1.0f;
+                            float phase=(float)(ret_elapsed_ms-420)*0.0052f;
+                            position_hold.yaw_hold_deg=base_yaw+dir*42.0f*sinf(phase);
+                        } else {
+                            position_hold.yaw_hold_deg=base_yaw;
+                        }
+                        while(position_hold.yaw_hold_deg>180.0f)position_hold.yaw_hold_deg-=360.0f;
+                        while(position_hold.yaw_hold_deg<-180.0f)position_hold.yaw_hold_deg+=360.0f;
+                        position_hold.height_target_m=s55_retreat_height_m;
+                        const float ret_target=fminf(1.60f,fmaxf(0.92f,mission_ctrl.cfg.hit_retreat_dist_m));
+                        const float ret_spd=fminf(1.80f,fmaxf(1.20f,mission_ctrl.cfg.retreat_speed_m_s));
+                        if(s55_retreat_traveled_m<ret_target*1.35f &&
+                           (position_hold.horizontal_mode==HOLD_HORIZONTAL_POSITION ||
+                            position_hold.horizontal_mode==HOLD_HORIZONTAL_VELOCITY)) {
+                            float yr=base_yaw*0.0174532925f;
+                            float step_back=ret_spd*hold_dt;
+                            float step_right=lateral_bias*ret_spd*hold_dt;
+                            position_hold.position_north_m+=step_back*cosf(yr)+step_right*sinf(yr);
+                            position_hold.position_east_m+=step_back*sinf(yr)-step_right*cosf(yr);
+                            s55_retreat_traveled_m+=step_back;
+                        }
+                    }
+                    int was_hold_active = position_hold.active;
+                    if (!position_hold_step_prefiltered(&position_hold,&hold_prefilter,&mtf_sample,
+                                                        monotonic_ms(),&msp,opt.mtf_alignment,
+                                                        opt.mtf_rotation_deg,hold_rates)) {
+                        if (!was_hold_active && position_hold.active && !position_hold.landing_active) {
+                            if (s55_retreat_active)
+                                position_hold.height_target_m = s55_retreat_height_m;
+                            else if (opt.hold_altitude_m >= 0.25f)
+                                position_hold.height_target_m = opt.hold_altitude_m;
+                        }
+                        if(camera_fault_latched)
+                            position_hold_request_landing(&position_hold,hold_now_ms,"camera_fault_landing");
+                        else if(s55_retreat_active && position_hold.landing_active)
+                            position_hold_reset(&position_hold);
+                        hold_action[0]=2.0f*position_hold.thrust_n/FLIGHT_MAX_THRUST_N-1.0f;
+                        for(int axis=0;axis<3;++axis)
+                            hold_action[axis+1]=hold_rates[axis]/FLIGHT_MAX_RATE_RAD_S;
+                        const float no_target[2]={0,0};
+                        if (!flight_safety_apply(&safety,monotonic_ms(),gravity,rates,
+                                no_target,0,FLIGHT_SAFETY_POSITION_HOLD,
+                                hold_action,safe_action) &&
+                            !flight_map_action(&msp_map,safe_action,semantic,mapped_action)) {
+                            position_hold_command=1;
+                        } else {hold_switch.failed=1;position_hold.reason="safety_or_mapping";}
+                    } else if(s55_retreat_active) {
+                        float f_hov=0.97f*FLIGHT_MASS_KG*9.81f/fmaxf(0.65f,tilt_cos);
+                        float rec_action[4]={
+                            fminf(1.0f,fmaxf(-1.0f,2.0f*f_hov/FLIGHT_MAX_THRUST_N-1.0f)),
+                            0.0f,-0.05f,0.0f
+                        };
+                        if(!flight_map_action(&msp_map,rec_action,semantic,mapped_action)) {
+                            memcpy(safe_action,rec_action,sizeof(safe_action));
+                            position_hold_command=1;
+                        }
+                    } else hold_switch.failed=1;
+                }
             }
             if(hold_eligible && (hold_request<0 || hold_switch.failed)) {
                 const char *hold_reason=position_hold.reason;
@@ -1339,23 +1496,14 @@ int main(int argc, char **argv)
                 float cmd_action[4];
                 FlightSafetyMode smode;
                 if (terminal_coast) {
-                    /* Close-range target exited frame (<=1.25 m): carry forward
-                     * momentum cleanly for up to 450 ms (level wings, +10 deg forward pitch,
-                     * hover thrust) instead of slamming nose-up braking right before impact. */
-                    float cos_t = fminf(1.0f, fmaxf(0.65f, -aligned_gravity[2]));
-                    float pitch_now = asinf(fminf(0.95f, fmaxf(-0.95f, aligned_gravity[0])));
-                    float r_rate = fminf(0.8f, fmaxf(-0.8f, 3.0f * aligned_gravity[1] - 0.15f * rates[0]));
-                    float p_rate = fminf(0.8f, fmaxf(-0.8f, 2.5f * (0.18f - pitch_now) - 0.15f * rates[1]));
-                    float y_rate = fminf(0.6f, fmaxf(-0.6f, -0.4f * rates[2]));
-                    float f_hov = FLIGHT_MASS_KG * 9.81f / cos_t;
-                    cmd_action[0] = fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f));
-                    cmd_action[1] = r_rate / FLIGHT_MAX_RATE_RAD_S;
-                    cmd_action[2] = p_rate / FLIGHT_MAX_RATE_RAD_S;
-                    cmd_action[3] = y_rate / FLIGHT_MAX_RATE_RAD_S;
-                    smode = FLIGHT_SAFETY_POSITION_HOLD;
+                    /* Continuous-impact s55 policy uses its 1.07s temporal history through
+                     * close-range impact & rebound dropouts; pass s55 action directly with
+                     * continuous-strike safety envelope (no stale-uv FoV clamp). */
+                    memcpy(cmd_action, action, sizeof(cmd_action));
+                    smode = FLIGHT_SAFETY_CONTINUOUS_STRIKE;
                 } else {
                     memcpy(cmd_action, action, sizeof(cmd_action));
-                    smode = coasting ? FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_VISION;
+                    smode = coasting ? FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_CONTINUOUS_STRIKE;
                 }
                 if(flight_safety_apply(&safety,monotonic_ms(),aligned_gravity,rates,aligned_uv,
                        detection.lamp_length_px,smode,cmd_action,safe_action) ||

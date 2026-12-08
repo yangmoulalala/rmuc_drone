@@ -22,16 +22,32 @@ def run_episodes(params, act_fn, device, n, seed, dmin, dmax, horizon):
             break
     s = env.stat
     nf = float(n)
-    crossed = (s["success"] + s["collision"] + s["miss"]).sum().clamp_min(1)
-    out = dict(
-        success=s["success"].sum().item() / nf,
-        collision=s["collision"].sum().item() / nf,
-        miss=s["miss"].sum().item() / nf,
-        timeout=s["timeout"].sum().item() / nf,
-        margin_mm=(s["margin"].sum() / s["success"].sum().clamp_min(1)).item() * 1e3,
-        v_gate=(s["v_gate"].sum() / crossed).item(),
-        t_cross=(s["t_term"].sum() / crossed).item(),
-    )
+    if params.task.objective == 'continuous_impact':
+        imp = env.impact_count
+        total_hits = imp.sum().clamp_min(1)
+        out = dict(
+            success=(imp >= 2).to(torch.float32).mean().item(),
+            hit1=(imp >= 1).to(torch.float32).mean().item(),
+            hit2=(imp >= 2).to(torch.float32).mean().item(),
+            hit3=(imp >= 3).to(torch.float32).mean().item(),
+            mean_impacts=imp.mean().item(),
+            mean_miss_impacts=env.miss_count.mean().item(),
+            margin_mm=(s["margin"].sum() / total_hits).item() * 1e3,
+            v_impact=(s["v_impact"].sum() / total_hits).item(),
+            oob=s["oob"].sum().item() / nf,
+            timeout=s["timeout"].sum().item() / nf,
+        )
+    else:
+        crossed = (s["success"] + s["collision"] + s["miss"]).sum().clamp_min(1)
+        out = dict(
+            success=s["success"].sum().item() / nf,
+            collision=s["collision"].sum().item() / nf,
+            miss=s["miss"].sum().item() / nf,
+            timeout=s["timeout"].sum().item() / nf,
+            margin_mm=(s["margin"].sum() / s["success"].sum().clamp_min(1)).item() * 1e3,
+            v_gate=(s["v_gate"].sum() / crossed).item(),
+            t_cross=(s["t_term"].sum() / crossed).item(),
+        )
     if params.thrust.enabled:
         commands = s['thrust_commands'].sum().clamp_min(1)
         out.update(thrust_local_fraction=(s['thrust_local'].sum()/commands).item(),

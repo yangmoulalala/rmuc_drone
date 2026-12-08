@@ -13,6 +13,8 @@ void target_guard_observe(TargetGuard *state, uint64_t now, int valid, unsigned 
 /* Cached images may expire but never add detections or extend last-valid time. */
 void target_guard_observe_frame(TargetGuard *state,uint64_t now,int new_frame,
                                 int valid,unsigned stable_ms);
+void target_guard_observe_frame_grace(TargetGuard *state,uint64_t now,int new_frame,
+                                      int valid,unsigned stable_ms,unsigned grace_ms);
 void target_guard_rearm(TargetGuard *state);
 void target_guard_disengage(TargetGuard *state);
 void target_guard_sent(TargetGuard *state);

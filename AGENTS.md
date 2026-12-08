@@ -15,7 +15,7 @@
 
 ## 策略与目录
 
-- 主分支时序 DAgger：`strategies/temporal_dagger/`，当前部署 s55/round5；C 权重 `onboard/policy.h`，活动身份 `cfg/current-policy.json`。
+- 主分支时序 DAgger：`strategies/temporal_dagger/`，当前已升级为连续撞击策略 `hw110_14deg_lamp56_temporal_s55_cont_v2_r5`（`best/` 保留原 s55/round5 历史基线）；C 权重 `onboard/policy.h`，活动身份 `cfg/current-policy.json`。
 - 非对称 PPO：`strategies/asymmetric_ppo/`（seed61/iter50）。
 - 视觉惯性控制：`strategies/visual_inertial/`（27 假设 EKF + 重降权 Huber 更新，回退 s56/round7）。
 - 每种策略 `best/` 仅保留选中记录，不覆盖既有最佳权重。

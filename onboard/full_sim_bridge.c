@@ -150,6 +150,15 @@ typedef struct {
     float hold_swept_deg;
     float hold_altitude_m;
     float last_sent_action[4];
+    int s55_retreat_active;
+    uint64_t s55_retreat_start_ms;
+    uint64_t s55_last_impact_ms;
+    float s55_retreat_traveled_m;
+    float s55_retreat_yaw_deg;
+    float s55_attack_yaw_deg;
+    int s55_attack_yaw_valid;
+    float s55_retreat_height_m;
+    unsigned s55_impact_count;
 } FullSimCtrlCtx;
 
 typedef struct {
@@ -592,6 +601,12 @@ int full_sim_ctrl_step(
         h->last_vision_range_m = 30.0f;
         h->last_hold_search_ms = 0;
         h->hold_swept_deg = 0.0f;
+        h->s55_retreat_active = 0;
+        h->s55_retreat_start_ms = 0;
+        h->s55_last_impact_ms = 0;
+        h->s55_retreat_traveled_m = 0.0f;
+        h->s55_attack_yaw_valid = 0;
+        h->s55_impact_count = 0;
         memset(&h->hold_switch, 0, sizeof(h->hold_switch));
     }
     if ((session & 3) != (h->last_session & 3))
@@ -622,6 +637,13 @@ int full_sim_ctrl_step(
         h->last_vision_range_m = vis_range_m;
         h->last_valid_uv[0] = uv[0];
         h->last_valid_uv[1] = uv[1];
+        if (!h->s55_attack_yaw_valid && vis_range_m >= 1.20f) {
+            float bearing_deg = atanf(uv[0] * 0.85408138f) * 57.2957795f;
+            h->s55_attack_yaw_deg = m->yaw_deg + bearing_deg;
+            while (h->s55_attack_yaw_deg > 180.0f) h->s55_attack_yaw_deg -= 360.0f;
+            while (h->s55_attack_yaw_deg < -180.0f) h->s55_attack_yaw_deg += 360.0f;
+            h->s55_attack_yaw_valid = 1;
+        }
     }
     /* Keep s55 inside its <=2.85 m training envelope; beyond 2.85 m hold aligns first */
     const int target_in_s55_range = !isfinite(vis_range_m) || vis_range_m <= 2.85f;
@@ -638,12 +660,73 @@ int full_sim_ctrl_step(
 
     const long long vision_loss_ms = target_guard_loss_ms(&h->guard, now_ms);
     const int close_coast_ms = (h->last_vision_range_m <= 1.25f) ? 450 : 350;
-    const int hold_target_present = (target_present && target_in_s55_range) ||
-        (target_guard_coasting(&h->guard) && vision_loss_ms >= 0 && vision_loss_ms < close_coast_ms);
-    int hold_request = position_hold_select(&h->hold_switch, now_ms, hold_eligible,
-                                            hold_target_present, target_stable,
-                                            hold_height_ready, h->hold.active);
-    if ((!hold_eligible || target_stable) && !h->handoff.released) {
+
+    /* Continuous-strike supervisor for s55_hold:
+     * Detect physical armor/wall impact (via BMI270 linear deceleration) or
+     * close-range visual blind-zone stall, pull back cleanly with position_hold
+     * to standoff distance at aim height, then re-engage s55 for the next strike. */
+    if (hold_eligible && !h->s55_retreat_active &&
+        (h->guard.acquired || target_guard_coasting(&h->guard)) &&
+        (now_ms >= h->s55_last_impact_ms + 650)) {
+        float lin_mag_g = 0.0f, fwd_dec_g = 0.0f;
+        if (m->mission_supported) {
+            lin_mag_g = m->mission_impact_peak_g;
+            fwd_dec_g = m->mission_forward_decel_peak_g;
+        } else if (m->accel_valid) {
+            float lx = m->accel_body_g[0] + gravity[0];
+            float ly = m->accel_body_g[1] + gravity[1];
+            float lz = m->accel_body_g[2] + gravity[2];
+            lin_mag_g = sqrtf(lx * lx + ly * ly + lz * lz);
+            fwd_dec_g = fmaxf(0.0f, -lx);
+        }
+        const float impact_thresh = fminf(1.05f, fmaxf(0.85f, h->mc.cfg.impact_fwd_decel_g * 0.55f));
+        const float g_tilt_cos = -gravity[2];
+        const float g_gyro_norm = sqrtf(rates[0] * rates[0] + rates[1] * rates[1] + rates[2] * rates[2]);
+        const int impact_kick = (g_tilt_cos < 0.78f || g_gyro_norm > 5.5f);
+        /* Do not gate BMI270/attitude impact detection on last_vision_range_m: a single-frame
+         * close-range reflection glitch (r > 3m at d = 0.25m) must never mask a collision. */
+        const int impact_hit = (fwd_dec_g >= impact_thresh || lin_mag_g >= 1.75f || impact_kick);
+        const int close_miss = (h->last_vision_range_m <= 1.25f &&
+                                target_guard_coasting(&h->guard) &&
+                                vision_loss_ms >= 380);
+        if (impact_hit || close_miss) {
+            h->s55_retreat_active = 1;
+            h->s55_retreat_start_ms = now_ms;
+            h->s55_last_impact_ms = now_ms;
+            h->s55_retreat_traveled_m = 0.0f;
+            h->s55_retreat_yaw_deg = h->s55_attack_yaw_valid ? h->s55_attack_yaw_deg : m->yaw_deg;
+            float z_aim = (h->mc.cfg.aim_altitude_m >= 0.30f) ? h->mc.cfg.aim_altitude_m :
+                          ((h->hold_altitude_m >= 0.25f) ? h->hold_altitude_m : 1.00f);
+            h->s55_retreat_height_m = fminf(2.0f, fmaxf(0.45f, z_aim - 0.04f));
+            if (impact_hit) ++h->s55_impact_count;
+            target_guard_disengage(&h->guard);
+            flight_policy_reset(&h->policy);
+        }
+    }
+    if (h->s55_retreat_active) {
+        const uint64_t ret_elapsed = (now_ms >= h->s55_retreat_start_ms) ? (now_ms - h->s55_retreat_start_ms) : 0;
+        const float ret_target = fminf(1.60f, fmaxf(0.92f, h->mc.cfg.hit_retreat_dist_m));
+        const int dist_reached = (target_present && isfinite(vis_range_m) && vis_range_m >= ret_target) ||
+                                 (h->s55_retreat_traveled_m >= ret_target * 1.15f);
+        if (!hold_eligible ||
+            (ret_elapsed >= 320 && dist_reached && target_present && fabsf(uv[0]) <= 0.16f) ||
+            ret_elapsed >= 3400) {
+            h->s55_retreat_active = 0;
+            if (hold_eligible) {
+                target_guard_rearm(&h->guard);
+                flight_policy_reset(&h->policy);
+            }
+        }
+    }
+
+    const int hold_target_present = !h->s55_retreat_active &&
+        ((target_present && target_in_s55_range) ||
+         (target_guard_coasting(&h->guard) && vision_loss_ms >= 0 && vision_loss_ms < close_coast_ms));
+    int hold_request = h->s55_retreat_active ? 1 :
+        position_hold_select(&h->hold_switch, now_ms, hold_eligible,
+                             hold_target_present, target_stable,
+                             hold_height_ready, h->hold.active);
+    if ((!hold_eligible || (target_stable && !h->s55_retreat_active)) && !h->handoff.released) {
         position_hold_reset(&h->hold);
         h->hold_failed = 0;
     }
@@ -670,62 +753,178 @@ int full_sim_ctrl_step(
                          now_ms - h->last_hold_search_ms <= 100) ?
                         (now_ms - h->last_hold_search_ms) * 0.001f : 0.0142857f;
         h->last_hold_search_ms = now_ms;
-        if (h->hold.active && !h->hold.landing_active && !h->hold.range_fault) {
+        const uint64_t ret_elapsed_ms = (h->s55_retreat_active && now_ms >= h->s55_retreat_start_ms) ?
+                                        (now_ms - h->s55_retreat_start_ms) : 0;
+        const float tilt_cos = fminf(1.0f, fmaxf(-1.0f, -gravity[2]));
+        const float gyro_norm = sqrtf(rates[0] * rates[0] + rates[1] * rates[1] + rates[2] * rates[2]);
+        const int retreat_stabilizing = h->s55_retreat_active &&
+            (ret_elapsed_ms < 220 || tilt_cos < 0.90f || gyro_norm > 2.8f || !hold_height_ready);
+        if (retreat_stabilizing) {
+            /* Arrest post-impact bounce & apply crisp nose-up pull-back off the Base lip
+             * without tripping position_hold's initial ToF/tilt guards. */
+            float pitch_now = asinf(fminf(0.95f, fmaxf(-0.95f, gravity[0])));
+            float roll_now = asinf(fminf(0.95f, fmaxf(-0.95f, -gravity[1])));
+            float tp = (tilt_cos >= 0.88f) ? -0.24f : 0.0f;
+            float r_rate = fminf(2.4f, fmaxf(-2.4f, 4.2f * (0.0f - roll_now) - 0.18f * rates[0]));
+            float p_rate = fminf(2.4f, fmaxf(-2.4f, 4.2f * (tp - pitch_now) - 0.18f * rates[1]));
             if (target_present) {
-                /* Center heading onto visible target and step closer if >2.85 m */
                 float bearing_deg = atanf(uv[0] * 0.85408138f) * 57.2957795f;
-                h->hold.yaw_hold_deg = m->yaw_deg + bearing_deg;
-                while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
-                while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
-                if (vis_range_m > 2.85f &&
-                    (h->hold.horizontal_mode == HOLD_HORIZONTAL_POSITION ||
-                     h->hold.horizontal_mode == HOLD_HORIZONTAL_VELOCITY)) {
-                    float yr = m->yaw_deg * 0.0174532925f;
-                    h->hold.position_north_m -= 0.65f * cosf(yr) * hold_dt;
-                    h->hold.position_east_m -= 0.65f * sinf(yr) * hold_dt;
-                }
-            } else if (h->guard.have_valid && vision_loss_ms >= 450 && h->mc.cfg.search_yaw_rate_deg_s > 0.0f) {
-                /* Target was previously tracked and slipped out of FOV: sweep yaw toward last bearing */
-                float dir = (h->last_valid_uv[0] >= 0.0f) ? 1.0f : -1.0f;
-                float yaw_spd = fminf(120.0f, fmaxf(10.0f, h->mc.cfg.search_yaw_rate_deg_s));
-                float dyaw = dir * yaw_spd * hold_dt;
-                h->hold.yaw_hold_deg += dyaw;
-                while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
-                while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
-                h->hold_swept_deg += fabsf(dyaw);
-                if (h->hold_swept_deg >= 370.0f) {
-                    h->hold_swept_deg = 0.0f;
-                    if (h->hold_altitude_m >= 0.25f)
-                        h->hold.height_target_m = h->hold_altitude_m;
-                    else
-                        h->hold.height_target_m = (h->hold.height_target_m < 0.68f) ? 0.82f : 0.62f;
-                }
+                h->s55_retreat_yaw_deg = m->yaw_deg + bearing_deg;
+                while (h->s55_retreat_yaw_deg > 180.0f) h->s55_retreat_yaw_deg -= 360.0f;
+                while (h->s55_retreat_yaw_deg < -180.0f) h->s55_retreat_yaw_deg += 360.0f;
             }
-        }
-        float hold_rates[3] = {0.0f, 0.0f, 0.0f};
-        int was_hold_active = h->hold.active;
-        if (position_hold_step_prefiltered(&h->hold, &h->prefilter, &h->mtf,
-                                           now_ms, m, MTF02_CONFIGURED_ALIGNMENT, 0.0f, hold_rates) == 0) {
-            if (!was_hold_active && h->hold.active && !h->hold.landing_active &&
-                h->hold_altitude_m >= 0.25f)
-                h->hold.height_target_m = h->hold_altitude_m;
-            if (camera_fault)
-                position_hold_request_landing(&h->hold, now_ms, "camera_fault_landing");
-            float hold_action[4];
-            hold_action[0] = 2.0f * h->hold.thrust_n / FLIGHT_MAX_THRUST_N - 1.0f;
-            for (int axis = 0; axis < 3; ++axis)
-                hold_action[axis + 1] = hold_rates[axis] / FLIGHT_MAX_RATE_RAD_S;
+            float y_err = h->s55_retreat_yaw_deg - m->yaw_deg;
+            while (y_err > 180.0f) y_err -= 360.0f;
+            while (y_err < -180.0f) y_err += 360.0f;
+            float y_rate = fminf(1.8f, fmaxf(-1.8f, -2.2f * y_err * 0.0174532925f - 0.25f * rates[2]));
+            /* Never climb on Base-lip ToF readings during post-impact recovery;
+             * slightly below hover (0.97x) arrests upward armor-bevel bounce cleanly. */
+            float f_hov = 0.97f * FLIGHT_MASS_KG * 9.81f / fmaxf(0.65f, tilt_cos);
+            h->s55_retreat_traveled_m += 0.90f * hold_dt;
+            float rec_action[4] = {
+                fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f)),
+                r_rate / FLIGHT_MAX_RATE_RAD_S,
+                p_rate / FLIGHT_MAX_RATE_RAD_S,
+                y_rate / FLIGHT_MAX_RATE_RAD_S
+            };
             const float no_target[2] = {0.0f, 0.0f};
-            if (!flight_safety_apply(&h->safety, now_ms, gravity, rates, no_target, 0.0f,
-                                     FLIGHT_SAFETY_POSITION_HOLD, hold_action, safe_action) &&
+            if (tilt_cos > 0.50f &&
+                !flight_safety_apply(&h->safety, now_ms, gravity, rates, no_target, 0.0f,
+                                     FLIGHT_SAFETY_POSITION_HOLD, rec_action, safe_action) &&
                 !flight_map_action(&msp_map, safe_action, semantic, mapped_action)) {
                 pos_hold_cmd = 1;
+            } else if (!flight_map_action(&msp_map, rec_action, semantic, mapped_action)) {
+                memcpy(safe_action, rec_action, sizeof(safe_action));
+                pos_hold_cmd = 1;
+            }
+            position_hold_reset(&h->hold);
+        } else {
+            if (h->hold.active && !h->hold.landing_active && !h->hold.range_fault) {
+                if (h->s55_retreat_active) {
+                    const float base_yaw = h->s55_attack_yaw_valid ? h->s55_attack_yaw_deg : h->s55_retreat_yaw_deg;
+                    float lateral_bias = 0.0f;
+                    if (target_present) {
+                        float bearing_deg = atanf(uv[0] * 0.85408138f) * 57.2957795f;
+                        float aim_yaw = m->yaw_deg + bearing_deg;
+                        float diff = aim_yaw - base_yaw;
+                        while (diff > 180.0f) diff -= 360.0f;
+                        while (diff < -180.0f) diff += 360.0f;
+                        /* If target is to our right (diff > 0), step slightly right while retreating
+                         * so we re-center onto the armor normal axis instead of drifting obliquely. */
+                        lateral_bias = fminf(0.75f, fmaxf(-0.75f, diff * 0.0174532925f * 2.4f));
+                        diff = fminf(26.0f, fmaxf(-26.0f, diff));
+                        h->hold.yaw_hold_deg = base_yaw + diff;
+                        while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
+                        while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
+                    } else if (ret_elapsed_ms >= 420) {
+                        /* Sweep yaw +-42 deg around anchored attack axis (starting toward last bearing) */
+                        float dir = (h->last_valid_uv[0] >= 0.0f) ? 1.0f : -1.0f;
+                        float phase = (float)(ret_elapsed_ms - 420) * 0.0052f;
+                        h->hold.yaw_hold_deg = base_yaw + dir * 42.0f * sinf(phase);
+                        while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
+                        while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
+                    } else {
+                        h->hold.yaw_hold_deg = base_yaw;
+                    }
+                    h->hold.height_target_m = h->s55_retreat_height_m;
+                    const float ret_target = fminf(1.60f, fmaxf(0.92f, h->mc.cfg.hit_retreat_dist_m));
+                    const float ret_spd = fminf(1.80f, fmaxf(1.20f, h->mc.cfg.retreat_speed_m_s));
+                    if (h->s55_retreat_traveled_m < ret_target * 1.35f &&
+                        (h->hold.horizontal_mode == HOLD_HORIZONTAL_POSITION ||
+                         h->hold.horizontal_mode == HOLD_HORIZONTAL_VELOCITY)) {
+                        /* Retreat straight back along anchored attack_yaw (armor normal) + lateral recenter */
+                        float yr = base_yaw * 0.0174532925f;
+                        float step_back = ret_spd * hold_dt;
+                        float step_right = lateral_bias * ret_spd * hold_dt;
+                        h->hold.position_north_m += step_back * cosf(yr) + step_right * sinf(yr);
+                        h->hold.position_east_m += step_back * sinf(yr) - step_right * cosf(yr);
+                        h->s55_retreat_traveled_m += step_back;
+                    }
+                } else if (target_present) {
+                    /* Center heading onto visible target and step closer if >2.85 m */
+                    float bearing_deg = atanf(uv[0] * 0.85408138f) * 57.2957795f;
+                    h->hold.yaw_hold_deg = m->yaw_deg + bearing_deg;
+                    while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
+                    while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
+                    if (vis_range_m > 2.85f &&
+                        (h->hold.horizontal_mode == HOLD_HORIZONTAL_POSITION ||
+                         h->hold.horizontal_mode == HOLD_HORIZONTAL_VELOCITY)) {
+                        float yr = m->yaw_deg * 0.0174532925f;
+                        h->hold.position_north_m -= 0.65f * cosf(yr) * hold_dt;
+                        h->hold.position_east_m -= 0.65f * sinf(yr) * hold_dt;
+                    }
+                } else if (h->guard.have_valid && vision_loss_ms >= 450 && h->mc.cfg.search_yaw_rate_deg_s > 0.0f) {
+                    /* Target was previously tracked and slipped out of FOV: sweep yaw toward last bearing.
+                     * If we already anchored the armor attack axis, stay at aim height and scan around it. */
+                    if (h->s55_attack_yaw_valid) {
+                        h->hold.height_target_m = h->s55_retreat_height_m;
+                        float phase = (float)(vision_loss_ms - 450) * 0.0025f;
+                        h->hold.yaw_hold_deg = h->s55_attack_yaw_deg + 55.0f * sinf(phase);
+                        while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
+                        while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
+                    } else {
+                        float dir = (h->last_valid_uv[0] >= 0.0f) ? 1.0f : -1.0f;
+                        float yaw_spd = fminf(120.0f, fmaxf(10.0f, h->mc.cfg.search_yaw_rate_deg_s));
+                        float dyaw = dir * yaw_spd * hold_dt;
+                        h->hold.yaw_hold_deg += dyaw;
+                        while (h->hold.yaw_hold_deg > 180.0f) h->hold.yaw_hold_deg -= 360.0f;
+                        while (h->hold.yaw_hold_deg < -180.0f) h->hold.yaw_hold_deg += 360.0f;
+                        h->hold_swept_deg += fabsf(dyaw);
+                        if (h->hold_swept_deg >= 370.0f) {
+                            h->hold_swept_deg = 0.0f;
+                            if (h->hold_altitude_m >= 0.25f)
+                                h->hold.height_target_m = h->hold_altitude_m;
+                            else if (h->mc.cfg.aim_altitude_m >= 0.30f)
+                                h->hold.height_target_m = fminf(2.0f, fmaxf(0.45f, h->mc.cfg.aim_altitude_m - 0.06f));
+                            else
+                                h->hold.height_target_m = (h->hold.height_target_m < 0.78f) ? 0.96f : 0.76f;
+                        }
+                    }
+                }
+            }
+            float hold_rates[3] = {0.0f, 0.0f, 0.0f};
+            int was_hold_active = h->hold.active;
+            if (position_hold_step_prefiltered(&h->hold, &h->prefilter, &h->mtf,
+                                               now_ms, m, MTF02_CONFIGURED_ALIGNMENT, 0.0f, hold_rates) == 0) {
+                if (!was_hold_active && h->hold.active && !h->hold.landing_active) {
+                    if (h->s55_retreat_active)
+                        h->hold.height_target_m = h->s55_retreat_height_m;
+                    else if (h->hold_altitude_m >= 0.25f)
+                        h->hold.height_target_m = h->hold_altitude_m;
+                }
+                if (camera_fault)
+                    position_hold_request_landing(&h->hold, now_ms, "camera_fault_landing");
+                else if (h->s55_retreat_active && h->hold.landing_active) {
+                    /* Do not abort into height_reference_landing on a Base-lip ToF step during retreat */
+                    position_hold_reset(&h->hold);
+                }
+                float hold_action[4];
+                hold_action[0] = 2.0f * h->hold.thrust_n / FLIGHT_MAX_THRUST_N - 1.0f;
+                for (int axis = 0; axis < 3; ++axis)
+                    hold_action[axis + 1] = hold_rates[axis] / FLIGHT_MAX_RATE_RAD_S;
+                const float no_target[2] = {0.0f, 0.0f};
+                if (!flight_safety_apply(&h->safety, now_ms, gravity, rates, no_target, 0.0f,
+                                         FLIGHT_SAFETY_POSITION_HOLD, hold_action, safe_action) &&
+                    !flight_map_action(&msp_map, safe_action, semantic, mapped_action)) {
+                    pos_hold_cmd = 1;
+                } else {
+                    h->hold_switch.failed = 1;
+                    h->hold.reason = "safety_or_mapping";
+                }
+            } else if (h->s55_retreat_active) {
+                /* Momentary ToF glitch during retreat: keep gentle nose-up pull-back instead of aborting. */
+                float f_hov = FLIGHT_MASS_KG * 9.81f / fmaxf(0.65f, tilt_cos);
+                float rec_action[4] = {
+                    fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f)),
+                    0.0f, -0.05f, 0.0f
+                };
+                if (!flight_map_action(&msp_map, rec_action, semantic, mapped_action)) {
+                    memcpy(safe_action, rec_action, sizeof(safe_action));
+                    pos_hold_cmd = 1;
+                }
             } else {
                 h->hold_switch.failed = 1;
-                h->hold.reason = "safety_or_mapping";
             }
-        } else {
-            h->hold_switch.failed = 1;
         }
     }
     if (hold_eligible && (hold_request < 0 || h->hold_switch.failed)) {
@@ -745,21 +944,15 @@ int full_sim_ctrl_step(
         float cmd_action[4];
         FlightSafetyMode smode;
         if (term_coast) {
-            float cos_t = fminf(1.0f, fmaxf(0.65f, -aligned_gravity[2]));
-            float pitch_now = asinf(fminf(0.95f, fmaxf(-0.95f, aligned_gravity[0])));
-            float r_rate = fminf(0.8f, fmaxf(-0.8f, 3.0f * aligned_gravity[1] - 0.15f * rates[0]));
-            float p_rate = fminf(0.8f, fmaxf(-0.8f, 2.5f * (0.18f - pitch_now) - 0.15f * rates[1]));
-            float y_rate = fminf(0.6f, fmaxf(-0.6f, -0.4f * rates[2]));
-            float f_hov = FLIGHT_MASS_KG * 9.81f / cos_t;
-            cmd_action[0] = fminf(1.0f, fmaxf(-1.0f, 2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f));
-            cmd_action[1] = r_rate / FLIGHT_MAX_RATE_RAD_S;
-            cmd_action[2] = p_rate / FLIGHT_MAX_RATE_RAD_S;
-            cmd_action[3] = y_rate / FLIGHT_MAX_RATE_RAD_S;
-            smode = FLIGHT_SAFETY_POSITION_HOLD;
+            /* Continuous-impact s55 policy uses its 1.07s temporal history through
+             * close-range impact & rebound dropouts; pass s55_action directly with
+             * continuous-strike safety envelope (no stale-uv FoV clamp). */
+            memcpy(cmd_action, s55_action, sizeof(cmd_action));
+            smode = FLIGHT_SAFETY_CONTINUOUS_STRIKE;
             out->terminal_coast = 1;
         } else {
             memcpy(cmd_action, s55_action, sizeof(cmd_action));
-            smode = coasting ? FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_VISION;
+            smode = coasting ? FLIGHT_SAFETY_LEVEL_RECOVERY : FLIGHT_SAFETY_CONTINUOUS_STRIKE;
         }
         if (!flight_safety_apply(&h->safety, now_ms, aligned_gravity, rates, uv,
                                  vis_lamp_px, smode, cmd_action, safe_action) &&
@@ -811,9 +1004,11 @@ int full_sim_ctrl_step(
     out->battery_filtered_v = battery_volts;
     out->flow_valid = (h->hold.horizontal_mode == HOLD_HORIZONTAL_POSITION ||
                        h->hold.horizontal_mode == HOLD_HORIZONTAL_VELOCITY);
+    out->impact_count = h->s55_impact_count;
     const char *rsn = out->s55_active ? (out->terminal_coast ? "s55_terminal_coast" : "s55_visual_policy") :
+                      (h->s55_retreat_active ? "s55_retreat" :
                       (out->hold_active ? (h->hold.reason ? h->hold.reason : "position_hold") :
-                       (block_reason ? block_reason : "idle"));
+                       (block_reason ? block_reason : "idle")));
     strncpy(out->reason, rsn, sizeof(out->reason) - 1);
     return 0;
 }
