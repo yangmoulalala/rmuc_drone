@@ -7,9 +7,9 @@ SIM_VISION_CFLAGS ?= -DVISION_WIDTH=800 -DVISION_HEIGHT=424 -DVISION_Y_SCALE=1.5
 ARM_CC ?= ../.toolchains/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc
 NATIVE = build/native
 ARM = build/arm
-COMMON = camera_worker.c fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c mtf02.c mtf_link.c position_hold.c vertical_estimator.c strike_estimator.c mission_control.c
-HEADERS = camera_worker.h fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h mtf02.h mtf_link.h position_hold.h vertical_estimator.h strike_estimator.h mission_control.h
-PROGRAMS = camera_worker_test takeover_test betaflight_test fc_link_test hold_timing_test hold_horizontal_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test mtf02_test mtf_link_test position_hold_test vertical_estimator_test msp_accel_test mission_control_test camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker libmission_sim.so libfull_sim.so libarena_geom.so
+COMMON = camera_worker.c fc_link.c raw10.c vision.c camera_model.c msp.c control_guard.c obs.c policy_runtime.c temporal_obs.c flight_control.c flight_policy.c flight_safety.c flight_recorder.c viewer_ipc.c mtf02.c mtf_link.c position_hold.c vertical_estimator.c strike_estimator.c mission_control.c target_eskf.c autopilot_core.c led_status.c
+HEADERS = camera_worker.h fc_link.h hardware_config.h raw10.h vision.h camera_model.h msp.h control_guard.h obs.h policy_runtime.h policy.h temporal_obs.h flight_control.h flight_policy.h flight_safety.h thrust_map.h flight_recorder.h viewer_ipc.h mtf02.h mtf_link.h position_hold.h vertical_estimator.h strike_estimator.h mission_control.h target_eskf.h autopilot_core.h led_status.h
+PROGRAMS = camera_worker_test takeover_test betaflight_test fc_link_test hold_timing_test hold_horizontal_test obs_timing_test raw10_test drone_shadow vision_test policy_test msp_guard_test flight_control_test flight_safety_test mtf02_test mtf_link_test position_hold_test vertical_estimator_test msp_accel_test mission_control_test test_target_eskf test_autopilot_core test_led_status camera_reset camera_geometry_probe flight_recorder_test viewer_stream flight_recorder_worker libmission_sim.so libfull_sim.so libarena_geom.so
 
 .PHONY: all test arm clean
 all: $(addprefix $(NATIVE)/,$(PROGRAMS))
@@ -62,11 +62,20 @@ $(NATIVE)/msp_accel_test: msp_accel_test.c msp.c msp.h | $(NATIVE)
 $(NATIVE)/mission_control_test: mission_control_test.c mission_control.c strike_estimator.c vertical_estimator.c flight_control.c msp.c $(HEADERS) | $(NATIVE)
 	$(CC) $(CFLAGS) -o $@ mission_control_test.c mission_control.c strike_estimator.c vertical_estimator.c flight_control.c msp.c $(LDLIBS)
 
+$(NATIVE)/test_target_eskf: tests/test_target_eskf.c target_eskf.c camera_model.c vision.c flight_control.c msp.c $(HEADERS) | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ tests/test_target_eskf.c target_eskf.c camera_model.c vision.c flight_control.c msp.c $(LDLIBS)
+
+$(NATIVE)/test_autopilot_core: tests/test_autopilot_core.c autopilot_core.c target_eskf.c flight_safety.c flight_control.c camera_model.c vision.c msp.c $(HEADERS) | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ tests/test_autopilot_core.c autopilot_core.c target_eskf.c flight_safety.c flight_control.c camera_model.c vision.c msp.c $(LDLIBS)
+
+$(NATIVE)/test_led_status: tests/test_led_status.c led_status.c led_status.h | $(NATIVE)
+	$(CC) $(CFLAGS) -o $@ tests/test_led_status.c led_status.c
+
 $(NATIVE)/libmission_sim.so: mission_sim_bridge.c mission_control.c strike_estimator.c vertical_estimator.c flight_control.c control_guard.c msp.c $(HEADERS) | $(NATIVE)
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ mission_sim_bridge.c mission_control.c strike_estimator.c vertical_estimator.c flight_control.c control_guard.c msp.c $(LDLIBS)
 
-$(NATIVE)/libfull_sim.so: full_sim_bridge.c mission_control.c strike_estimator.c position_hold.c vertical_estimator.c flight_control.c flight_policy.c flight_safety.c control_guard.c msp.c obs.c temporal_obs.c policy_runtime.c vision.c camera_model.c $(HEADERS) | $(NATIVE)
-	$(CC) $(CFLAGS) $(SIM_VISION_CFLAGS) -fPIC -shared -o $@ full_sim_bridge.c mission_control.c strike_estimator.c position_hold.c vertical_estimator.c flight_control.c flight_policy.c flight_safety.c control_guard.c msp.c obs.c temporal_obs.c policy_runtime.c vision.c camera_model.c $(LDLIBS)
+$(NATIVE)/libfull_sim.so: full_sim_bridge.c autopilot_core.c target_eskf.c flight_control.c flight_safety.c msp.c vision.c camera_model.c $(HEADERS) | $(NATIVE)
+	$(CC) $(CFLAGS) $(SIM_VISION_CFLAGS) -fPIC -shared -o $@ full_sim_bridge.c autopilot_core.c target_eskf.c flight_control.c flight_safety.c msp.c vision.c camera_model.c $(LDLIBS)
 
 $(NATIVE)/libarena_geom.so: ../sim/arena_geom.c | $(NATIVE)
 	$(CC) -O3 -std=gnu99 -Wall -Wextra -Werror -fPIC -shared -o $@ ../sim/arena_geom.c $(LDLIBS)
@@ -126,6 +135,9 @@ test: all
 	$(NATIVE)/vertical_estimator_test
 	$(NATIVE)/msp_accel_test
 	$(NATIVE)/mission_control_test
+	$(NATIVE)/test_target_eskf
+	$(NATIVE)/test_autopilot_core
+	$(NATIVE)/test_led_status
 	$(NATIVE)/flight_recorder_test
 
 arm: $(ARM)/drone_shadow $(ARM)/camera_reset $(ARM)/fc_setup $(ARM)/camera_geometry_probe $(ARM)/viewer_stream $(ARM)/flight_recorder_worker
