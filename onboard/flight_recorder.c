@@ -109,7 +109,7 @@ int flight_recorder_start_bounded(FlightRecorder *r, const char *path, size_t li
     ssize_t length;
     memset(r, 0, sizeof(*r)); r->fd = -1;
     if (!path) return 0;
-    if (limit<FLIGHT_RECORD_BYTES || limit>HOLD_TRACE_BYTES) { errno=EINVAL;return -1; }
+    if (limit<FLIGHT_RECORD_BYTES || limit>FLIGHT_LOG_MAX_BYTES) { errno=EINVAL;return -1; }
     if (strlen(path) > 480) { errno = ENAMETOOLONG; return -1; }
     length=readlink("/proc/self/exe",worker,sizeof(worker)-32);
     if(length<0 || (size_t)length>=sizeof(worker)-32)return -1;
@@ -149,7 +149,7 @@ int main(int argc,char **argv)
 {
     if(argc!=6)return 2;
     size_t limit=(size_t)strtoul(argv[5],NULL,10);
-    if (limit<FLIGHT_RECORD_BYTES || limit>HOLD_TRACE_BYTES)return 2;
+    if (limit<FLIGHT_RECORD_BYTES || limit>FLIGHT_LOG_MAX_BYTES)return 2;
     record_loop(atoi(argv[1]),atoi(argv[2]),argv[3],(pid_t)atol(argv[4]),limit);
     return 1;
 }

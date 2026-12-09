@@ -7,6 +7,7 @@
 #define FLIGHT_RECORD_BYTES 1536
 #define FLIGHT_LOG_BYTES (384 * 1024)
 #define HOLD_TRACE_BYTES (1024 * 1024)
+#define FLIGHT_LOG_MAX_BYTES (32 * 1024 * 1024)
 
 typedef struct {
     int fd;

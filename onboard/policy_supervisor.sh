@@ -37,9 +37,34 @@ while :; do
     fi
     rm -f /tmp/drone-policy.status
     if ! "$BASE/prepare_camera.sh"; then sleep 2; continue; fi
-    echo "$(date) starting guarded policy"
+
+    # Prefer MicroSD card (/mnt/sdcard/drone-logs) with 32 MiB files + non-overwriting
+    # per-boot archiving; fall back cleanly to 384 KiB /userdata NAND if SD is absent.
+    FLIGHT_LOG=/userdata/drone-flight.jsonl
+    FLIGHT_LOG_BYTES=393216
+    if [ -x "$BASE/mount_sdcard.sh" ]; then
+        "$BASE/mount_sdcard.sh" >/dev/null 2>&1 || true
+    fi
+    if grep -q " /mnt/sdcard " /proc/mounts 2>/dev/null && mkdir -p /mnt/sdcard/drone-logs 2>/dev/null; then
+        SD_DIR=/mnt/sdcard/drone-logs
+        SD_LOG="$SD_DIR/drone-flight.jsonl"
+        if [ -s "$SD_LOG" ]; then
+            seq_n=1
+            while [ -e "$(printf '%s/flight-%04d.jsonl' "$SD_DIR" "$seq_n")" ]; do
+                seq_n=$((seq_n + 1))
+            done
+            mv "$SD_LOG" "$(printf '%s/flight-%04d.jsonl' "$SD_DIR" "$seq_n")" 2>/dev/null || true
+            if [ -s "${SD_LOG}.1" ]; then
+                mv "${SD_LOG}.1" "$(printf '%s/flight-%04d.prev.jsonl' "$SD_DIR" "$seq_n")" 2>/dev/null || true
+            fi
+        fi
+        FLIGHT_LOG="$SD_LOG"
+        FLIGHT_LOG_BYTES=33554432
+    fi
+
+    echo "$(date) starting guarded policy (log=$FLIGHT_LOG cap=$FLIGHT_LOG_BYTES)"
     "$BASE/drone_shadow" "$@" --uart /dev/ttyS4 --log-every 120 \
-        --flight-log /userdata/drone-flight.jsonl \
+        --flight-log "$FLIGHT_LOG" --flight-log-bytes "$FLIGHT_LOG_BYTES" \
         --viewer-shm /tmp/drone-viewer.shm --viewer-every 4 \
         --log /tmp/drone-policy.log --status /tmp/drone-policy.status --output policy \
         --target-width 0.135 --target-height 0.125 >/tmp/drone-policy.stderr 2>&1 &

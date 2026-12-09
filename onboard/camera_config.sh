@@ -34,6 +34,10 @@ if [ -r /oem/drone/runtime_params ]; then
             takeoff_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-takeoff-alt "$param_v" ;;
             aim_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-aim-alt "$param_v" ;;
             approach_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-speed "$param_v" ;;
+            strike_speed_m_s) [ -n "${param_v:-}" ] && set -- "$@" --strike-speed "$param_v" ;;
+            cruise_speed_m_s) [ -n "${param_v:-}" ] && set -- "$@" --cruise-speed "$param_v" ;;
+            mission_profile) [ -n "${param_v:-}" ] && set -- "$@" --mission-profile "$param_v" ;;
+            route_waypoints) [ -n "${param_v:-}" ] && set -- "$@" --waypoints "$param_v" ;;
             search_yaw_rate) [ -n "${param_v:-}" ] && set -- "$@" --mission-search-yaw "$param_v" ;;
             retreat_dist) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-dist "$param_v" ;;
             retreat_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-speed "$param_v" ;;
@@ -42,6 +46,7 @@ if [ -r /oem/drone/runtime_params ]; then
             max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --mission-max-turtle "$param_v" ;;
             use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
             route_mode) [ -n "${param_v:-}" ] && set -- "$@" --mission-route "$param_v" ;;
+            flight_test_level) [ -n "${param_v:-}" ] && set -- "$@" --flight-test-level "$param_v" ;;
             target_color) [ -n "${param_v:-}" ] && set -- "$@" --target-color "$param_v" ;;
         esac
     done < /oem/drone/runtime_params
@@ -53,6 +58,8 @@ if [ -r /oem/drone/mtf_calib ]; then
             mtf_alignment) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-alignment "$mtf_v" ;;
             mtf_rotation_deg) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-rotation-deg "$mtf_v" ;;
             mtf_flow_scale) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-scale "$mtf_v" ;;
+            mtf_flow_scale_x) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-scale-x "$mtf_v" ;;
+            mtf_flow_scale_y) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-scale-y "$mtf_v" ;;
             mtf_flow_delay_ms) [ -n "${mtf_v:-}" ] && set -- "$@" --mtf-flow-delay-ms "$mtf_v" ;;
         esac
     done < /oem/drone/mtf_calib
