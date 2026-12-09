@@ -153,3 +153,89 @@ int camera_measure_target(const CameraModel *m,const VisionDetection *d,
     out->range_m=board_width_m/span*sqrtf(1+x*x+y*y);
     return isfinite(out->range_m) && out->range_m>0?0:-1;
 }
+
+int camera_build_target_measurement(const CameraModel *m,
+                                    const VisionDetection *d,
+                                    float lamp_length_m, float board_width_m,
+                                    double t_exp_ms, float gyro_norm_rad_s,
+                                    TargetMeasurement *out)
+{
+    CameraMeasurement cm;
+    if (!m || !d || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    out->t_exp_ms = t_exp_ms;
+    if (!d->valid || (d->lamp_pair != VISION_LAMP_PAIR && d->lamp_pair != VISION_POINT_PAIR))
+        return -1;
+    if (camera_measure_target(m, d, lamp_length_m, board_width_m, &cm) != 0)
+        return -1;
+
+    float blur_extra = 1.2f * fmaxf(0.0f, fabsf(gyro_norm_rad_s) - 0.5f);
+
+    if (d->lamp_pair == VISION_LAMP_PAIR) {
+        /* Extract undistorted 4 endpoints ordered: [0]=L-top, [1]=L-bot, [2]=R-top, [3]=R-bot
+         * in OpenCV camera coords (+X right, +Y down). */
+        float ep[2][2][2]; /* [lamp][end][xy] */
+        float lamp_cx[2];
+        for (int lamp = 0; lamp < 2; ++lamp) {
+            const float *q = d->lamp_quads + 8 * lamp;
+            for (int end = 0; end < 2; ++end) {
+                int a = end ? 2 : 0, b = end ? 4 : 6;
+                if (camera_unproject(m, (q[a] + q[b]) * 0.5f, (q[a + 1] + q[b + 1]) * 0.5f, ep[lamp][end]) != 0)
+                    return -1;
+            }
+            /* Ensure end 0 is top (smaller y_cam) and end 1 is bottom (larger y_cam). */
+            if (ep[lamp][0][1] > ep[lamp][1][1]) {
+                float tx = ep[lamp][0][0], ty = ep[lamp][0][1];
+                ep[lamp][0][0] = ep[lamp][1][0]; ep[lamp][0][1] = ep[lamp][1][1];
+                ep[lamp][1][0] = tx; ep[lamp][1][1] = ty;
+            }
+            lamp_cx[lamp] = 0.5f * (ep[lamp][0][0] + ep[lamp][1][0]);
+        }
+        int li = (lamp_cx[0] <= lamp_cx[1]) ? 0 : 1;
+        int ri = 1 - li;
+        out->pts_norm[0][0] = ep[li][0][0]; out->pts_norm[0][1] = ep[li][0][1]; /* L-top */
+        out->pts_norm[1][0] = ep[li][1][0]; out->pts_norm[1][1] = ep[li][1][1]; /* L-bot */
+        out->pts_norm[2][0] = ep[ri][0][0]; out->pts_norm[2][1] = ep[ri][0][1]; /* R-top */
+        out->pts_norm[3][0] = ep[ri][1][0]; out->pts_norm[3][1] = ep[ri][1][1]; /* R-bot */
+
+        float sep_dx = d->lamp_centers[2] - d->lamp_centers[0];
+        float sep_dy = (d->lamp_centers[3] - d->lamp_centers[1]) * VISION_Y_SCALE;
+        float sep_px = hypotf(sep_dx, sep_dy);
+        float len_px = d->lamp_length_px;
+        /* Rigid aspect ratio gate: 135mm / 56mm = 2.41; allow foreshortening up to ~58 deg */
+        if (!(len_px >= 5.0f) || !(sep_px >= 6.0f)) return -1;
+        float ratio = sep_px / len_px;
+        if (VISION_Y_SCALE > 1.2f && (ratio < 0.95f || ratio > 3.60f)) return -1;
+
+        out->kind = VISION_LAMP_PAIR;
+        out->lamp_len_px = len_px;
+        out->sep_px = sep_px;
+        out->sigma_px = 1.6f + blur_extra;
+    } else {
+        float a[2], b[2];
+        if (camera_unproject(m, d->lamp_centers[0], d->lamp_centers[1], a) != 0 ||
+            camera_unproject(m, d->lamp_centers[2], d->lamp_centers[3], b) != 0)
+            return -1;
+        if (a[0] <= b[0]) {
+            out->pts_norm[0][0] = a[0]; out->pts_norm[0][1] = a[1];
+            out->pts_norm[1][0] = b[0]; out->pts_norm[1][1] = b[1];
+        } else {
+            out->pts_norm[0][0] = b[0]; out->pts_norm[0][1] = b[1];
+            out->pts_norm[1][0] = a[0]; out->pts_norm[1][1] = a[1];
+        }
+        float sep_dx = d->lamp_centers[2] - d->lamp_centers[0];
+        float sep_dy = (d->lamp_centers[3] - d->lamp_centers[1]) * VISION_Y_SCALE;
+        out->kind = VISION_POINT_PAIR;
+        out->lamp_len_px = 0.0f;
+        out->sep_px = hypotf(sep_dx, sep_dy);
+        out->sigma_px = 3.2f + 1.5f * blur_extra;
+    }
+
+    out->valid = 1;
+    out->center_norm[0] = cm.xy[0];
+    out->center_norm[1] = cm.xy[1];
+    camera_sensor_to_policy_uv(cm.uv, out->uv);
+    out->range_m = cm.range_m;
+    out->score = d->score;
+    return 0;
+}

@@ -1,6 +1,7 @@
 #include "flight_safety.h"
 #include "flight_control.h"
 #include "hardware_config.h"
+#include "vision.h"
 #include <math.h>
 #include <string.h>
 
@@ -122,12 +123,14 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
 {
     float ray[3]={0,0,0},xy[2]={0,0},jac[2][3]={{0}},w[3],force,dt,ramp,margin;
     const int level_recovery = mode == FLIGHT_SAFETY_LEVEL_RECOVERY;
+    const int impact_arrest = mode == FLIGHT_SAFETY_IMPACT_ARREST;
     const int continuous_strike = mode == FLIGHT_SAFETY_CONTINUOUS_STRIKE;
     const int no_visual_target = mode != FLIGHT_SAFETY_VISION;
+    const float min_cos_tilt = impact_arrest ? 0.25f : 0.50f; /* 75.5 deg arrest vs 60 deg normal */
     if(!isfinite(lamp))return -1;
     for(int i=0;i<4;++i)if(!isfinite(proposed[i]))return -1;
     for(int i=0;i<3;++i)if(!isfinite(g[i]) || !isfinite(rates[i]))return -1;
-    if(!isfinite(uv[0]) || !isfinite(uv[1]) || -g[2]<.5f)return -1;
+    if(!isfinite(uv[0]) || !isfinite(uv[1]) || -g[2]<min_cos_tilt)return -1;
     if(!s->active || now<s->last_ms || now-s->last_ms>250) {
         flight_safety_reset(s);s->active=1;s->engaged_ms=now;s->last_ms=now;
     }
@@ -136,19 +139,24 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     float norm=g[0]*g[0]+g[1]*g[1]+g[2]*g[2];
     if(fabsf(norm-1)>0.02f)return -1;
     force=(clip(proposed[0],-1,1)+1)*.5f*FLIGHT_MAX_THRUST_N;
-    const float tilt_limit = (mode == FLIGHT_SAFETY_VISION || continuous_strike) ? SAFETY_VISION_TILT_LIMIT : SAFETY_TILT_LIMIT;
+    const float tilt_limit = impact_arrest ? 1.31f :
+        ((mode == FLIGHT_SAFETY_VISION || continuous_strike) ? SAFETY_VISION_TILT_LIMIT : SAFETY_TILT_LIMIT);
     for(int i=0;i<3;++i) {
         float desired=level_recovery?(i==0?3*g[1]-.3f*rates[0]:
-                         i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
+                         i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):
+                      impact_arrest?(i==0?4.8f*g[1]-.22f*rates[0]:
+                         i==1?-4.8f*g[0]-.22f*rates[1]:-.35f*rates[2]):
+                      proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
         float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
             (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) :
-            (continuous_strike ? (i==2 ? 1.4f : 2.2f) : SAFETY_RATE_LIMIT);
-        float limit=(level_recovery || mode==FLIGHT_SAFETY_POSITION_HOLD || continuous_strike)?
+            (impact_arrest ? (i==2 ? 2.5f : 4.5f) :
+             (continuous_strike ? (i==2 ? 1.4f : 2.2f) : SAFETY_RATE_LIMIT));
+        float limit=(level_recovery || impact_arrest || mode==FLIGHT_SAFETY_POSITION_HOLD || continuous_strike)?
                     max_rate:(0.25f+(max_rate-0.25f)*ramp);
         w[i]=clip(desired,-limit,limit);
         /* Keep fast 60 rad/s^2 slew for position_hold (no phase lag); 25 rad/s^2 for
          * continuous-strike homing/rebound; preserve 3.0 rad/s^2 for legacy vision mode. */
-        if(!level_recovery && dt>0.0f) {
+        if(!level_recovery && !impact_arrest && dt>0.0f) {
             float slew=mode==FLIGHT_SAFETY_POSITION_HOLD?60.0f:(continuous_strike?25.0f:3.0f);
             w[i]=clip(w[i],s->previous_rates[i]-slew*dt,s->previous_rates[i]+slew*dt);
         }
@@ -156,9 +164,10 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     /* A bounded model-based level/tilt-compensated thrust command. It is not
      * an altitude controller: no uncalibrated height/velocity is invented. */
     /* Range-based height hold and continuous-strike retreat must be able to command below-hover thrust. */
-    if(mode!=FLIGHT_SAFETY_POSITION_HOLD && !continuous_strike && (no_visual_target || ramp<1))
+    if(mode!=FLIGHT_SAFETY_POSITION_HOLD && !continuous_strike && !impact_arrest && (no_visual_target || ramp<1))
         force=fmaxf(force,FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1));
     if(level_recovery)force=FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1);
+    if(impact_arrest)force=clip(force,FLIGHT_MASS_KG*9.81f*0.65f,FLIGHT_MAX_THRUST_N*0.92f);
     if(!no_visual_target) {
         body_ray(uv,ray);
         if(pixels(ray,xy))return -1;
@@ -175,7 +184,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
         /* Image constraints apply only with a current detection. During loss
          * the stale ray must not override the deterministic level recovery. */
         if(!no_visual_target)for(int dim=0;dim<2;++dim) {
-            float high=(dim?480:640)-margin;
+            float high=(float)(dim?VISION_HEIGHT:VISION_WIDTH)-margin;
             constrain(w,jac[dim],(high-xy[dim])/.18f);
             for(int i=0;i<3;++i)j[i]=-jac[dim][i];
             constrain(w,j,(xy[dim]-margin)/.18f);
@@ -188,7 +197,9 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
         }
         for(int i=0;i<3;++i) {
             float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
-                (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) : SAFETY_RATE_LIMIT;
+                (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) :
+                (impact_arrest ? (i==2 ? 2.5f : 4.5f) :
+                 (continuous_strike ? (i==2 ? 1.4f : 2.2f) : SAFETY_RATE_LIMIT));
             w[i]=clip(w[i],-max_rate,max_rate);
         }
     }
@@ -203,7 +214,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
             memcpy(predicted_ray,ray,sizeof(predicted_ray));rotate(predicted_ray,w,.18f);
             allowed=allowed && !pixels(predicted_ray,pos);
             for(int dim=0;dim<2 && allowed;++dim) {
-                float low=fminf(margin,xy[dim]),high=fmaxf((dim?480:640)-margin,xy[dim]);
+                float low=fminf(margin,xy[dim]),high=fmaxf((float)(dim?VISION_HEIGHT:VISION_WIDTH)-margin,xy[dim]);
                 allowed=pos[dim]>=low-.1f && pos[dim]<=high+.1f;
             }
         }

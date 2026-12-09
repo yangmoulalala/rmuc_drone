@@ -1,6 +1,7 @@
 #ifndef DRONE_VISION_H
 #define DRONE_VISION_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef VISION_WIDTH
@@ -56,8 +57,34 @@ typedef struct {
     int target_color;
 } VisionConfig;
 
+typedef struct {
+    uint8_t valid;
+    uint8_t kind;            /* 0=none, 1=lamp_pair_4pt (<8m), 2=point_pair_2pt (8~14m) */
+    double  t_exp_ms;        /* Rolling-shutter row-corrected exposure midpoint time */
+    float   pts_norm[4][2];  /* Undistorted normalized camera coords (x/z, y/z):
+                                kind==1: L-top, L-bot, R-top, R-bot (4 endpoints);
+                                kind==2: L-center, R-center (2 centroids) */
+    float   center_norm[2];  /* Target center undistorted normalized coords (x/z, y/z) */
+    float   uv[2];           /* Policy virtual FoV uv */
+    float   range_m;         /* Coarse geometric range proxy */
+    float   lamp_len_px;     /* Mean lamp bar length (vertical-scaled px) */
+    float   sep_px;          /* Left-right lamp separation (px) */
+    float   sigma_px;        /* Dynamic measurement pixel std (scales with blur/mode) */
+    float   score;           /* Geometric confidence score */
+} TargetMeasurement;
+
 void vision_default_config(VisionConfig *cfg);
 int vision_detect_nv12(const uint8_t *nv12, int width, int height,
                        const VisionConfig *cfg, VisionDetection *out);
+/* Single-pass direct RAW10 detector: unpacks BGGR cells into compact buffers
+ * and extracts sparse red/blue candidates without full-frame Pass-2 scans. */
+int vision_detect_raw10(const uint8_t *raw, size_t bytes, unsigned stride,
+                        int width, int height, const VisionConfig *cfg,
+                        VisionDetection *out);
+/* Same single-pass RAW10 detector, optionally writing the generated NV12
+ * directly into nv12_out (when non-NULL) so preview frames do zero extra work. */
+int vision_detect_raw10_into(const uint8_t *raw, size_t bytes, unsigned stride,
+                             int width, int height, const VisionConfig *cfg,
+                             uint8_t *nv12_out, VisionDetection *out);
 
 #endif

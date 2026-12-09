@@ -81,9 +81,17 @@ int main(void)
     assert(feed(&s,wire_flow,sizeof(wire_flow),1440)==1);
     assert(!mtf02_read(&s,1440,100,&out));
     assert(s.malformed_frames>=3);
-    s.has_flow_delay=1;s.flow_delay_ms=37.5f;
+    s.has_flow_delay=1;s.flow_delay_ms=26.5f;
     assert(!mtf02_read(&s,1440,100,&out));
-    assert(out.has_flow_delay==1 && fabsf(out.flow_delay_ms-37.5f)<1e-6f);
+    assert(out.has_flow_delay==1 && fabsf(out.flow_delay_ms-26.5f)<1e-6f);
+    /* Independent X/Y optical flow scales (anisotropy calibration). */
+    memcpy(f,wire_flow,sizeof(f));
+    s.flow_scale_x=4.0f;s.flow_scale_y=2.8f;
+    put32(f+9,20);put32(f+13,20);f[17]=crc8(f+3,14);
+    assert(feed(&s,f,sizeof(f),1460)==1);
+    assert(!mtf02_read(&s,1460,100,&out));
+    assert(fabsf(out.flow_rate_y_rad_s/out.flow_rate_x_rad_s-(4.0f/2.8f))<1e-4f);
+    s.flow_scale_x=0;s.flow_scale_y=0;
     s.flow_scale=0;
     assert(mtf02_read(&s,1440,100,&out)<0);
     puts("MTF02 MSPv2: captured frames, CRC, signed fields, split freshness, intervals, scaling and recovery PASS");

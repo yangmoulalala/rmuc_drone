@@ -95,6 +95,11 @@ static void *emulate(void *arg)
                     n=36;payload[0]=2;payload[1]=(e->warmup && e->snapshots==1)?1:3;
                     put32(payload+2,(uint32_t)service);put32(payload+6,1500);put32(payload+10,500);
                     put32(payload+20,1000);memcpy(payload+32,q->data,4);
+                } else if(q->cmd==MSP2_DRONE_MISSION_STATE) {
+                    assert(q->len==1);
+                    n=18;payload[0]=1;payload[1]=0x19;
+                    payload[6]=0xe8;payload[7]=0x03; /* +1000 mg Z */
+                    put32(payload+14,(uint32_t)service);
                 } else if(q->cmd==MSP_ACCEL_COMMAND) {
                     ++e->accels;n=18;payload[5]=2;
                 } else if(q->cmd==200) {
@@ -122,7 +127,7 @@ transmit:
         for(unsigned i=oh;i<ot;++i)if(!output[i%128].ready) {
             Response *p=&output[i%128];
             if(wire<now)wire=now;
-            wire+=(p->n*10000000ULL+115199)/115200; /* 115200/8N1 reply airtime */
+            wire+=(p->n*10000000ULL+921599)/921600; /* 921600/8N1 reply airtime */
             p->ready=wire;
         }
         while(oh<ot && output[oh%128].ready<=now) {
@@ -171,7 +176,7 @@ int main(int argc,char **argv)
         m.snapshot_requests,m.snapshot_count,m.snapshot_rejected,m.snapshot_timeouts,stats.io_errors);fflush(stdout);fflush(stdout);
     assert(feedback>feedback_hz*.94f && feedback<feedback_hz*1.03f && control>hz*.97f && control<hz*1.03f);
     assert(m.imu_count==m.attitude_count && m.snapshot_count==m.imu_count && m.gyro_history_count==32);
-    if(bf || custom)assert(m.bf_custom_snapshot && !m.accel_valid && !m.accel_count);
+    if(bf || custom)assert(m.bf_custom_snapshot && !m.accel_valid && !m.accel_count && m.mission_supported && m.mission_count>=70);
     else assert(m.accel_valid && m.accel_count>85 && m.accel_count<105 && fabsf(m.accel_up_m_s2)<.01f);
     unsigned before=m.snapshot_count;
     until(us()+300000);fc_link_read(&link,&m,&stats);

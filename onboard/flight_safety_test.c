@@ -1,6 +1,7 @@
 #include "flight_safety.h"
 #include "flight_control.h"
 #include "hardware_config.h"
+#include "vision.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -72,7 +73,7 @@ static void test_safety(void)
         assert(!flight_safety_apply(&s,2014,g,rates,edge,20,0,p,out));
         float applied[3];for(int i=0;i<3;++i){applied[i]=out[i+1]*10;float lim=(i==2)?SAFETY_VISION_YAW_RATE_LIMIT:SAFETY_VISION_RATE_LIMIT;assert(fabsf(applied[i])<=lim+1e-5f);}
         prediction(edge,zero,before);prediction(edge,applied,after);
-        for(int i=0;i<2;++i){assert(after[i]>=fmin(28,before[i])-.15);assert(after[i]<=fmax((i?480:640)-28,before[i])+.15);}
+        for(int i=0;i<2;++i){assert(after[i]>=fmin(28,before[i])-.15);assert(after[i]<=fmax((i?VISION_HEIGHT:VISION_WIDTH)-28,before[i])+.15);}
         ++cases;
     }
     /* Recovery counters both bank/pitch and measured rates; no network coast.
@@ -84,6 +85,12 @@ static void test_safety(void)
     float tilt=sqrtf(g[0]*g[0]+g[1]*g[1]);assert(tilt>0);
     rates[2]=1;assert(!flight_safety_apply(&s,3014,g,rates,uv,0,1,stopped,out));assert(out[3]<0);
     flight_gravity(65,0,g);assert(flight_safety_apply(&s,3028,g,rates,uv,0,1,stopped,out));
+    /* Impact arrest tolerates up to 75 deg tilt for active leveling without cutting RC. */
+    flight_gravity(72,0,g);
+    assert(!flight_safety_apply(&s,3028,g,rates,uv,0,FLIGHT_SAFETY_IMPACT_ARREST,stopped,out));
+    assert(out[1]<0);
+    flight_gravity(85,0,g);
+    assert(flight_safety_apply(&s,3042,g,rates,uv,0,FLIGHT_SAFETY_IMPACT_ARREST,stopped,out));
     g[0]=NAN;assert(flight_safety_apply(&s,3028,g,rates,uv,0,1,stopped,out));
     flight_safety_reset(&s);assert(!s.active);
     {

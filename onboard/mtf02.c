@@ -106,8 +106,10 @@ int mtf02_open(Mtf02 *sensor, const char *device)
     memset(sensor, 0, sizeof(*sensor));
     sensor->fd = -1;
     sensor->flow_scale = MTF02_DEFAULT_FLOW_SCALE;
-    sensor->flow_delay_ms = 0.0f;
-    sensor->has_flow_delay = 0;
+    sensor->flow_scale_x = 0.0f;
+    sensor->flow_scale_y = 0.0f;
+    sensor->flow_delay_ms = MTF02_DEFAULT_FLOW_DELAY_MS;
+    sensor->has_flow_delay = 1;
     fd = open(device, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     if (tcgetattr(fd, &options) < 0) goto fail;
@@ -259,13 +261,16 @@ int mtf02_read(const Mtf02 *sensor, uint64_t now_ms,
      * INAV opflow_scale is counts/degree; the module provides no timestamp.
      * Use microsecond reception intervals when available to eliminate 1 ms
      * integer truncation noise (~5% at 49 Hz), rejecting first/batched samples. */
-    if (!(sensor->flow_scale > 0.01f && sensor->flow_scale <= 10000.0f)) return -1;
+    float scale_x = (sensor->flow_scale_x > 0.01f && sensor->flow_scale_x <= 10000.0f)
+                        ? sensor->flow_scale_x : sensor->flow_scale;
+    float scale_y = (sensor->flow_scale_y > 0.01f && sensor->flow_scale_y <= 10000.0f)
+                        ? sensor->flow_scale_y : sensor->flow_scale;
+    if (!(scale_x > 0.01f && scale_x <= 10000.0f && scale_y > 0.01f && scale_y <= 10000.0f)) return -1;
     float dt_s = sample->flow_delta_us >= 1000ULL ?
                  (float)sample->flow_delta_us * 1e-6f :
                  (float)sample->flow_delta_ms * 1e-3f;
-    float factor = 0.01745329251994329577f / (sensor->flow_scale * dt_s);
-    sample->flow_rate_x_rad_s = sample->flow_x * factor;
-    sample->flow_rate_y_rad_s = sample->flow_y * factor;
+    sample->flow_rate_x_rad_s = sample->flow_x * (0.01745329251994329577f / (scale_x * dt_s));
+    sample->flow_rate_y_rad_s = sample->flow_y * (0.01745329251994329577f / (scale_y * dt_s));
     sample->valid = 1;
     return 0;
 }

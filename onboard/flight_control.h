@@ -5,7 +5,7 @@
 
 #include "hardware_config.h"
 #define FLIGHT_MASS_KG HARDWARE_MASS_KG
-#define FLIGHT_MAX_THRUST_N 2.8f
+#define FLIGHT_MAX_THRUST_N 2.05f
 #define FLIGHT_MAX_RATE_RAD_S 10.0f
 
 /* BF 4.5.1/2026.6.2 Betaflight/Raceflight/KISS/Actual and legacy iNAV 10 curves.

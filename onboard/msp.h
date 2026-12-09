@@ -19,6 +19,7 @@
 #define MSP_SNAPSHOT_TIMEOUT_MS 60
 #define MSP_ACCEL_COMMAND 102
 #define MSP_ACCEL_HISTORY 32
+#define MSP_DEFAULT_BAUD 921600
 
 #ifndef DRONE_FC_MODE_DEFINED
 #define DRONE_FC_MODE_DEFINED
@@ -152,6 +153,7 @@ static inline int msp_is_betaflight(const MspClient *m)
            ((m->fc_major==4 && m->fc_minor==5 && m->api_minor==46) ||
             (m->fc_major==26 && m->fc_minor==6 && m->api_minor==48));
 }
+int msp_open_baud(MspClient *msp, const char *device, unsigned baud);
 int msp_open(MspClient *msp, const char *device);
 void msp_close(MspClient *msp);
 int msp_send_request(MspClient *msp, uint16_t command);

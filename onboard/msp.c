@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <time.h>
@@ -440,16 +441,39 @@ static void parse_byte(MspClient *msp, uint8_t b)
     }
 }
 
-int msp_open(MspClient *msp, const char *device)
+static speed_t baud_to_speed(unsigned baud)
+{
+    switch (baud) {
+    case 115200: return B115200;
+#ifdef B230400
+    case 230400: return B230400;
+#endif
+#ifdef B460800
+    case 460800: return B460800;
+#endif
+#ifdef B921600
+    case 921600: return B921600;
+#endif
+    default:
+#ifdef B921600
+        return B921600;
+#else
+        return B115200;
+#endif
+    }
+}
+
+int msp_open_baud(MspClient *msp, const char *device, unsigned baud)
 {
     struct termios tio;
+    speed_t speed = baud_to_speed(baud);
     memset(msp, 0, sizeof(*msp));
     msp->fd = open(device, O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (msp->fd < 0) return -1;
     if (tcgetattr(msp->fd, &tio) != 0) goto fail;
     cfmakeraw(&tio);
-    cfsetispeed(&tio, B115200);
-    cfsetospeed(&tio, B115200);
+    cfsetispeed(&tio, speed);
+    cfsetospeed(&tio, speed);
     tio.c_cflag |= CLOCAL | CREAD;
     tio.c_cflag &= ~(PARENB | CSTOPB | CRTSCTS);
     tio.c_cflag = (tio.c_cflag & ~CSIZE) | CS8;
@@ -463,6 +487,18 @@ fail:
     close(msp->fd);
     msp->fd = -1;
     return -1;
+}
+
+int msp_open(MspClient *msp, const char *device)
+{
+    unsigned baud = MSP_DEFAULT_BAUD;
+    const char *env = getenv("DRONE_FC_BAUD");
+    if (env && *env) {
+        unsigned long parsed = strtoul(env, NULL, 10);
+        if (parsed == 115200 || parsed == 230400 || parsed == 460800 || parsed == 921600)
+            baud = (unsigned)parsed;
+    }
+    return msp_open_baud(msp, device, baud);
 }
 
 void msp_close(MspClient *msp)

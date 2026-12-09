@@ -10,6 +10,7 @@
 #define MTF02_CONFIGURED_FLOW_SCALE 4.0f
 #define MTF02_CONFIGURED_ALIGNMENT 8u /* INAV CW270_DEG_FLIP: X'=-Y, Y'=-X */
 #define MTF02_DEFAULT_FLOW_SCALE MTF02_CONFIGURED_FLOW_SCALE
+#define MTF02_DEFAULT_FLOW_DELAY_MS 26.5f
 #define MTF02_MAX_PAYLOAD_SIZE 64
 #define MTF02_MAX_AGE_MS 100
 
@@ -39,6 +40,8 @@ typedef struct {
     uint64_t last_flow_received_ms, last_flow_received_us;
     uint64_t last_range_received_ms, last_byte_ms;
     float flow_scale;
+    float flow_scale_x;
+    float flow_scale_y;
     float flow_delay_ms;
     int has_flow_delay;
     Mtf02Sample sample;

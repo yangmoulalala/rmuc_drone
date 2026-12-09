@@ -52,10 +52,12 @@ static void *fc_worker(void *arg)
             slow+=(1+(now-slow)/50000)*50000;
         }
         if(now>=accel) {
-            unsigned period_us = msp_is_betaflight(&s->client) ? 25000 : 20000;
+            unsigned period_us = 20000; /* 50 Hz accel / 0x2F31 mission telemetry */
             if(!msp_is_betaflight(&s->client) && msp_send_request(&s->client,MSP_ACCEL_COMMAND))++s->stats.tx_errors;
-            else if(msp_is_betaflight(&s->client) && s->mission_enabled &&
-                    msp_send_mission_ctrl(&s->client, s->mission_mode))++s->stats.tx_errors;
+            else if(msp_is_betaflight(&s->client) && (s->client.bf_custom_snapshot || s->mission_enabled)) {
+                uint8_t mode = s->mission_enabled ? s->mission_mode : DRONE_FC_MODE_NORMAL;
+                if(msp_send_mission_ctrl(&s->client, mode))++s->stats.tx_errors;
+            }
             accel+=(1+(now-accel)/period_us)*period_us;
         }
         int fd=s->client.fd;

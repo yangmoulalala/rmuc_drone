@@ -61,6 +61,14 @@ int mtf_link_start(MtfLink *link,const char *device,float scale)
     link->started=1;
     return 0;
 }
+void mtf_link_set_flow_scales(MtfLink *link, float scale_x, float scale_y)
+{
+    if (!link) return;
+    if (link->started) pthread_mutex_lock(&link->mutex);
+    if (scale_x > 0.01f && scale_x <= 10000.0f) link->sensor.flow_scale_x = scale_x;
+    if (scale_y > 0.01f && scale_y <= 10000.0f) link->sensor.flow_scale_y = scale_y;
+    if (link->started) pthread_mutex_unlock(&link->mutex);
+}
 void mtf_link_set_flow_delay(MtfLink *link, float delay_ms)
 {
     if (!link) return;

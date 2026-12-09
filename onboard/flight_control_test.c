@@ -45,7 +45,7 @@ int main(void)
 {
     MspClient m=ready();
     static FlightPolicy state, fresh;
-    float a[4]={-0.23620714f,0.2f,-0.3f,0.4f},applied[4],g[3],out[4],expected[4];
+    float a[4]={0.04322927f,0.2f,-0.3f,0.4f},applied[4],g[3],out[4],expected[4];
     const float rate[3]={0,0,0},uv[2]={0.1f,-0.2f};
     uint16_t rc[4];
     int axis,pwm,k,expo;

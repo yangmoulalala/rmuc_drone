@@ -5,7 +5,7 @@
     "prop_dia": 0.045,
     "thickness": 0.065,
     "collision_box_side": 0.11,
-    "max_thrust": 2.8,
+    "max_thrust": 2.05,
     "tau_thrust": 0.02,
     "tau_rate": 0.025,
     "max_rate": 10.0,
@@ -115,7 +115,7 @@
     "calibration_c2": 1.6451533972269232,
     "plant_c1": 1.0772932692863892,
     "plant_c2": 1.270173667878505,
-    "tail_full_thrust": 2.8,
+    "tail_full_thrust": 2.05,
     "source_fit": "artifacts/log-thrust-training-20261113/rc-thrust-fit.json",
     "source_sha256": "9b2d6350b90412ead1ec1023d417fad9f9883ecaeb8657a8e71e319041b80fcd"
   }

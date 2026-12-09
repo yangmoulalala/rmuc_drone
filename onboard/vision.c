@@ -18,6 +18,13 @@ static uint32_t queue_buf[PIXELS];
  * component pass on empty scenes that contain no red candidate at all. */
 static int point_color_hint;
 static uint8_t point_mask[PIXELS/4];
+#define MAX_SPARSE_PURE_CELLS 8192
+static uint32_t sparse_pure_cells[MAX_SPARSE_PURE_CELLS];
+static unsigned sparse_pure_count;
+static int sparse_pure_overflow;
+static uint8_t raw10_tone[256];
+static int raw10_tone_ready;
+static uint8_t raw10_nv12_scratch[PIXELS * 3 / 2];
 
 static int clamp_i(int value, int lo, int hi)
 {
@@ -343,8 +350,12 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
 {
     int x, y;
     int target_blue = (cfg->target_color == VISION_COLOR_BLUE);
+    sparse_pure_count = 0;
+    sparse_pure_overflow = 0;
     /* NV12 chroma is shared by four pixels. Read and classify it once per
-     * cell; retain the per-pixel luma threshold and scan order. */
+     * cell; retain the per-pixel luma threshold and scan order. Also collect
+     * sparse pure-color candidate cells in the same pass so Pass-2 never needs
+     * a 339 KB memset + 508 KB full-frame rescan on RV1103. */
     for(y=0;y<VISION_HEIGHT;y+=2) {
         x=0;
 #ifdef __ARM_NEON
@@ -362,9 +373,23 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
                     vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(132)),
                     vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(VISION_WIDTH>=640?142:160)),
                             vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(VISION_WIDTH>=640?24:40)))));
+                uint8x8_t pure_cand=vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(132)),
+                    vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(140)),
+                            vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(22))));
                 uint8x8_t core=vand_u8(vcge_u8(yy,vdup_n_u8(190)),colour);
                 vst1_u8(point_mask+(y/2)*(VISION_WIDTH/2)+x/2,vorr_u8(red,core));
                 point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(red),0)!=0;
+                if (vget_lane_u64(vreinterpret_u64_u8(pure_cand),0)!=0 && !sparse_pure_overflow) {
+                    uint8_t pc[8];
+                    vst1_u8(pc, pure_cand);
+                    for (int k = 0; k < 8; ++k) {
+                        if (pc[k]) {
+                            if (sparse_pure_count < MAX_SPARSE_PURE_CELLS)
+                                sparse_pure_cells[sparse_pure_count++] = ((uint32_t)y << 16) | (uint32_t)(x + 2 * k);
+                            else { sparse_pure_overflow = 1; break; }
+                        }
+                    }
+                }
                 uint8x8x2_t repeated=vzip_u8(colour,colour);
                 uint8x16_t mask=vcombine_u8(repeated.val[0],repeated.val[1]);
                 vst1q_u8(mask_buf+at,vshrq_n_u8(vandq_u8(mask,
@@ -386,6 +411,13 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             int core=yy>=190 && colour;
             point_mask[(y/2)*(VISION_WIDTH/2)+x/2]=(uint8_t)(red || core);
             point_color_hint |= red;
+            if (!sparse_pure_overflow &&
+                ((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22))) {
+                if (sparse_pure_count < MAX_SPARSE_PURE_CELLS)
+                    sparse_pure_cells[sparse_pure_count++] = ((uint32_t)y << 16) | (uint32_t)x;
+                else
+                    sparse_pure_overflow = 1;
+            }
             mask_buf[at] = (uint8_t)(colour && p[at]>=190);
             mask_buf[at+1] = (uint8_t)(colour && p[at+1]>=190);
             mask_buf[at+VISION_WIDTH] = (uint8_t)(colour && p[at+VISION_WIDTH]>=190);
@@ -393,61 +425,62 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
         }
     }
     if(match_lamp_components(p,cfg,0,out)) return 1;
-    /* Fallback for pure saturated strips whose other channels stay dim. */
-    if(point_color_hint) {
+    /* Sparse fallback for pure saturated strips whose other channels stay dim.
+     * match_lamp_components() already cleared all interior mask_buf bits; only
+     * visit the sparse candidate cells recorded in Pass-1 (zero 339 KB memset!). */
+    if(point_color_hint && (sparse_pure_count > 0 || sparse_pure_overflow)) {
         int any_pure_color=0;
-        memset(mask_buf,0,PIXELS);
-        for(y=0;y<VISION_HEIGHT;y+=2) {
-            int uv_row=PIXELS+(y/2)*VISION_WIDTH;
-            x=0;
-#ifdef __ARM_NEON
-            if (!target_blue) {
-                for(;x+16<=VISION_WIDTH;x+=16) {
-                    uint8x8x2_t chroma=vld2_u8(p+uv_row+x);
-                    uint8x8_t cand=vand_u8(
-                        vcle_u8(chroma.val[0],vdup_n_u8(132)),
-                        vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(140)),
-                                vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(22))));
-                    if(vget_lane_u64(vreinterpret_u64_u8(cand),0)==0) continue;
-                    for(int k=0;k<16;k+=2) {
-                        int px=x+k,at=y*VISION_WIDTH+px,uv=uv_row+px;
-                        int u=p[uv],v=p[uv+1];
-                        if((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22)) {
-                            int y00=p[at],y01=p[at+1];
-                            int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
-                            int core_cell=(u>118 || v<170);
-                            int y_min=core_cell?175:82;
-                            uint8_t m00=(uint8_t)(y00>=y_min && target_strength(y00,u,v,0)>=200);
-                            uint8_t m01=(uint8_t)(y01>=y_min && target_strength(y01,u,v,0)>=200);
-                            uint8_t m10=(uint8_t)(y10>=y_min && target_strength(y10,u,v,0)>=200);
-                            uint8_t m11=(uint8_t)(y11>=y_min && target_strength(y11,u,v,0)>=200);
-                            mask_buf[at]=m00; mask_buf[at+1]=m01;
-                            mask_buf[at+VISION_WIDTH]=m10; mask_buf[at+VISION_WIDTH+1]=m11;
-                            any_pure_color |= m00 | m01 | m10 | m11;
-                        }
-                    }
-                }
-            }
-#endif
-            for(;x<VISION_WIDTH;x+=2) {
-                int at=y*VISION_WIDTH+x,uv=uv_row+x;
-                int ur=p[uv], vr=p[uv+1];
-                int u, v;
+        /* Clear 1-px border only (2.4 KB vs 339 KB full memset). */
+        memset(mask_buf, 0, VISION_WIDTH);
+        memset(mask_buf + (VISION_HEIGHT - 1) * VISION_WIDTH, 0, VISION_WIDTH);
+        for (int by = 1; by < VISION_HEIGHT - 1; ++by) {
+            mask_buf[by * VISION_WIDTH] = 0;
+            mask_buf[by * VISION_WIDTH + (VISION_WIDTH - 1)] = 0;
+        }
+        if (!sparse_pure_overflow) {
+            for (unsigned ci = 0; ci < sparse_pure_count; ++ci) {
+                int cy = (int)(sparse_pure_cells[ci] >> 16);
+                int cx = (int)(sparse_pure_cells[ci] & 0xFFFFu);
+                int at = cy * VISION_WIDTH + cx;
+                int uv = PIXELS + (cy / 2) * VISION_WIDTH + cx;
+                int ur = p[uv], vr = p[uv + 1], u, v;
                 target_chroma_pair(ur, vr, target_blue, &u, &v);
-                if((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22)) {
-                    int y00=p[at],y01=p[at+1];
-                    int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
-                    int core_cell=(u>118 || v<170);
-                    int y_min=core_cell?175:82;
-                    uint8_t m00=(uint8_t)(y00>=y_min && target_strength(y00,ur,vr,target_blue)>=200);
-                    uint8_t m01=(uint8_t)(y01>=y_min && target_strength(y01,ur,vr,target_blue)>=200);
-                    uint8_t m10=(uint8_t)(y10>=y_min && target_strength(y10,ur,vr,target_blue)>=200);
-                    uint8_t m11=(uint8_t)(y11>=y_min && target_strength(y11,ur,vr,target_blue)>=200);
-                    mask_buf[at]=m00;
-                    mask_buf[at+1]=m01;
-                    mask_buf[at+VISION_WIDTH]=m10;
-                    mask_buf[at+VISION_WIDTH+1]=m11;
-                    any_pure_color |= m00 | m01 | m10 | m11;
+                int y00 = p[at], y01 = p[at + 1];
+                int y10 = p[at + VISION_WIDTH], y11 = p[at + VISION_WIDTH + 1];
+                int core_cell = (u > 118 || v < 170);
+                int y_min = core_cell ? 175 : 82;
+                uint8_t m00 = (uint8_t)(y00 >= y_min && target_strength(y00, ur, vr, target_blue) >= 200);
+                uint8_t m01 = (uint8_t)(y01 >= y_min && target_strength(y01, ur, vr, target_blue) >= 200);
+                uint8_t m10 = (uint8_t)(y10 >= y_min && target_strength(y10, ur, vr, target_blue) >= 200);
+                uint8_t m11 = (uint8_t)(y11 >= y_min && target_strength(y11, ur, vr, target_blue) >= 200);
+                mask_buf[at] = m00;
+                mask_buf[at + 1] = m01;
+                mask_buf[at + VISION_WIDTH] = m10;
+                mask_buf[at + VISION_WIDTH + 1] = m11;
+                any_pure_color |= m00 | m01 | m10 | m11;
+            }
+        } else {
+            for(y=0;y<VISION_HEIGHT;y+=2) {
+                int uv_row=PIXELS+(y/2)*VISION_WIDTH;
+                for(x=0;x<VISION_WIDTH;x+=2) {
+                    int at=y*VISION_WIDTH+x,uv=uv_row+x;
+                    int ur=p[uv], vr=p[uv+1], u, v;
+                    target_chroma_pair(ur, vr, target_blue, &u, &v);
+                    if((u<=118 && v>=170 && v-u>=58) || (u<=132 && v>=140 && v-u>=22)) {
+                        int y00=p[at],y01=p[at+1];
+                        int y10=p[at+VISION_WIDTH],y11=p[at+VISION_WIDTH+1];
+                        int core_cell=(u>118 || v<170);
+                        int y_min=core_cell?175:82;
+                        uint8_t m00=(uint8_t)(y00>=y_min && target_strength(y00,ur,vr,target_blue)>=200);
+                        uint8_t m01=(uint8_t)(y01>=y_min && target_strength(y01,ur,vr,target_blue)>=200);
+                        uint8_t m10=(uint8_t)(y10>=y_min && target_strength(y10,ur,vr,target_blue)>=200);
+                        uint8_t m11=(uint8_t)(y11>=y_min && target_strength(y11,ur,vr,target_blue)>=200);
+                        mask_buf[at]=m00;
+                        mask_buf[at+1]=m01;
+                        mask_buf[at+VISION_WIDTH]=m10;
+                        mask_buf[at+VISION_WIDTH+1]=m11;
+                        any_pure_color |= m00 | m01 | m10 | m11;
+                    }
                 }
             }
         }
@@ -813,5 +846,226 @@ scan_components:
     }
 
     *out = best;
+    return 0;
+}
+
+static void init_raw10_tone_once(void)
+{
+    if (raw10_tone_ready) return;
+    for (unsigned i = 0; i < 256; ++i)
+        raw10_tone[i] = (uint8_t)lroundf(255.0f * sqrtf(i > 16 ? (float)(i - 16) / 239.0f : 0.0f));
+    raw10_tone_ready = 1;
+}
+
+static inline uint8_t clip_u8_i(int v)
+{
+    return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+int vision_detect_raw10(const uint8_t *raw, size_t bytes, unsigned stride,
+                        int width, int height, const VisionConfig *cfg,
+                        VisionDetection *out)
+{
+    return vision_detect_raw10_into(raw, bytes, stride, width, height, cfg, NULL, out);
+}
+
+int vision_detect_raw10_into(const uint8_t *raw, size_t bytes, unsigned stride,
+                             int width, int height, const VisionConfig *cfg,
+                             uint8_t *nv12_out, VisionDetection *out)
+{
+    int x, y;
+    if (!raw || !cfg || !out || width != VISION_WIDTH || height != VISION_HEIGHT ||
+        (width % 4) || (height % 2) ||
+        stride < (size_t)width * 5 / 4 || bytes < (size_t)stride * (size_t)height)
+        return -1;
+    init_raw10_tone_once();
+    memset(out, 0, sizeof(*out));
+    point_color_hint = 0;
+    sparse_pure_count = 0;
+    sparse_pure_overflow = 0;
+
+    const int target_blue = (cfg->target_color == VISION_COLOR_BLUE);
+    uint8_t *nv12 = nv12_out ? nv12_out : raw10_nv12_scratch;
+
+    /* Single-pass BGGR RAW10 unpack + BT.601 Y/UV + lamp/point/sparse-pure masks.
+     * Eliminates separate NV12 read pass and 339 KB Pass-2 memset on RV1103. */
+    for (y = 0; y < VISION_HEIGHT; y += 2) {
+        const uint8_t *top = raw + (size_t)y * stride;
+        const uint8_t *bottom = top + stride;
+        uint8_t *y0 = nv12 + (size_t)y * VISION_WIDTH;
+        uint8_t *y1 = y0 + VISION_WIDTH;
+        uint8_t *uv_dst = nv12 + (size_t)PIXELS + (size_t)(y / 2) * VISION_WIDTH;
+        uint8_t *m0 = mask_buf + (size_t)y * VISION_WIDTH;
+        uint8_t *m1 = m0 + VISION_WIDTH;
+        uint8_t *pm = point_mask + (size_t)(y / 2) * (VISION_WIDTH / 2);
+        x = 0;
+#ifdef __ARM_NEON
+        if (!target_blue) {
+            uint8x8_t row_red_any = vdup_n_u8(0);
+            uint8x8_t row_pure_any = vdup_n_u8(0);
+            uint8_t row_pure[VISION_WIDTH / 2];
+            for (; x + 16 <= VISION_WIDTH; x += 16, top += 20, bottom += 20) {
+                int16_t red[8], green[8], blue[8];
+                for (unsigned i = 0; i < 8; i += 2) {
+                    const uint8_t *tp = top + (i / 2) * 5;
+                    const uint8_t *bp = bottom + (i / 2) * 5;
+                    blue[i] = raw10_tone[(tp[0] >> 2) | ((tp[1] & 3) << 6)];
+                    red[i] = raw10_tone[(bp[1] >> 4) | ((bp[2] & 15) << 4)];
+                    green[i] = (raw10_tone[(tp[1] >> 4) | ((tp[2] & 15) << 4)] +
+                                raw10_tone[(bp[0] >> 2) | ((bp[1] & 3) << 6)] + 1) / 2;
+                    blue[i + 1] = raw10_tone[(tp[2] >> 6) | ((tp[3] & 63) << 2)];
+                    red[i + 1] = raw10_tone[bp[4]];
+                    green[i + 1] = (raw10_tone[tp[4]] +
+                                    raw10_tone[(bp[2] >> 6) | ((bp[3] & 63) << 2)] + 1) / 2;
+                }
+                int16x8_t rv = vld1q_s16(red), gv = vld1q_s16(green), bv = vld1q_s16(blue);
+                uint16x8_t yy16 = vaddq_u16(vreinterpretq_u16_s16(
+                    vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(rv, 77), gv, 150), bv, 29)), vdupq_n_u16(128));
+                int16x8_t uv_u = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(rv, -43), gv, -85), bv, 128);
+                int16x8_t uv_v = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(rv, 128), gv, -107), bv, -21);
+                uint8x8_t y8 = vshrn_n_u16(yy16, 8);
+                uv_u = vaddq_s16(vshrq_n_s16(vqaddq_s16(uv_u, vdupq_n_s16(128)), 8), vdupq_n_s16(128));
+                uv_v = vaddq_s16(vshrq_n_s16(vqaddq_s16(uv_v, vdupq_n_s16(128)), 8), vdupq_n_s16(128));
+                uint8x8_t u8 = vqmovun_s16(uv_u);
+                uint8x8_t v8 = vqmovun_s16(uv_v);
+
+                uint8x8x2_t y_rep = vzip_u8(y8, y8);
+                uint8x16_t y16 = vcombine_u8(y_rep.val[0], y_rep.val[1]);
+                uint8x8x2_t chroma = {{u8, v8}};
+                vst1q_u8(y0 + x, y16);
+                vst1q_u8(y1 + x, y16);
+                vst2_u8(uv_dst + x, chroma);
+
+                uint8x8_t colour = vand_u8(vcle_u8(u8, vdup_n_u8(136)), vcge_u8(v8, vdup_n_u8(120)));
+                uint8x8_t red_m = vand_u8(vcge_u8(y8, vdup_n_u8(VISION_WIDTH >= 640 ? 36 : 50)),
+                    vand_u8(vcle_u8(u8, vdup_n_u8(132)),
+                    vand_u8(vcge_u8(v8, vdup_n_u8(VISION_WIDTH >= 640 ? 142 : 160)),
+                            vcge_u8(vqsub_u8(v8, u8), vdup_n_u8(VISION_WIDTH >= 640 ? 24 : 40)))));
+                uint8x8_t pure_cand = vand_u8(vcle_u8(u8, vdup_n_u8(132)),
+                    vand_u8(vcge_u8(v8, vdup_n_u8(140)),
+                            vcge_u8(vqsub_u8(v8, u8), vdup_n_u8(22))));
+                uint8x8_t core = vand_u8(vcge_u8(y8, vdup_n_u8(190)), colour);
+                vst1_u8(pm + x / 2, vorr_u8(red_m, core));
+                vst1_u8(row_pure + x / 2, pure_cand);
+                row_red_any = vorr_u8(row_red_any, red_m);
+                row_pure_any = vorr_u8(row_pure_any, pure_cand);
+                uint8x8_t core01 = vshr_n_u8(core, 7);
+                uint8x8x2_t m_rep = vzip_u8(core01, core01);
+                uint8x16_t m16 = vcombine_u8(m_rep.val[0], m_rep.val[1]);
+                vst1q_u8(m0 + x, m16);
+                vst1q_u8(m1 + x, m16);
+            }
+            /* Only transfer NEON->ARM ONCE per row (eliminates 21,200 Cortex-A7 stalls/frame!) */
+            point_color_hint |= vget_lane_u64(vreinterpret_u64_u8(row_red_any), 0) != 0;
+            if (vget_lane_u64(vreinterpret_u64_u8(row_pure_any), 0) != 0 && !sparse_pure_overflow) {
+                for (int cx = 0; cx < x / 2; ++cx) {
+                    if (row_pure[cx]) {
+                        if (sparse_pure_count < MAX_SPARSE_PURE_CELLS)
+                            sparse_pure_cells[sparse_pure_count++] = ((uint32_t)y << 16) | (uint32_t)(cx * 2);
+                        else { sparse_pure_overflow = 1; break; }
+                    }
+                }
+            }
+        }
+#endif
+        for (; x < VISION_WIDTH; x += 4, top += 5, bottom += 5) {
+            unsigned b_s[2] = {
+                (unsigned)((top[0] >> 2) | ((top[1] & 3) << 6)),
+                (unsigned)((top[2] >> 6) | ((top[3] & 63) << 2))
+            };
+            unsigned g0_s[2] = {
+                (unsigned)((top[1] >> 4) | ((top[2] & 15) << 4)),
+                (unsigned)top[4]
+            };
+            unsigned g1_s[2] = {
+                (unsigned)((bottom[0] >> 2) | ((bottom[1] & 3) << 6)),
+                (unsigned)((bottom[2] >> 6) | ((bottom[3] & 63) << 2))
+            };
+            unsigned r_s[2] = {
+                (unsigned)((bottom[1] >> 4) | ((bottom[2] & 15) << 4)),
+                (unsigned)bottom[4]
+            };
+            for (int k = 0; k < 2; ++k) {
+                int cx = x + 2 * k;
+                int b = raw10_tone[b_s[k]];
+                int r = raw10_tone[r_s[k]];
+                int g = (raw10_tone[g0_s[k]] + raw10_tone[g1_s[k]] + 1) / 2;
+                uint8_t yy = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                uint8_t ur = clip_u8_i(128 + ((-43 * r - 85 * g + 128 * b + 128) >> 8));
+                uint8_t vr = clip_u8_i(128 + ((128 * r - 107 * g - 21 * b + 128) >> 8));
+                y0[cx] = y0[cx + 1] = yy;
+                y1[cx] = y1[cx + 1] = yy;
+                uv_dst[cx] = ur;
+                uv_dst[cx + 1] = vr;
+
+                int u, v;
+                target_chroma_pair(ur, vr, target_blue, &u, &v);
+                int colour = u <= 136 && v >= 120;
+                int red_f = (VISION_WIDTH >= 640) ?
+                    (yy >= 36 && u <= 132 && v >= 142 && v - u >= 24) :
+                    (yy >= 50 && u <= 130 && v >= 160 && v - u >= 40);
+                int core = yy >= 190 && colour;
+                pm[cx / 2] = (uint8_t)(red_f || core);
+                point_color_hint |= red_f;
+                if (!sparse_pure_overflow &&
+                    ((u <= 118 && v >= 170 && v - u >= 58) || (u <= 132 && v >= 140 && v - u >= 22))) {
+                    if (sparse_pure_count < MAX_SPARSE_PURE_CELLS)
+                        sparse_pure_cells[sparse_pure_count++] = ((uint32_t)y << 16) | (uint32_t)cx;
+                    else
+                        sparse_pure_overflow = 1;
+                }
+                uint8_t mv = (uint8_t)core;
+                m0[cx] = m0[cx + 1] = mv;
+                m1[cx] = m1[cx + 1] = mv;
+            }
+        }
+    }
+
+    if (match_lamp_components(nv12, cfg, 0, out)) return 0;
+    if (point_color_hint && (sparse_pure_count > 0 || sparse_pure_overflow)) {
+        int any_pure_color = 0;
+        memset(mask_buf, 0, VISION_WIDTH);
+        memset(mask_buf + (VISION_HEIGHT - 1) * VISION_WIDTH, 0, VISION_WIDTH);
+        for (int by = 1; by < VISION_HEIGHT - 1; ++by) {
+            mask_buf[by * VISION_WIDTH] = 0;
+            mask_buf[by * VISION_WIDTH + (VISION_WIDTH - 1)] = 0;
+        }
+        if (!sparse_pure_overflow) {
+            for (unsigned ci = 0; ci < sparse_pure_count; ++ci) {
+                int cy = (int)(sparse_pure_cells[ci] >> 16);
+                int cx = (int)(sparse_pure_cells[ci] & 0xFFFFu);
+                int at = cy * VISION_WIDTH + cx;
+                int uv = PIXELS + (cy / 2) * VISION_WIDTH + cx;
+                int ur = nv12[uv], vr = nv12[uv + 1], u, v;
+                target_chroma_pair(ur, vr, target_blue, &u, &v);
+                int yy = nv12[at];
+                int y_min = (u > 118 || v < 170) ? 175 : 82;
+                uint8_t mv = (uint8_t)(yy >= y_min && target_strength(yy, ur, vr, target_blue) >= 200);
+                mask_buf[at] = mask_buf[at + 1] = mv;
+                mask_buf[at + VISION_WIDTH] = mask_buf[at + VISION_WIDTH + 1] = mv;
+                any_pure_color |= mv;
+            }
+        } else {
+            for (y = 0; y < VISION_HEIGHT; y += 2) {
+                int uv_row = PIXELS + (y / 2) * VISION_WIDTH;
+                for (x = 0; x < VISION_WIDTH; x += 2) {
+                    int at = y * VISION_WIDTH + x, uv = uv_row + x;
+                    int ur = nv12[uv], vr = nv12[uv + 1], u, v;
+                    target_chroma_pair(ur, vr, target_blue, &u, &v);
+                    if ((u <= 118 && v >= 170 && v - u >= 58) || (u <= 132 && v >= 140 && v - u >= 22)) {
+                        int yy = nv12[at];
+                        int y_min = (u > 118 || v < 170) ? 175 : 82;
+                        uint8_t mv = (uint8_t)(yy >= y_min && target_strength(yy, ur, vr, target_blue) >= 200);
+                        mask_buf[at] = mask_buf[at + 1] = mv;
+                        mask_buf[at + VISION_WIDTH] = mask_buf[at + VISION_WIDTH + 1] = mv;
+                        any_pure_color |= mv;
+                    }
+                }
+            }
+        }
+        if (any_pure_color && match_lamp_components(nv12, cfg, 1, out)) return 0;
+    }
+    if (point_color_hint && detect_point_pair(nv12, cfg, out)) return 0;
+    if (!cfg->require_lamps) return vision_detect_nv12(nv12, width, height, cfg, out);
     return 0;
 }

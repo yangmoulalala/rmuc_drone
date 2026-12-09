@@ -124,6 +124,13 @@ int main(int argc,char **argv)
         vision_detect_nv12(nv12,320,240,&cfg,&d);
         CHECK(d.valid && d.lamp_pair==VISION_LAMP_PAIR && !d.quad_ok);
         CHECK(fabsf(d.cx-160.0f)<2.0f && fabsf(d.cy-110.0f)<2.0f);
+        /* Verify single-pass direct RAW10 detector matches NV12 path exactly. */
+        {
+            VisionDetection d_raw;
+            CHECK(vision_detect_raw10(frame,512*240,512,320,240,&cfg,&d_raw)==0);
+            CHECK(d_raw.valid && d_raw.lamp_pair==VISION_LAMP_PAIR);
+            CHECK(fabsf(d_raw.cx-d.cx)<0.05f && fabsf(d_raw.cy-d.cy)<0.05f);
+        }
     }
     printf("CIF packing, stride, BGGR colour, malformed frames, legacy purple reject and red lamps PASS (%.2f,%.2f)\n",d.cx,d.cy);
     free(frame);free(nv12);return 0;

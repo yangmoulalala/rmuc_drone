@@ -29,5 +29,13 @@ int camera_measure_lamps(const CameraModel *model, const VisionDetection *detect
 int camera_measure_target(const CameraModel *model, const VisionDetection *detection,
                           float lamp_length_m, float board_width_m,
                           CameraMeasurement *measurement);
+/* Build unified Layer 1 TargetMeasurement with undistorted 4 endpoints (or 2
+ * centroids), rigid aspect-ratio gate, rolling-shutter exposure midpoint, and
+ * angular-rate-adaptive measurement noise sigma_px. */
+int camera_build_target_measurement(const CameraModel *model,
+                                    const VisionDetection *detection,
+                                    float lamp_length_m, float board_width_m,
+                                    double t_exp_ms, float gyro_norm_rad_s,
+                                    TargetMeasurement *out);
 
 #endif
