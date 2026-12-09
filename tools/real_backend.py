@@ -48,17 +48,22 @@ DEFAULT_NV12_CTRLS = {"exposure": 408, "vertical_blanking": 336, "analogue_gain"
 
 DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
     "hold_altitude": 0.0,       # 0 = auto; >0 = hover altitude after losing target (m)
-    "takeoff_altitude": 0.35,   # m
-    "aim_altitude": 1.05,       # 0 = auto track visual target Z; 0.30..3.0 = explicit armor strike height (m)
-    "approach_speed": 2.65,     # m/s
+    "takeoff_altitude": 0.40,   # m
+    "aim_altitude": 1.06,       # 0 = auto track visual target Z; 0.30..3.0 = explicit armor strike height (m)
+    "approach_speed": 2.00,     # m/s (legacy alias for strike_speed_m_s)
+    "strike_speed_m_s": 2.00,   # m/s (user-configurable strike speed, 1.0..3.2 m/s)
+    "cruise_speed_m_s": 2.60,   # m/s (cross-arena corridor cruise speed, 1.2..3.5 m/s)
+    "mission_profile": "cross_arena_pad2",  # local_floor | same_side_pad1 | cross_arena_pad2 | cross_arena_20m
+    "route_waypoints": "",      # optional "x1,y1,z1,tol1;x2,y2,z2,tol2" override
     "search_yaw_rate": 120.0,   # deg/s (0 = hover without yaw sweep)
-    "retreat_dist": 0.82,       # m
-    "retreat_speed": 1.65,      # m/s
+    "retreat_dist": 1.05,       # m
+    "retreat_speed": 1.40,      # m/s
     "low_battery": 2.80,        # V (1S under-load hover-equivalent cutoff)
-    "impact_g": 2.00,           # g
+    "impact_g": 1.00,           # g
     "max_turtle": 3,            # 0..6
-    "use_s55_approach": False,  # bool
+    "use_s55_approach": False,  # bool (default False per unified rearchitecture)
     "route_mode": "auto",       # "auto" | "corridor" | "floor"
+    "flight_test_level": "full",  # full | level1_hover | level2_standoff | level3_single
     "target_color": "red",      # "red" or "blue"
 }
 
@@ -67,6 +72,8 @@ _RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
     "takeoff_altitude": (0.25, 3.0),
     "aim_altitude": (0.0, 3.0),
     "approach_speed": (0.8, 3.5),
+    "strike_speed_m_s": (1.0, 3.2),
+    "cruise_speed_m_s": (1.2, 3.5),
     "search_yaw_rate": (0.0, 160.0),
     "retreat_dist": (0.5, 3.5),
     "retreat_speed": (0.3, 2.2),
@@ -144,9 +151,42 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
             out["route_mode"] = "corridor"
         else:
             out["route_mode"] = "auto"
+    if "mission_profile" in raw and raw["mission_profile"] is not None:
+        mp = str(raw["mission_profile"]).strip().lower()
+        if mp in ("local_floor", "floor", "0"):
+            out["mission_profile"] = "local_floor"
+        elif mp in ("same_side_pad1", "pad1", "1"):
+            out["mission_profile"] = "same_side_pad1"
+        elif mp in ("cross_arena_20m", "20m", "3"):
+            out["mission_profile"] = "cross_arena_20m"
+        else:
+            out["mission_profile"] = "cross_arena_pad2"
+    if "strike_speed_m_s" not in raw and "approach_speed" in raw:
+        out["strike_speed_m_s"] = round(max(1.0, min(3.2, float(out["approach_speed"]))), 3)
+    if "route_waypoints" in raw and raw["route_waypoints"] is not None:
+        rw = raw["route_waypoints"]
+        if isinstance(rw, list):
+            parts = []
+            for wp in rw[:8]:
+                if isinstance(wp, (list, tuple)) and len(wp) >= 3:
+                    tol = float(wp[3]) if len(wp) >= 4 else 0.75
+                    parts.append(f"{float(wp[0]):.2f},{float(wp[1]):.2f},{float(wp[2]):.2f},{tol:.2f}")
+            out["route_waypoints"] = ";".join(parts)
+        else:
+            out["route_waypoints"] = str(rw).strip()
     if "target_color" in raw and raw["target_color"] is not None:
         tc = str(raw["target_color"]).strip().lower()
         out["target_color"] = "blue" if tc in ("blue", "1") else "red"
+    if "flight_test_level" in raw and raw["flight_test_level"] is not None:
+        fl = str(raw["flight_test_level"]).strip().lower()
+        if fl in ("level1_hover", "level1", "1"):
+            out["flight_test_level"] = "level1_hover"
+        elif fl in ("level2_standoff", "level2", "2"):
+            out["flight_test_level"] = "level2_standoff"
+        elif fl in ("level3_single", "level3", "3"):
+            out["flight_test_level"] = "level3_single"
+        else:
+            out["flight_test_level"] = "full"
     return out
 
 
@@ -181,6 +221,10 @@ def format_runtime_params_file(params: dict[str, Any], mission_enabled: bool = F
         f"takeoff_altitude={norm['takeoff_altitude']:.2f}",
         f"aim_altitude={norm['aim_altitude']:.2f}",
         f"approach_speed={norm['approach_speed']:.2f}",
+        f"strike_speed_m_s={norm['strike_speed_m_s']:.2f}",
+        f"cruise_speed_m_s={norm['cruise_speed_m_s']:.2f}",
+        f"mission_profile={norm['mission_profile']}",
+        f"route_waypoints={norm['route_waypoints']}",
         f"search_yaw_rate={norm['search_yaw_rate']:.1f}",
         f"retreat_dist={norm['retreat_dist']:.2f}",
         f"retreat_speed={norm['retreat_speed']:.2f}",
@@ -189,6 +233,7 @@ def format_runtime_params_file(params: dict[str, Any], mission_enabled: bool = F
         f"max_turtle={int(norm['max_turtle'])}",
         f"use_s55_approach={1 if norm['use_s55_approach'] else 0}",
         f"route_mode={norm['route_mode']}",
+        f"flight_test_level={norm['flight_test_level']}",
         f"target_color={norm['target_color']}",
     ]
     return "\n".join(lines) + "\n"

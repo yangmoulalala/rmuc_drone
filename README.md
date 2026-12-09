@@ -1,6 +1,6 @@
 # Drone：视觉引导无人机
 
-当前源码为定点v14（含 GNC 2.1 优化）与全自主单任务高速截击状态机（`--mission`：[mission_control.c](onboard/mission_control.c) + [strike_estimator.c](onboard/strike_estimator.c)，无需飞手代飞，从起飞台全自主离台绕塔奔袭、三维 True-PN 高速撞击并在有电时定距循环复击，低电自动降落）。`s55_hold` 模式下低质量光流保持定高、航向和回正，可靠光流恢复后恢复水平控制；有稳定有效视觉目标时由s55策略导航，无目标时定点。状态与历史记录见[定点状态](onboard/POSITION_HOLD.md)，数据集中在`work/position-hold-current/`。
+当前源码已完成统一飞控重构（Phase 0–3 代码合龙）：`--mission` / 3D 仿真 `autopilot` 模式 100% 共享同一套 C 核心 [autopilot_core.c](onboard/autopilot_core.c) + 9 态目标相对像素空间 ESKF [target_eskf.c](onboard/target_eskf.c)，支持 20 m 全场自主跨场、自适应 `d_standoff(strike_speed_m_s)` 调速撞击、75° 撞击改平与活塞复撞；[mission_control.c](onboard/mission_control.c) 与 `s55_hold` 定点模式保留用于兼容回归（[定点状态](onboard/POSITION_HOLD.md)，数据在 `work/position-hold-current/`）。实施路线与阶段进展见 [docs/plan-unified-rearchitecture.md](docs/plan-unified-rearchitecture.md)。
 
 三个控制方案分别为主分支时序DAgger、非对称PPO和视觉惯性控制，代码/记录按方案分目录，共享仿真、时序网络和机载工具。当前`codex/visual-inertial-control`已包含`codex/asymmetric-ppo-research`的历史；main分支保存已部署s55基线方案，未提交飞控修改保留，清理结果尚未提交。
 

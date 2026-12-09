@@ -462,7 +462,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770, help="HTTP port for Web UI")
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_PATH, help="Drone hardware & randomization config JSON")
     ap.add_argument("--no-randomize", action="store_true", help="Disable hardware & mounting domain randomization")
-    ap.add_argument("--seed", type=int, default=42, help="Random seed for hardware/mounting randomization")
+    ap.add_argument("--seed", type=int, default=None, help="Optional fixed random seed (default: fresh random seed every run)")
     ap.add_argument("--preset", type=str, default="cross_arena_pad2_to_base_plus_x", help="Default simulation scenario preset")
     ap.add_argument("--mode", type=str, choices=["mission", "s55_hold"], default=None, help="Optional CLI override for onboard C control mode (default follows WebUI cfg/runtime-params.json)")
     ap.add_argument("--pilot-transit", action="store_true", help="Enable legacy simulated pilot transit waypoints")
@@ -485,6 +485,7 @@ def main() -> None:
         control_mode=resolved_mode,
         add_vertical_boards=not args.cad_only_armor,
         seed=args.seed,
+        seed_locked=(args.seed is not None),
         profile_path=args.profile,
         randomize=False if args.no_randomize else None,
         pilot_waypoints=wps,

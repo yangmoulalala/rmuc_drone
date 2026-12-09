@@ -340,17 +340,25 @@
       <h3>场景与机载模式配置</h3>
       <div class="row">
         <select id="sel-preset">
-          <option value="cross_arena_pad2_to_base_plus_x">跨场 Pad2 → +X 基地（默认）</option>
+          <option value="cross_arena_20m_to_base_plus_x">跨场 20m 后场 → +X 基地（全自主穿场）</option>
+          <option value="cross_arena_pad2_to_base_plus_x">跨场 Pad2 → +X 基地（12.5m）</option>
           <option value="same_side_pad1_to_base_plus_x">同侧 Pad1 → +X 基地</option>
           <option value="same_side_pad2_to_base_minus_x">同侧 Pad2 → -X 基地</option>
+          <option value="midrange_base_plus_x_3m">平地 3m → +X 基地</option>
         </select>
       </div>
       <div class="row">
         <select id="sel-mode">
-          <option value="mission">--mission 全自主任务状态机</option>
+          <option value="autopilot">autopilot_core 统一飞控架构（推荐）</option>
+          <option value="mission">--mission 兼容模式（走 autopilot_core）</option>
           <option value="s55_hold">position_hold + s55 视觉策略</option>
         </select>
         <button id="btn-apply" class="primary">应用并启动</button>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="chk-seed-lock" /> 锁定随机种子</label>
+        <input id="inp-seed" type="number" step="1" placeholder="随机" style="width:92px;" />
+        <span id="lbl-seed" style="font-size:11px;color:var(--muted);">seed=-</span>
       </div>
       <div class="row">
         <label><input type="checkbox" id="chk-pilot" /> 人工绕塔代飞辅助（默认关闭：全程纯自主完成）</label>
@@ -394,6 +402,8 @@
         <div class="kv"><span>光流状态</span><span id="t-flow">-</span></div>
         <div class="kv"><span>冲击峰值</span><span id="t-impg">-</span></div>
         <div class="kv"><span>高度估计</span><span id="t-hest">-</span></div>
+        <div class="kv"><span>助跑距 / T/W限速</span><span id="t-dso">-</span></div>
+        <div class="kv"><span>k_hat / σ(y,z)</span><span id="t-eskf">-</span></div>
       </div>
     </div>
 
@@ -530,6 +540,38 @@
         <button id="r-svc-start" style="flex:1">启动策略</button>
         <button id="r-svc-stop" style="flex:1">停止策略</button>
         <button id="r-svc-restart" style="flex:1">重启策略</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3><span>快捷撞击速度与任务参数</span><span id="rq-badge" style="font-size:10px;color:var(--accent)">同步程序参数</span></h3>
+      <div class="slider-row">
+        <span>撞击速度 m/s</span>
+        <input id="rq-speed-r" type="range" min="1.00" max="3.20" step="0.05" value="1.20" />
+        <input id="rq-speed" type="number" min="1.00" max="3.20" step="0.05" value="1.20" />
+      </div>
+      <div class="row" style="gap:4px;">
+        <button type="button" class="rq-spd-preset" data-v="1.20" style="flex:1;padding:3px 0;font-size:11px;">1.2</button>
+        <button type="button" class="rq-spd-preset" data-v="1.50" style="flex:1;padding:3px 0;font-size:11px;">1.5</button>
+        <button type="button" class="rq-spd-preset" data-v="1.80" style="flex:1;padding:3px 0;font-size:11px;">1.8</button>
+        <button type="button" class="rq-spd-preset" data-v="2.00" style="flex:1;padding:3px 0;font-size:11px;">2.0</button>
+        <button type="button" class="rq-spd-preset" data-v="2.40" style="flex:1;padding:3px 0;font-size:11px;">2.4</button>
+      </div>
+      <div class="row">
+        <select id="rq-test-level" style="flex:1.5" title="Phase 4 试飞安全门控">
+          <option value="full">正式全任务（连续复撞）</option>
+          <option value="level3_single">Level 3：单次受控撞击→悬停</option>
+          <option value="level2_standoff">Level 2：视觉对准（屏蔽撞击）</option>
+          <option value="level1_hover">Level 1：室内纯悬停</option>
+        </select>
+        <select id="rq-color" style="flex:0.7" title="目标灯条颜色">
+          <option value="red">红甲</option>
+          <option value="blue">蓝甲</option>
+        </select>
+      </div>
+      <div class="row" style="margin-bottom:0">
+        <button id="rq-btn-pull" style="flex:0.8">读取板端</button>
+        <button id="rq-btn-apply" class="primary" style="flex:1.4">保存并写入真机（重启策略）</button>
       </div>
     </div>
 
@@ -702,11 +744,19 @@
           </div>
           <div class="p-field">
             <div class="p-field-top">
-              <label for="u-speed">接近 / 撞击速度</label>
-              <span class="unit">0.80 ~ 3.50 m/s</span>
+              <label for="u-speed">撞击速度 (strike_speed_m_s)</label>
+              <span class="unit">1.00 ~ 3.20 m/s（自适应助跑距离）</span>
             </div>
-            <input id="u-speed" type="number" step="0.05" min="0.8" max="3.5" value="2.65" />
-            <div class="desc">锁定目标后的接近速度与末端冲撞速度。</div>
+            <input id="u-speed" type="number" step="0.05" min="1.0" max="3.2" value="2.00" />
+            <div class="desc">用户可配目标撞击速度；飞控按实测电压与 <code>k_hat</code> 自动计算助跑距 <code>d_standoff</code>（0.85~1.85 m），并在电量偏低时平滑降额保护垂直升力。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-cruise-speed">跨场走廊巡航速度 (cruise_speed_m_s)</label>
+              <span class="unit">1.20 ~ 3.50 m/s</span>
+            </div>
+            <input id="u-cruise-speed" type="number" step="0.05" min="1.2" max="3.5" value="2.60" />
+            <div class="desc">20 m 全自主跨场或 Pad2 走廊段的巡航速度。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
@@ -769,7 +819,38 @@
           <label class="p-check"><input id="u-use-s55" type="checkbox" /> <code>--mission</code> 接近阶段启用 s55 神经网络策略</label>
           <div class="p-field">
             <div class="p-field-top">
-              <label for="u-route-mode">起飞航线模式（真机 / 任务）</label>
+              <label for="u-mission-profile">任务航线配置 (mission_profile)</label>
+              <span class="unit">local_floor / pad1 / pad2 / 20m</span>
+            </div>
+            <select id="u-mission-profile">
+              <option value="local_floor">平地近距测试 (local_floor)</option>
+              <option value="same_side_pad1">同侧高台 Pad1 (same_side_pad1)</option>
+              <option value="cross_arena_pad2" selected>跨场高台 Pad2 (cross_arena_pad2)</option>
+              <option value="cross_arena_20m">跨场 20m 后场走廊 (cross_arena_20m)</option>
+            </select>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-flight-test-level">Phase 4 试飞安全门控 (flight_test_level)</label>
+              <span class="unit">full / L1 / L2 / L3</span>
+            </div>
+            <select id="u-flight-test-level">
+              <option value="full" selected>完整任务 / Level 4–5 (full)</option>
+              <option value="level1_hover">Level 1: 仅 0.8m 悬停测试 (level1_hover)</option>
+              <option value="level2_standoff">Level 2: Standoff 对准屏蔽撞击 (level2_standoff)</option>
+              <option value="level3_single">Level 3: 单次受控撞击后悬停 (level3_single)</option>
+            </select>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-waypoints">自定义航点 (x,y,z,tol;... 留空走默认)</label>
+              <button type="button" id="btn-mirror-wp" style="padding:2px 8px;font-size:11px;">红/蓝 Y 镜像</button>
+            </div>
+            <input id="u-waypoints" type="text" placeholder="例: 1.4,-1.55,1.12,0.7;10.5,-1.55,1.12,0.9;14.2,1.2,1.04,0.8" />
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
+              <label for="u-route-mode">起飞航线模式（兼容项）</label>
               <span class="unit">floor / auto / corridor</span>
             </div>
             <select id="u-route-mode">
@@ -1050,25 +1131,32 @@ function detachSimFpv() {
 
 const DEFAULT_RUNTIME_PARAMS = {
   hold_altitude: 0.0,
-  takeoff_altitude: 0.35,
-  aim_altitude: 1.05,
-  approach_speed: 2.65,
+  takeoff_altitude: 0.40,
+  aim_altitude: 1.06,
+  approach_speed: 2.00,
+  strike_speed_m_s: 2.00,
+  cruise_speed_m_s: 2.60,
+  mission_profile: "cross_arena_pad2",
+  route_waypoints: "",
   search_yaw_rate: 120.0,
-  retreat_dist: 0.82,
-  retreat_speed: 1.65,
+  retreat_dist: 1.05,
+  retreat_speed: 1.40,
   low_battery: 2.80,
-  impact_g: 2.00,
+  impact_g: 1.00,
   max_turtle: 3,
   use_s55_approach: false,
   route_mode: "auto",
+  flight_test_level: "full",
   target_color: "red",
 };
 
 function readUnifiedParamsForm() {
   const num = (id, fb) => {
-    const v = parseFloat(document.getElementById("u-" + id).value);
+    const el = document.getElementById("u-" + id);
+    const v = el ? parseFloat(el.value) : NaN;
     return Number.isFinite(v) ? v : fb;
   };
+  const strikeSpd = num("speed", DEFAULT_RUNTIME_PARAMS.strike_speed_m_s);
   return {
     camera_mode: document.getElementById("u-cam-mode").value,
     mission_enabled: document.getElementById("u-mission-en").checked,
@@ -1076,7 +1164,11 @@ function readUnifiedParamsForm() {
       hold_altitude: num("hold-alt", DEFAULT_RUNTIME_PARAMS.hold_altitude),
       takeoff_altitude: num("tkf-alt", DEFAULT_RUNTIME_PARAMS.takeoff_altitude),
       aim_altitude: num("aim-alt", DEFAULT_RUNTIME_PARAMS.aim_altitude),
-      approach_speed: num("speed", DEFAULT_RUNTIME_PARAMS.approach_speed),
+      approach_speed: strikeSpd,
+      strike_speed_m_s: strikeSpd,
+      cruise_speed_m_s: num("cruise-speed", DEFAULT_RUNTIME_PARAMS.cruise_speed_m_s),
+      mission_profile: (document.getElementById("u-mission-profile") || {}).value || DEFAULT_RUNTIME_PARAMS.mission_profile,
+      route_waypoints: ((document.getElementById("u-waypoints") || {}).value || "").trim(),
       search_yaw_rate: num("yaw", DEFAULT_RUNTIME_PARAMS.search_yaw_rate),
       retreat_dist: num("ret-dist", DEFAULT_RUNTIME_PARAMS.retreat_dist),
       retreat_speed: num("ret-spd", DEFAULT_RUNTIME_PARAMS.retreat_speed),
@@ -1085,6 +1177,7 @@ function readUnifiedParamsForm() {
       max_turtle: Math.round(num("turtle", DEFAULT_RUNTIME_PARAMS.max_turtle)),
       use_s55_approach: document.getElementById("u-use-s55").checked,
       route_mode: document.getElementById("u-route-mode").value || "auto",
+      flight_test_level: (document.getElementById("u-flight-test-level") || {}).value || "full",
       target_color: document.getElementById("u-target-color").value || "red",
     },
   };
@@ -1096,13 +1189,24 @@ function writeUnifiedParamsForm(data) {
   if (data.mission_enabled !== undefined) {
     document.getElementById("u-mission-en").checked = !!data.mission_enabled;
     const selMode = document.getElementById("sel-mode");
-    if (selMode) selMode.value = data.mission_enabled ? "mission" : "s55_hold";
+    if (selMode) selMode.value = data.mission_enabled ? "autopilot" : "s55_hold";
   }
   const d = Object.assign({}, DEFAULT_RUNTIME_PARAMS, data.runtime_params || {});
   document.getElementById("u-hold-alt").value = d.hold_altitude;
   document.getElementById("u-tkf-alt").value = d.takeoff_altitude;
   document.getElementById("u-aim-alt").value = d.aim_altitude;
-  document.getElementById("u-speed").value = d.approach_speed;
+  document.getElementById("u-speed").value = d.strike_speed_m_s !== undefined ? d.strike_speed_m_s : d.approach_speed;
+  const rqSpd = d.strike_speed_m_s !== undefined ? d.strike_speed_m_s : d.approach_speed;
+  const rqSpdEl = document.getElementById("rq-speed");
+  const rqSpdR = document.getElementById("rq-speed-r");
+  if (rqSpdEl) rqSpdEl.value = Number(rqSpd).toFixed(2);
+  if (rqSpdR) rqSpdR.value = rqSpd;
+  const csEl = document.getElementById("u-cruise-speed");
+  if (csEl) csEl.value = d.cruise_speed_m_s !== undefined ? d.cruise_speed_m_s : 2.60;
+  const mpEl = document.getElementById("u-mission-profile");
+  if (mpEl && d.mission_profile) mpEl.value = d.mission_profile;
+  const wpEl = document.getElementById("u-waypoints");
+  if (wpEl) wpEl.value = Array.isArray(d.route_waypoints) ? d.route_waypoints.map(w => w.join(",")).join(";") : (d.route_waypoints || "");
   document.getElementById("u-yaw").value = d.search_yaw_rate;
   document.getElementById("u-ret-dist").value = d.retreat_dist;
   document.getElementById("u-ret-spd").value = d.retreat_speed;
@@ -1111,11 +1215,32 @@ function writeUnifiedParamsForm(data) {
   document.getElementById("u-turtle").value = d.max_turtle;
   document.getElementById("u-use-s55").checked = !!d.use_s55_approach;
   document.getElementById("u-route-mode").value = (d.route_mode === "floor" || d.route_mode === "corridor") ? d.route_mode : "auto";
-  document.getElementById("u-target-color").value = (d.target_color === "blue") ? "blue" : "red";
+  const flVal = (d.flight_test_level === "level1_hover" || d.flight_test_level === "level2_standoff" || d.flight_test_level === "level3_single") ? d.flight_test_level : "full";
+  const flEl = document.getElementById("u-flight-test-level");
+  if (flEl) flEl.value = flVal;
+  const rqFlEl = document.getElementById("rq-test-level");
+  if (rqFlEl) rqFlEl.value = flVal;
+  const colVal = (d.target_color === "blue") ? "blue" : "red";
+  document.getElementById("u-target-color").value = colVal;
+  const rqColEl = document.getElementById("rq-color");
+  if (rqColEl) rqColEl.value = colVal;
   if (data.camera_model !== undefined) {
     document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
   }
   updateParamsBadges(data.sim_running, data.real_connected);
+}
+
+const mirrorBtn = document.getElementById("btn-mirror-wp");
+if (mirrorBtn) {
+  mirrorBtn.onclick = () => {
+    const wpEl = document.getElementById("u-waypoints");
+    if (!wpEl || !wpEl.value.trim()) return;
+    wpEl.value = wpEl.value.split(";").map(seg => {
+      const p = seg.trim().split(",").map(s => s.trim());
+      if (p.length >= 3 && !isNaN(parseFloat(p[1]))) p[1] = (-parseFloat(p[1])).toFixed(2);
+      return p.join(",");
+    }).join(";");
+  };
 }
 
 let lastRealConnected = false;
@@ -1129,10 +1254,19 @@ function updateParamsBadges(simRunning, realConnected) {
   const rb = document.getElementById("params-badge-real");
   setText(rb, lastRealConnected ? "真机已连接" : "真机未连接");
   rb.className = "pill " + (lastRealConnected ? "green" : "red");
+  const rqb = document.getElementById("rq-badge");
+  if (rqb) {
+    setText(rqb, lastRealConnected ? "真机已连接 · 可直写" : "未连真机 · 仅存本地");
+    rqb.style.color = lastRealConnected ? "var(--green)" : "var(--muted)";
+  }
 }
 
 function getSimConfigPayload() {
   const unified = readUnifiedParamsForm();
+  const seedLockEl = document.getElementById("chk-seed-lock");
+  const seedInpEl = document.getElementById("inp-seed");
+  const seedLocked = !!(seedLockEl && seedLockEl.checked);
+  const seedVal = (seedLocked && seedInpEl && seedInpEl.value !== "") ? parseInt(seedInpEl.value, 10) : null;
   return {
     preset: document.getElementById("sel-preset").value,
     control_mode: document.getElementById("sel-mode").value,
@@ -1140,6 +1274,8 @@ function getSimConfigPayload() {
     add_vertical_boards: document.getElementById("chk-board").checked,
     use_s55_in_mission: !!unified.runtime_params.use_s55_approach,
     randomize: document.getElementById("chk-rand").checked,
+    seed: Number.isFinite(seedVal) ? seedVal : null,
+    seed_locked: seedLocked,
     runtime_params: unified.runtime_params,
   };
 }
@@ -1417,6 +1553,16 @@ async function pollState() {
     setText("t-flow", (st.flow_valid ? "OK" : "LOW") + ` (q=${st.flow_quality})`);
     setText("t-impg", st.impact_peak_g.toFixed(2) + " g");
     setText("t-hest", st.height_est_m.toFixed(2) + " m");
+    if (st.d_standoff_m !== undefined) {
+      setText("t-dso", `${Number(st.d_standoff_m).toFixed(2)}m / ${st.speed_capped_by_tw ? "已限速" : "满速"}`);
+    }
+    if (st.k_hat !== undefined) {
+      const sl = Number(st.sigma_lat_m || 0).toFixed(3), sz = Number(st.sigma_z_m || 0).toFixed(3);
+      setText("t-eskf", `${Number(st.k_hat).toFixed(2)} / (${sl},${sz})`);
+    }
+    if (st.seed !== undefined && st.seed !== null) {
+      setText("lbl-seed", `seed=${st.seed}${st.seed_locked ? " (锁)" : ""}`);
+    }
 
     if (st.battery) {
       const b = st.battery;
@@ -1768,7 +1914,7 @@ async function loadUnifiedParams() {
 }
 
 async function saveUnifiedParams(forceSyncBoard, restartPolicy) {
-  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart"].map(id => document.getElementById(id));
+  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart", "rq-btn-apply"].map(id => document.getElementById(id));
   btns.forEach(b => { if (b) b.disabled = true; });
   setParamsSaveIndicator("dirty", "正在保存参数...", "保存中...");
   try {
@@ -1820,7 +1966,59 @@ document.getElementById("params-page").addEventListener("input", (ev) => {
   if (ev.target && ev.target.id !== "u-sync-board") {
     setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");
   }
+  if (ev.target && ev.target.id === "u-speed") {
+    const v = parseFloat(ev.target.value);
+    if (Number.isFinite(v)) {
+      const rq = document.getElementById("rq-speed"), rqr = document.getElementById("rq-speed-r");
+      if (rq) rq.value = v.toFixed(2);
+      if (rqr) rqr.value = v;
+    }
+  }
+  if (ev.target && ev.target.id === "u-flight-test-level") {
+    const rqFl = document.getElementById("rq-test-level");
+    if (rqFl) rqFl.value = ev.target.value;
+  }
+  if (ev.target && ev.target.id === "u-target-color") {
+    const rqCol = document.getElementById("rq-color");
+    if (rqCol) rqCol.value = ev.target.value;
+  }
 });
+
+// Two-way bindings for Real Drone Quick Strike Speed & Mission Card
+(function bindRealQuickParams() {
+  const rqSpd = document.getElementById("rq-speed");
+  const rqSpdR = document.getElementById("rq-speed-r");
+  const uSpd = document.getElementById("u-speed");
+  const rqFl = document.getElementById("rq-test-level");
+  const uFl = document.getElementById("u-flight-test-level");
+  const rqCol = document.getElementById("rq-color");
+  const uCol = document.getElementById("u-target-color");
+  const syncSpeed = (raw) => {
+    const v = Math.min(3.2, Math.max(1.0, parseFloat(raw)));
+    if (!Number.isFinite(v)) return;
+    if (rqSpd) rqSpd.value = v.toFixed(2);
+    if (rqSpdR) rqSpdR.value = v;
+    if (uSpd) uSpd.value = v.toFixed(2);
+    setParamsSaveIndicator("dirty", `● 撞击速度已改为 ${v.toFixed(2)} m/s（尚未写入）`, "● 有未保存修改");
+  };
+  if (rqSpdR) rqSpdR.oninput = () => syncSpeed(rqSpdR.value);
+  if (rqSpd) rqSpd.onchange = () => syncSpeed(rqSpd.value);
+  document.querySelectorAll(".rq-spd-preset").forEach((btn) => {
+    btn.onclick = () => syncSpeed(btn.dataset.v);
+  });
+  if (rqFl) rqFl.onchange = () => {
+    if (uFl) uFl.value = rqFl.value;
+    setParamsSaveIndicator("dirty", "● 试飞门控已修改（尚未写入）", "● 有未保存修改");
+  };
+  if (rqCol) rqCol.onchange = () => {
+    if (uCol) uCol.value = rqCol.value;
+    setParamsSaveIndicator("dirty", "● 目标颜色已修改（尚未写入）", "● 有未保存修改");
+  };
+  const btnPull = document.getElementById("rq-btn-pull");
+  if (btnPull) btnPull.onclick = () => pullBoardParams();
+  const btnApply = document.getElementById("rq-btn-apply");
+  if (btnApply) btnApply.onclick = () => saveUnifiedParams(lastRealConnected, lastRealConnected);
+})();
 document.getElementById("params-page").addEventListener("change", (ev) => {
   if (ev.target && ev.target.id !== "u-sync-board") {
     setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");

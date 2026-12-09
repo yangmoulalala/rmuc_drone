@@ -1,19 +1,24 @@
 {
   "camera_mode": "raw10",
-  "mission_enabled": false,
+  "mission_enabled": true,
   "runtime_params": {
     "hold_altitude": 0.0,
-    "takeoff_altitude": 0.35,
-    "aim_altitude": 1.05,
-    "approach_speed": 2.65,
+    "takeoff_altitude": 0.4,
+    "aim_altitude": 1.06,
+    "approach_speed": 1.2,
+    "strike_speed_m_s": 1.2,
+    "cruise_speed_m_s": 2.6,
+    "mission_profile": "cross_arena_pad2",
+    "route_waypoints": "",
     "search_yaw_rate": 72.0,
-    "retreat_dist": 0.82,
-    "retreat_speed": 1.65,
+    "retreat_dist": 1.05,
+    "retreat_speed": 1.4,
     "low_battery": 2.8,
-    "impact_g": 2.0,
+    "impact_g": 1.0,
     "max_turtle": 3,
-    "use_s55_approach": true,
+    "use_s55_approach": false,
     "route_mode": "floor",
+    "flight_test_level": "full",
     "target_color": "red"
   }
 }
