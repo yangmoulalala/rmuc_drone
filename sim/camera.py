@@ -140,6 +140,9 @@ class Perception:
         # master switch: set False to make perception noiseless everywhere.
         # Diagnostics need this; training must leave it True.
         self.noise = True
+        # Markov burst dropout state per env (lazy-allocated on observe)
+        self._burst_drop: torch.Tensor | None = None
+        self.realistic_range_gates: bool = True
 
     def corners_world(self, p_G, R_G):
         """(N,3),(N,3,3) -> (N,4,3) corner positions, order (+u,+v) (-u,+v) (-u,-v) (+u,-v)"""
@@ -201,6 +204,16 @@ class Perception:
                               -(vc-cy)/(fy*0.4804207761)], -1)
         min_area = (cam.min_blob_px * sc) ** 2 * 4.0
         blob_ok = in_img & (area > min_area)
+        det_mode = torch.zeros(N, dtype=torch.long, device=dev)
+        if self.realistic_range_gates and cam.lamp_length is not None:
+            # Match real onboard/vision.c 800x424 distance thresholds:
+            # lamp pair: 0.33 m <= z <= 7.92 m; point pair: 3.18 m <= z <= 14.3 m;
+            # blind outside [0.33 m, 14.3 m].
+            lamp_ok_dist = (zc >= 0.33) & (zc <= 7.92)
+            point_ok_dist = (zc > 7.92) & (zc <= 14.3)
+            blob_ok = blob_ok & (lamp_ok_dist | point_ok_dist)
+            det_mode = torch.where(blob_ok & lamp_ok_dist, torch.ones_like(det_mode), det_mode)
+            det_mode = torch.where(blob_ok & point_ok_dist, torch.full_like(det_mode, 2), det_mode)
 
         # aspect from edge midpoints (paper's definition)
         pt = torch.stack([uu, vv], -1)         # (N,4,2)
@@ -249,20 +262,41 @@ class Perception:
             n_b = n_b / n_b.norm(dim=-1, keepdim=True).clamp_min(1e-6)
 
         if noise:
-            drop = torch.rand(N, device=dev) < cam.dropout_prob
+            # Two-state Markov burst dropout (avg duration ~180 ms @ 30 Hz) + independent drops
+            if self._burst_drop is None or self._burst_drop.shape[0] != N or self._burst_drop.device != dev:
+                self._burst_drop = torch.zeros(N, dtype=torch.bool, device=dev)
+            enter_burst = torch.rand(N, device=dev) < 0.012
+            stay_burst = torch.rand(N, device=dev) < 0.80
+            self._burst_drop = torch.where(self._burst_drop, stay_burst, enter_burst)
+            drop = (torch.rand(N, device=dev) < cam.dropout_prob) | self._burst_drop
             blob_ok = blob_ok & ~drop
             quad_ok = quad_ok & ~drop
+            det_mode = torch.where(blob_ok, det_mode, torch.zeros_like(det_mode))
+            # Occasional false-positive distractor detection (~0.4% of frames)
+            fp_prob = getattr(cam, "false_positive_prob", 0.004)
+            if self.realistic_range_gates and fp_prob > 0.0:
+                fp_mask = torch.rand(N, device=dev) < fp_prob
+                if fp_mask.any():
+                    rand_uv = (torch.rand((N, 2), device=dev, dtype=uv.dtype) * 1.8 - 0.9)
+                    uv = torch.where(fp_mask.unsqueeze(-1), rand_uv, uv)
+                    blob_ok = blob_ok | fp_mask
+                    quad_ok = quad_ok & ~fp_mask
+                    det_mode = torch.where(fp_mask, torch.full_like(det_mode, 2), det_mode)
 
         # ranges with heavy multiplicative noise far away: at 15 m a 140 mm gate
         # is ~10 processing px wide, so the size-based range is nearly useless
         if noise:
             rel = (z_est / 15.0).clamp(0.2, 1.0)
-            sigma = 0.05 + 0.45 * rel.detach()
+            sigma = torch.where(det_mode == 2, 0.25 + 0.15 * rel.detach(), 0.05 + 0.45 * rel.detach())
             z_est = z_est * (1.0 + sigma * torch.randn_like(z_est))
+            if self.realistic_range_gates:
+                # Point-pair board-width range systematically overestimates at oblique viewing angles
+                cos_view = (R_G[:, :, 0] * ((p_b - p_G) / (p_b - p_G).norm(dim=-1, keepdim=True).clamp_min(1e-4))).sum(-1).abs().clamp(0.35, 1.0)
+                z_est = torch.where(det_mode == 2, z_est / cos_view, z_est)
             z_est = z_est.clamp(0.15, 30.0)
 
         result = dict(uv=uv, area=area, aspect=aspect, n_b=n_b, quad_ok=quad_ok,
-                      blob_ok=blob_ok, z_est=z_est, corners_px=pt, depth=zc)
+                      blob_ok=blob_ok, det_mode=det_mode, z_est=z_est, corners_px=pt, depth=zc)
         if cam.lamp_length is not None:
             # Expose the exact same noisy lamp endpoints already computed for
             # the range proxy (zero extra RNG draws, zero true-pose leakage).

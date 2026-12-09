@@ -234,6 +234,9 @@ class SampledDroneHardware:
     mtf_yaw_deg: float
     mtf_R_bm: np.ndarray
     mtf_scale_factor: float
+    mtf_scale_x: float
+    mtf_scale_y: float
+    launch_yaw_err_deg: float
 
     imu_roll_deg: float
     imu_pitch_deg: float
@@ -255,6 +258,10 @@ class SampledDroneHardware:
     cam_exposure_scale: float
     cam_bloom_gain: float
     cam_frame_drop_prob: float
+    cam_burst_enter_prob: float
+    cam_burst_min_ms: float
+    cam_burst_max_ms: float
+    cam_distractor_lights: bool
     cam_motion_blur_thresh: float
 
     mtf_period_ms: float
@@ -272,6 +279,11 @@ class SampledDroneHardware:
     mtf_tof_dropout_below_m: float
 
     rc_cmd_delay_frames: int
+    rc_cmd_delay_ms: float
+    rc_cmd_jitter_ms: float
+    impact_rate_min_rad_s: float
+    impact_rate_max_rad_s: float
+    impact_ahrs_err_deg: float
 
     # Environment
     wind_xy_m_s: np.ndarray
@@ -383,6 +395,9 @@ def sample_drone_hardware(
     mtf_yaw = float(mm["yaw_deg"]) + u_delta("mtf_yaw_deg_range")
     mtf_R = _euler_zyx_R(mtf_roll, mtf_pitch, mtf_yaw)
     mtf_scale = float(mm.get("scale_factor", 1.0)) * u_scale("mtf_scale_range", 1.0)
+    mtf_scale_x = float(mm.get("scale_factor_x", 1.0)) * mtf_scale * u_scale("mtf_scale_xy_range", 1.0)
+    mtf_scale_y = float(mm.get("scale_factor_y", 1.0)) * mtf_scale * u_scale("mtf_scale_xy_range", 1.0)
+    launch_yaw_err_deg = u_delta("launch_yaw_err_deg_range")
 
     # IMU mounting & bias
     im = mt["imu"]
@@ -415,7 +430,11 @@ def sample_drone_hardware(
 
     dt_ctrl = float(af["dt_ctrl_s"])
     rc_delay_ms = float(sn["rc_link"]["cmd_delay_ms"])
+    rc_jitter_ms = float(sn["rc_link"].get("cmd_jitter_ms", 0.0))
     rc_delay_frames = max(1, int(round(rc_delay_ms / (dt_ctrl * 1000.0))))
+    burst_range = sc.get("burst_drop_ms_range", [70.0, 260.0])
+    imp_range = rd.get("impact_rate_range_rad_s", [3.0, 12.0])
+    imp_ahrs_err = float(rd.get("impact_ahrs_err_deg", 12.0))
 
     hw = SampledDroneHardware(
         profile_name=str(profile.get("profile_name", "custom")),
@@ -473,6 +492,9 @@ def sample_drone_hardware(
         mtf_yaw_deg=mtf_yaw,
         mtf_R_bm=mtf_R,
         mtf_scale_factor=mtf_scale,
+        mtf_scale_x=mtf_scale_x,
+        mtf_scale_y=mtf_scale_y,
+        launch_yaw_err_deg=launch_yaw_err_deg,
         imu_roll_deg=imu_roll,
         imu_pitch_deg=imu_pitch,
         imu_yaw_deg=imu_yaw,
@@ -490,6 +512,10 @@ def sample_drone_hardware(
         cam_exposure_scale=cam_exp,
         cam_bloom_gain=float(sc["bloom_gain"]),
         cam_frame_drop_prob=float(sc["frame_drop_prob"]),
+        cam_burst_enter_prob=float(sc.get("burst_drop_enter_prob", 0.008)),
+        cam_burst_min_ms=float(burst_range[0]),
+        cam_burst_max_ms=float(burst_range[1]),
+        cam_distractor_lights=bool(sc.get("distractor_lights_enabled", True)),
         cam_motion_blur_thresh=float(sc["motion_blur_rate_thresh_rad_s"]),
         mtf_period_ms=float(sm["period_ms"]),
         mtf_jitter_ms=float(sm["jitter_ms"]),
@@ -505,6 +531,11 @@ def sample_drone_hardware(
         mtf_tof_max_m=float(sm["tof_max_m"]),
         mtf_tof_dropout_below_m=float(sm["tof_dropout_below_m"]),
         rc_cmd_delay_frames=rc_delay_frames,
+        rc_cmd_delay_ms=rc_delay_ms,
+        rc_cmd_jitter_ms=rc_jitter_ms,
+        impact_rate_min_rad_s=float(imp_range[0]),
+        impact_rate_max_rad_s=float(imp_range[1]),
+        impact_ahrs_err_deg=imp_ahrs_err,
         wind_xy_m_s=wind,
         gust_std_m_s=float(ev.get("gust_std_m_s", 0.06)),
         ceiling_z_m=float(ev.get("ceiling_z_m", 4.20)),
@@ -531,6 +562,8 @@ def sample_drone_hardware(
         "cam_delay_frames": hw.cam_pipeline_delay_frames,
         "mtf_mount_deg": [round(hw.mtf_roll_deg, 2), round(hw.mtf_pitch_deg, 2), round(hw.mtf_yaw_deg, 2)],
         "mtf_scale": round(hw.mtf_scale_factor, 3),
+        "mtf_scale_xy": [round(hw.mtf_scale_x, 3), round(hw.mtf_scale_y, 3)],
+        "launch_yaw_err_deg": round(hw.launch_yaw_err_deg, 2),
         "imu_mount_deg": [round(hw.imu_roll_deg, 2), round(hw.imu_pitch_deg, 2), round(hw.imu_yaw_deg, 2)],
         "wind_xy_m_s": [round(float(hw.wind_xy_m_s[0]), 2), round(float(hw.wind_xy_m_s[1]), 2)],
     }

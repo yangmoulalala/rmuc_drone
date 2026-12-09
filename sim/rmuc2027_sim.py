@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -94,6 +95,12 @@ class FullSimVisionOut(ctypes.Structure):
         ("sensor_uv", ctypes.c_float * 2),
         ("range_m", ctypes.c_float),
         ("score", ctypes.c_float),
+        ("meas_valid", ctypes.c_int),
+        ("meas_kind", ctypes.c_int),
+        ("pts_norm", ctypes.c_float * 8),
+        ("center_norm", ctypes.c_float * 2),
+        ("sep_px", ctypes.c_float),
+        ("sigma_px", ctypes.c_float),
     ]
 
 
@@ -121,6 +128,13 @@ class FullSimStepOut(ctypes.Structure):
         ("attack_attempts", ctypes.c_uint),
         ("turtle_attempts", ctypes.c_uint),
         ("total_turtle_flips", ctypes.c_uint),
+        ("d_standoff_m", ctypes.c_float),
+        ("speed_capped_by_tw", ctypes.c_int),
+        ("impact_speed_est_m_s", ctypes.c_float),
+        ("k_hat", ctypes.c_float),
+        ("sigma_lat_m", ctypes.c_float),
+        ("sigma_z_m", ctypes.c_float),
+        ("state_name", ctypes.c_char * 32),
         ("mode_name", ctypes.c_char * 32),
         ("reason", ctypes.c_char * 64),
     ]
@@ -136,18 +150,22 @@ def _load_full_sim_lib() -> ctypes.CDLL:
     lib.full_sim_vision_set_color.restype = None
     lib.full_sim_vision_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_vision_destroy.restype = None
-    lib.full_sim_vision_detect_nv12.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(FullSimVisionOut)]
+    lib.full_sim_vision_detect_nv12.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float, ctypes.c_double,
+        ctypes.POINTER(FullSimVisionOut),
+    ]
     lib.full_sim_vision_detect_nv12.restype = ctypes.c_int
 
     lib.full_sim_ctrl_create.argtypes = [
-        ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint, ctypes.c_int
+        ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint
     ]
     lib.full_sim_ctrl_create.restype = ctypes.c_void_p
     lib.full_sim_ctrl_set_params.argtypes = [
         ctypes.c_void_p,
-        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
-        ctypes.c_int, ctypes.c_int,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float),
     ]
     lib.full_sim_ctrl_set_params.restype = None
     lib.full_sim_ctrl_destroy.argtypes = [ctypes.c_void_p]
@@ -162,8 +180,8 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_float, ctypes.c_float, ctypes.c_float,
         ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_uint,
-        ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(FullSimVisionOut),
         ctypes.POINTER(FullSimStepOut),
     ]
     lib.full_sim_ctrl_step.restype = ctypes.c_int
@@ -224,6 +242,17 @@ class RMUC2027World:
         self.hw = json.loads(hw_cfg_path.read_text())
         self.profile = load_profile_dict(self.profile_path)
         self.meta = json.loads(meta_json.read_text())
+        if "cross_arena_20m_to_base_plus_x" not in self.meta.get("presets", {}):
+            armor_px = self.meta["bases"]["plus_x"]["front_upper_armor"]
+            self.meta.setdefault("presets", {})["cross_arena_20m_to_base_plus_x"] = {
+                "label": "全场20m纯自主跨场进攻：己方后场(-8.8,-1.2) → +X基地 (20.3m)",
+                "spawn_pos": [-8.8, -1.2, 0.033],
+                "spawn_yaw_deg": 0.0,
+                "target_base": "plus_x",
+                "target_armor": armor_px,
+                "distance_m": round(math.hypot(armor_px["center"][0] - (-8.8), armor_px["center"][1] - (-1.2)), 2),
+                "description": "从己方后场起飞区 (-8.8, -1.2) 纯自主起飞、沿南侧走廊绕越中心塔飞越 20.3 m 抵达 +X 敌方基地并完成连续复撞。",
+            }
         self.lib_ctrl = _load_full_sim_lib()
         self.lib_geom = _load_arena_geom_lib()
 
@@ -298,9 +327,13 @@ class RMUC2027World:
             int(cat.value),
         )
 
-    def detect_vision_nv12(self, nv12: np.ndarray) -> FullSimVisionOut:
+    def detect_vision_nv12(self, nv12: np.ndarray, gyro_norm_rad_s: float = 0.0, t_exp_ms: float = 0.0) -> FullSimVisionOut:
         out = FullSimVisionOut()
-        self.lib_ctrl.full_sim_vision_detect_nv12(self.vision_ctx, nv12.ctypes.data, ctypes.byref(out))
+        self.lib_ctrl.full_sim_vision_detect_nv12(
+            self.vision_ctx, nv12.ctypes.data,
+            ctypes.c_float(gyro_norm_rad_s), ctypes.c_double(t_exp_ms),
+            ctypes.byref(out),
+        )
         return out
 
     def close(self) -> None:
@@ -323,7 +356,9 @@ class RMUC2027SimConfig:
     add_vertical_boards: bool = True       # True: 135x125mm target board on Base; False: raw CAD Base armor
     armor_hit_width_m: float | None = None   # None -> profile target_width_m (0.135 m)
     armor_hit_height_m: float | None = None  # None -> profile target_height_m (0.125 m)
-    seed: int = 42
+    seed: int | None = None                # None -> sample fresh true random seed per episode
+    seed_locked: bool = False
+    enable_distractor_lights: bool | None = None  # None -> follow profile
     profile_path: Path | None = None       # Optional override path to drone-sim-profile.json
     randomize: bool | None = None          # None -> use profile.randomization.enabled
     randomization_strength: float | None = None
@@ -331,14 +366,19 @@ class RMUC2027SimConfig:
     spawn_pos: tuple[float, float, float] | None = None
     spawn_euler_deg: tuple[float, float, float] | None = None
     hold_altitude_m: float = 0.0           # 0 = auto; >0 = hover altitude after losing target
-    takeoff_altitude_m: float = 0.35
-    aim_altitude_m: float = 1.05           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
-    approach_speed_m_s: float = 2.65
+    takeoff_altitude_m: float = 0.40
+    aim_altitude_m: float = 1.06           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
+    approach_speed_m_s: float = 2.00
+    strike_speed_m_s: float = 2.00         # User-configurable target strike speed (1.0..3.2 m/s)
+    cruise_speed_m_s: float = 2.60         # Cross-arena corridor cruise speed (1.2..3.5 m/s)
+    mission_profile: str | None = None     # None -> inferred from preset
+    route_waypoints: list[list[float]] = field(default_factory=list)
     search_yaw_rate_deg_s: float = 72.0
-    retreat_dist_m: float = 0.82
-    retreat_speed_m_s: float = 1.65
-    low_battery_volts: float | None = None  # None -> profile default (3.25 V)
-    impact_fwd_decel_g: float = 2.00
+    retreat_dist_m: float = 1.05
+    retreat_speed_m_s: float = 1.40
+    min_clearance_agl_m: float = 0.45
+    low_battery_volts: float | None = None  # None -> profile default (2.80 V)
+    impact_fwd_decel_g: float = 1.00
     max_turtle_attempts: int = 3
     target_color: str = "red"
     human_arm: bool = True
@@ -363,29 +403,62 @@ class RMUC2027Session:
             self.world.lib_ctrl.full_sim_ctrl_destroy(self.ctrl_handle)
             self.ctrl_handle = None
 
+    def _resolve_profile_int(self) -> int:
+        mp = (self.cfg.mission_profile or "").strip().lower()
+        mapping = {
+            "local_floor": 0,
+            "same_side_pad1": 1,
+            "cross_arena_pad2": 2,
+            "cross_arena_20m": 3,
+        }
+        if mp in mapping:
+            return mapping[mp]
+        preset = self.cfg.preset
+        if preset == "cross_arena_20m_to_base_plus_x":
+            return 3
+        if preset == "cross_arena_pad2_to_base_plus_x":
+            return 2
+        if preset in ("same_side_pad1_to_base_plus_x", "same_side_pad2_to_base_minus_x"):
+            return 1
+        return 0
+
     def apply_runtime_params(self) -> None:
         if not self.ctrl_handle:
             return
         low_bat_v = (
             float(self.cfg.low_battery_volts)
             if self.cfg.low_battery_volts is not None
-            else (float(self.hw_real.bat_low_land_v) if self.hw_real is not None else 3.25)
+            else (float(self.hw_real.bat_low_land_v) if self.hw_real is not None else 2.80)
         )
+        col_int = 1 if str(self.cfg.target_color).lower() == "blue" else 0
+        prof_int = self._resolve_profile_int()
+        wps_flat = None
+        wp_cnt = 0
+        if self.cfg.route_waypoints:
+            flat: list[float] = []
+            for wp in self.cfg.route_waypoints[:8]:
+                if len(wp) >= 3:
+                    flat.extend([float(wp[0]), float(wp[1]), float(wp[2]), float(wp[3]) if len(wp) >= 4 else 0.75])
+                    wp_cnt += 1
+            if wp_cnt > 0:
+                wps_flat = (ctypes.c_float * len(flat))(*flat)
+        strike_v = float(self.cfg.strike_speed_m_s)
         self.world.lib_ctrl.full_sim_ctrl_set_params(
             self.ctrl_handle,
-            float(self.cfg.hold_altitude_m),
+            prof_int,
             float(self.cfg.takeoff_altitude_m),
             float(self.cfg.aim_altitude_m),
-            float(self.cfg.approach_speed_m_s),
-            float(self.cfg.search_yaw_rate_deg_s),
-            float(self.cfg.retreat_dist_m),
+            strike_v,
+            float(self.cfg.cruise_speed_m_s),
             float(self.cfg.retreat_speed_m_s),
+            float(self.cfg.min_clearance_agl_m),
             low_bat_v,
             float(self.cfg.impact_fwd_decel_g),
             int(self.cfg.max_turtle_attempts),
-            1 if self.cfg.use_s55_in_mission else 0,
+            col_int,
+            wp_cnt,
+            wps_flat,
         )
-        col_int = 1 if str(self.cfg.target_color).lower() == "blue" else 0
         self.world.lib_ctrl.full_sim_vision_set_color(self.world.vision_ctx, col_int)
         if self.world.renderer is not None and self.hw_real is not None:
             self.world.renderer.set_camera_extrinsics(
@@ -405,10 +478,14 @@ class RMUC2027Session:
             self.cfg = cfg
         if reseed is not None:
             self.cfg.seed = int(reseed)
+        if self.cfg.seed is None:
+            self.resolved_seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
+        else:
+            self.resolved_seed = int(self.cfg.seed) & 0x7FFFFFFF
         self._destroy_ctrl()
 
         profile = load_profile_dict(self.cfg.profile_path) if self.cfg.profile_path else self.world.profile
-        self.rng = np.random.default_rng(self.cfg.seed)
+        self.rng = np.random.default_rng(self.resolved_seed)
         overrides: dict[str, Any] = {}
         if self.cfg.start_soc_override is not None:
             overrides["bat_start_soc"] = float(self.cfg.start_soc_override)
@@ -420,6 +497,7 @@ class RMUC2027Session:
             overrides=overrides,
         )
         hw = self.hw_real
+        hw.summary["seed"] = int(self.resolved_seed)
         self.battery = hw.make_battery()
 
         self.dt_ctrl = hw.dt_ctrl_s
@@ -450,6 +528,11 @@ class RMUC2027Session:
         # Apply sampled camera physical mounting + exposure + enemy red base side to GPU OpenGL renderer!
         if self.world.renderer is not None:
             self.world.renderer.add_vertical_boards = bool(self.cfg.add_vertical_boards)
+            self.world.renderer.enable_distractor_lights = (
+                bool(self.cfg.enable_distractor_lights)
+                if self.cfg.enable_distractor_lights is not None
+                else bool(hw.cam_distractor_lights)
+            )
             self.world.renderer.set_camera_extrinsics(
                 hw.cam_offset_m, hw.cam_R_bc,
                 exposure_scale=hw.cam_exposure_scale,
@@ -459,17 +542,21 @@ class RMUC2027Session:
             )
 
         spawn_p = self.cfg.spawn_pos if self.cfg.spawn_pos is not None else tuple(preset_info["spawn_pos"])
-        spawn_e = self.cfg.spawn_euler_deg if self.cfg.spawn_euler_deg is not None else (0.0, 0.0, float(preset_info["spawn_yaw_deg"]))
+        if self.cfg.spawn_euler_deg is not None:
+            spawn_e = self.cfg.spawn_euler_deg
+        else:
+            yaw0 = (float(preset_info["spawn_yaw_deg"]) + (hw.launch_yaw_err_deg if hw.randomized else 0.0)) % 360.0
+            spawn_e = (0.0, 0.0, yaw0)
 
-        mode_int = 1 if self.cfg.control_mode == "s55_hold" else 0
+        prof_int = self._resolve_profile_int()
         low_bat_v = float(self.cfg.low_battery_volts) if self.cfg.low_battery_volts is not None else float(hw.bat_low_land_v)
         self.ctrl_handle = self.world.lib_ctrl.full_sim_ctrl_create(
-            mode_int,
-            float(self.cfg.approach_speed_m_s),
+            prof_int,
+            float(self.cfg.strike_speed_m_s),
+            float(self.cfg.cruise_speed_m_s),
             low_bat_v,
             float(self.cfg.impact_fwd_decel_g),
             int(max(0, min(6, self.cfg.max_turtle_attempts))),
-            1 if self.cfg.use_s55_in_mission else 0,
         )
         if not self.ctrl_handle:
             raise RuntimeError("full_sim_ctrl_create failed")
@@ -528,12 +615,16 @@ class RMUC2027Session:
         self.last_rc_throttle = 1000
         self.next_0x2f31_ms = 0
 
-        # Mahony AHRS post-crash lag
+        # Mahony AHRS post-crash lag & post-impact transient decay
         self.ahrs_err_roll = 0.0
         self.ahrs_err_pitch = 0.0
+        self.ahrs_err_tau_s = 1.5
         self.ahrs_quiet_since_ms: int | None = None
 
-        # Battery polling + 1 kHz pre-LPF IMU + telemetry delay buffer (~20 ms matching real v12!)
+        # 2-state Markov burst vision dropout state
+        self.cam_burst_until_ms: int = -1
+
+        # Battery polling + 1 kHz pre-LPF IMU + timestamped telemetry delay+jitter buffer
         self.v_reported = self.battery.v_terminal
         self.next_bat_poll_ms = 0
         self.acc_pt1_g = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -541,12 +632,13 @@ class RMUC2027Session:
         self.impact_peak_ms = -1000
         self.fwd_decel_peak_g = 0.0
         self.fwd_decel_peak_ms = -1000
-        # IMU telemetry delay FIFO (roll_deg, pitch_deg, yaw_deg, wx, wy, wz)
+        # IMU telemetry delay FIFO: (deliver_ms, roll_deg, pitch_deg, yaw_deg, w_imu)
         r0_d, p0_d, y0_d = R_to_euler_deg(R0 @ hw.imu_R_bi)
-        imu_delay_ticks = max(0, int(round(hw.imu_delay_ms / (self.dt_ctrl * 1000.0))))
-        self.imu_queue: deque[tuple[float, float, float, np.ndarray]] = deque(
-            [(r0_d, p0_d, y0_d, np.zeros(3, dtype=np.float64)) for _ in range(max(1, imu_delay_ticks + 1))],
-            maxlen=max(1, imu_delay_ticks + 1),
+        self.imu_last_deliver_ms = 0.0
+        self.imu_latest_delivered = (r0_d, p0_d, y0_d, np.zeros(3, dtype=np.float64))
+        self.imu_prev_delivered_w = np.zeros(3, dtype=np.float64)
+        self.imu_queue: deque[tuple[float, float, float, float, np.ndarray]] = deque(
+            [(0.0, r0_d, p0_d, y0_d, np.zeros(3, dtype=np.float64))]
         )
 
         # SC3336 camera pipeline delay FIFO (~3 frames = 42 ms matching real capture_age_ms=42.3ms!)
@@ -567,8 +659,10 @@ class RMUC2027Session:
         self.last_flow_quality = hw.mtf_flow_q_bright
 
         init_cmd_T = (hw.mass_kg * 9.81) if (is_airborne_start and self.fc_armed) else 0.0
-        self.cmd_queue: deque[tuple[float, np.ndarray, int, int, int]] = deque(
-            [(init_cmd_T, np.zeros(3), 0, 1500, 1500) for _ in range(hw.rc_cmd_delay_frames)]
+        self.cmd_last_deliver_ms = 0.0
+        self.cmd_latest_exec = (init_cmd_T, np.zeros(3), 0, 1500, 1500)
+        self.cmd_queue: deque[tuple[float, float, np.ndarray, int, int, int]] = deque(
+            [(0.0, init_cmd_T, np.zeros(3), 0, 1500, 1500)]
         )
 
         # Optional pilot manual-mode waypoints
@@ -750,17 +844,21 @@ class RMUC2027Session:
         cos_tilt_true = float(R[2, 2])
         upright = cos_tilt_true >= 0.82
 
-        # True IMU sample with physical IMU mounting error, gyro bias, and BMI270 noise
+        # True IMU sample with physical IMU mounting error, gyro bias, BMI270 noise, and telemetry delay+jitter
         R_imu_w = R @ hw.imu_R_bi
         roll_i, pitch_i, yaw_i = R_to_euler_deg(R_imu_w)
         w_imu = hw.imu_R_bi.T @ self.w + hw.imu_gyro_bias_rad_s
         if self.fc_armed:
             w_imu = w_imu + self.rng.normal(0.0, hw.imu_gyro_noise_rad_s)
-        self.imu_queue.append((roll_i + self.ahrs_err_roll, pitch_i + self.ahrs_err_pitch, yaw_i, w_imu))
-        # Read delayed FC attitude (~19ms attitude_age_ms) + 1-tick delayed gyro (~14.3ms gyro_age_ms,
-        # matching real Betaflight 100Hz snapshot telemetry in Flight 2).
-        roll_meas, pitch_meas, yaw_deg, _ = self.imu_queue[0]
-        w_meas = self.imu_queue[-2][3] if len(self.imu_queue) >= 2 else w_imu
+        imu_jit = float(self.rng.uniform(-hw.imu_jitter_ms, hw.imu_jitter_ms)) if hw.imu_jitter_ms > 0.0 else 0.0
+        imu_deliver = max(self.imu_last_deliver_ms + 0.5, float(now_ms) + max(0.0, hw.imu_delay_ms + imu_jit))
+        self.imu_last_deliver_ms = imu_deliver
+        self.imu_queue.append((imu_deliver, roll_i + self.ahrs_err_roll, pitch_i + self.ahrs_err_pitch, yaw_i, w_imu))
+        while self.imu_queue and self.imu_queue[0][0] <= float(now_ms) + 1e-6:
+            _, r_d, p_d, y_d, w_d = self.imu_queue.popleft()
+            self.imu_prev_delivered_w = self.imu_latest_delivered[3]
+            self.imu_latest_delivered = (r_d, p_d, y_d, w_d)
+        roll_meas, pitch_meas, yaw_deg, w_meas = self.imu_latest_delivered
 
         # 1. Betaflight 2026.6.2 Mahony AHRS convergence & arming/interlock state machine
         if not self.fc_armed and float(np.linalg.norm(self.w)) < 0.262:
@@ -772,9 +870,10 @@ class RMUC2027Session:
                 self.ahrs_err_pitch *= decay
         else:
             self.ahrs_quiet_since_ms = None
-            if self.fc_armed and cos_tilt_true > 0.7:
-                self.ahrs_err_roll *= math.exp(-self.dt_ctrl / 1.5)
-                self.ahrs_err_pitch *= math.exp(-self.dt_ctrl / 1.5)
+            if self.fc_armed and cos_tilt_true > 0.55:
+                tau_ahrs = max(0.25, self.ahrs_err_tau_s)
+                self.ahrs_err_roll *= math.exp(-self.dt_ctrl / tau_ahrs)
+                self.ahrs_err_pitch *= math.exp(-self.dt_ctrl / tau_ahrs)
 
         interlock_ok = 1 if (self.human_arm and self.human_override) else 0
         if not self.human_arm:
@@ -837,11 +936,18 @@ class RMUC2027Session:
                 rng=self.rng,
             )
             self.last_rgb = rgb
-            if self.rng.random() < hw.cam_frame_drop_prob:
+            # Two-state Markov burst vision dropout/stall (70..260 ms) + independent frame drop
+            in_burst_drop = now_ms < self.cam_burst_until_ms
+            if (not in_burst_drop) and hw.randomized and hw.cam_burst_enter_prob > 0.0:
+                if self.rng.random() < hw.cam_burst_enter_prob * hw.randomization_strength:
+                    dur_ms = float(self.rng.uniform(hw.cam_burst_min_ms, hw.cam_burst_max_ms))
+                    self.cam_burst_until_ms = now_ms + int(round(dur_ms))
+                    in_burst_drop = True
+            if in_burst_drop or (self.rng.random() < hw.cam_frame_drop_prob):
                 vout_now = FullSimVisionOut()
                 self.cam_vis_queue.append((0, 0, 0.0, 0.0, 30.0, 0.0, vout_now))
             else:
-                vout_now = self.world.detect_vision_nv12(nv12)
+                vout_now = self.world.detect_vision_nv12(nv12, float(w_norm), float(now_ms))
                 if vout_now.valid and vout_now.geometry_valid:
                     self.cam_vis_queue.append((
                         1, 1, float(vout_now.uv[0]), float(vout_now.uv[1]),
@@ -935,8 +1041,8 @@ class RMUC2027Session:
                     v_mtf_m = hw.mtf_R_bm.T @ v_mtf_b
                     w_mtf_m = hw.mtf_R_bm.T @ self.w
                     clr = max(0.08, clr_vert)
-                    fx_d = (v_mtf_m[1] / clr + w_mtf_m[0]) * hw.mtf_scale_factor
-                    fy_d = (-v_mtf_m[0] / clr + w_mtf_m[1]) * hw.mtf_scale_factor
+                    fx_d = (v_mtf_m[1] / clr + w_mtf_m[0]) * hw.mtf_scale_y
+                    fy_d = (-v_mtf_m[0] / clr + w_mtf_m[1]) * hw.mtf_scale_x
                 if hw.mtf_flow_quantize:
                     q_step = math.radians(1.0 / hw.mtf_counts_per_deg) / (hw.mtf_period_ms * 1e-3)
                     flow_rx = round((fx_d + float(self.rng.normal(0.0, hw.mtf_flow_noise_rad_s))) / q_step) * q_step
@@ -945,6 +1051,10 @@ class RMUC2027Session:
                     flow_rx = float(fx_d + self.rng.normal(0.0, hw.mtf_flow_noise_rad_s))
                     flow_ry = float(fy_d + self.rng.normal(0.0, hw.mtf_flow_noise_rad_s))
                 flow_q = self._estimate_surface_flow_quality(hit_cat)
+                # Center-tower dark shadow / low-texture optical flow dropout
+                near_tower_dark = (abs(self.p[0]) < 1.85 and abs(self.p[1]) < 1.85 and self.p[2] < 1.35)
+                if near_tower_dark and hw.randomized and self.rng.random() < 0.25 * hw.randomization_strength:
+                    flow_q = int(self.rng.integers(12, 34))
                 self.last_flow_quality = flow_q
                 flow_new = 1
 
@@ -961,7 +1071,7 @@ class RMUC2027Session:
         if now_ms - self.fwd_decel_peak_ms > 120:
             self.fwd_decel_peak_g = 0.0
 
-        # 5. Call ACTUAL compiled onboard C control stack (mission OR s55_hold)
+        # 5. Call ACTUAL compiled onboard C unified autopilot core (100% shared with real drone)
         out = FullSimStepOut()
         rc = self.world.lib_ctrl.full_sim_ctrl_step(
             self.ctrl_handle, now_ms,
@@ -973,15 +1083,15 @@ class RMUC2027Session:
             float(self.impact_peak_g), float(self.fwd_decel_peak_g), float(self.v_reported),
             range_new, range_mm, range_q,
             flow_new, flow_rx, flow_ry, flow_q, flow_dt_ms,
-            vis_valid, vis_new_frame, 1 if self.camera_stalled else 0,
-            vis_u, vis_v, vis_range, vis_lamp_px,
+            vis_new_frame, 1 if self.camera_stalled else 0,
+            ctypes.byref(self.last_vis),
             ctypes.byref(out),
         )
         if rc != 0:
             raise RuntimeError(f"full_sim_ctrl_step failed at t={self.t_s:.2f}s")
         self.last_out = out
 
-        st_name = STATE_NAMES.get(out.state, f"STATE_{out.state}")
+        st_name = out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(out.state, f"STATE_{out.state}")
         if not self.states_visited or self.states_visited[-1] != st_name:
             self.states_visited.append(st_name)
             self.events.append({
@@ -1020,8 +1130,14 @@ class RMUC2027Session:
             raw_roll = 1500
             raw_pitch = 1500
 
-        self.cmd_queue.append((T_cmd, w_cmd, self.fc_crashflip, raw_roll, raw_pitch))
-        T_exec, w_exec, flip_exec, flip_roll_rc, flip_pitch_rc = self.cmd_queue.popleft()
+        rc_jit = float(self.rng.uniform(-hw.rc_cmd_jitter_ms, hw.rc_cmd_jitter_ms)) if hw.rc_cmd_jitter_ms > 0.0 else 0.0
+        cmd_deliver = max(self.cmd_last_deliver_ms + 0.5, float(now_ms) + max(0.0, hw.rc_cmd_delay_ms + rc_jit))
+        self.cmd_last_deliver_ms = cmd_deliver
+        self.cmd_queue.append((cmd_deliver, T_cmd, w_cmd, self.fc_crashflip, raw_roll, raw_pitch))
+        while self.cmd_queue and self.cmd_queue[0][0] <= float(now_ms) + 1e-6:
+            _, t_e, w_e, fl_e, fr_e, fp_e = self.cmd_queue.popleft()
+            self.cmd_latest_exec = (t_e, w_e, fl_e, fr_e, fp_e)
+        T_exec, w_exec, flip_exec, flip_roll_rc, flip_pitch_rc = self.cmd_latest_exec
 
         # Ornstein-Uhlenbeck wind gusts
         a_gust = math.exp(-self.dt_ctrl / 1.5)
@@ -1137,9 +1253,20 @@ class RMUC2027Session:
                         if abs(self.v[2]) < 0.06 and n_hit[2] > 0.7:
                             self.v[2] = 0.0
                     else:
-                        self.w[0] += float(np.clip(self.rng.normal(0.0, 1.5), -4.5, 4.5))
-                        self.w[1] += float(np.clip(-1.8 + self.rng.normal(0.0, 1.2), -5.5, 3.5))
-                        self.w[2] += float(self.rng.normal(0.0, 1.0))
+                        # Realistic impact angular rate impulse (3..12 rad/s scaled by speed & eccentricity,
+                        # including nose-down pitch tumble observed in real boot_id=8b590648 logs)
+                        spd_scale = float(np.clip(-vn / 1.8, 0.55, 1.55))
+                        imp_mag = float(self.rng.uniform(hw.impact_rate_min_rad_s, hw.impact_rate_max_rad_s)) * spd_scale
+                        pitch_bias = float(self.rng.choice([-1.0, 1.0], p=[0.35, 0.65])) * imp_mag * 0.65
+                        self.w[0] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.48), -12.0, 12.0))
+                        self.w[1] += float(np.clip(pitch_bias + self.rng.normal(0.0, imp_mag * 0.30), -12.0, 12.0))
+                        self.w[2] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.35), -9.0, 9.0))
+                        # Post-impact AHRS transient error (+-12 deg decaying over 0.3..0.8 s)
+                        if hw.impact_ahrs_err_deg > 0.0:
+                            ahrs_amp = hw.impact_ahrs_err_deg * min(1.2, spd_scale)
+                            self.ahrs_err_roll = float(np.clip(self.ahrs_err_roll + self.rng.uniform(-ahrs_amp, ahrs_amp), -20.0, 20.0))
+                            self.ahrs_err_pitch = float(np.clip(self.ahrs_err_pitch + self.rng.uniform(-ahrs_amp, ahrs_amp), -20.0, 20.0))
+                            self.ahrs_err_tau_s = float(self.rng.uniform(0.30, 0.80))
 
                     if is_horiz_hit or (-vn > 0.55):
                         hard_impact_sub = True
@@ -1235,8 +1362,8 @@ class RMUC2027Session:
         tof_for_flow = self.last_tof_m if self.last_tof_valid else self.last_valid_tof_m
         clr_end = max(0.08, tof_for_flow * max(0.35, float(R_end[2, 2])))
         self.flow_history.append((
-            float((v_mtf_m[1] / clr_end + w_mtf_m[0]) * hw.mtf_scale_factor),
-            float((-v_mtf_m[0] / clr_end + w_mtf_m[1]) * hw.mtf_scale_factor),
+            float((v_mtf_m[1] / clr_end + w_mtf_m[0]) * hw.mtf_scale_y),
+            float((-v_mtf_m[0] / clr_end + w_mtf_m[1]) * hw.mtf_scale_x),
             self.t_s,
         ))
         if len(self.flow_history) > 12:
@@ -1261,7 +1388,7 @@ class RMUC2027Session:
         roll, pitch, yaw_cw = R_to_euler_deg(R)
         out = self.last_out
         vis = self.last_vis
-        st_name = STATE_NAMES.get(out.state, f"STATE_{out.state}")
+        st_name = out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(out.state, f"STATE_{out.state}")
         dist_target = float(np.linalg.norm(self.p - self.target_armor_center))
         first_hit_s = round(float(self.base_hits[0]["t_s"]), 3) if self.base_hits else None
         max_consec = 0
@@ -1277,6 +1404,8 @@ class RMUC2027Session:
         return {
             "t_s": round(self.t_s, 3),
             "step": self.step_idx,
+            "seed": int(self.resolved_seed),
+            "seed_locked": bool(self.cfg.seed_locked),
             "control_mode": self.cfg.control_mode,
             "preset": self.cfg.preset,
             "pos": [round(float(x), 3) for x in self.p],
@@ -1311,6 +1440,14 @@ class RMUC2027Session:
             "hardware": hw.summary,
             "state": st_name,
             "reason": out.reason.decode("utf-8", errors="ignore"),
+            "strike_speed_m_s": round(float(self.cfg.strike_speed_m_s), 2),
+            "cruise_speed_m_s": round(float(self.cfg.cruise_speed_m_s), 2),
+            "d_standoff_m": round(float(out.d_standoff_m), 3),
+            "speed_capped_by_tw": bool(out.speed_capped_by_tw),
+            "impact_speed_est_m_s": round(float(out.impact_speed_est_m_s), 3),
+            "k_hat": round(float(out.k_hat), 3),
+            "sigma_lat_m": round(float(out.sigma_lat_m), 4),
+            "sigma_z_m": round(float(out.sigma_z_m), 4),
             "s55_active": bool(out.s55_active),
             "hold_active": bool(out.hold_active),
             "terminal_coast": bool(out.terminal_coast),
@@ -1321,7 +1458,7 @@ class RMUC2027Session:
             "rc": [int(out.semantic_rc[i]) for i in range(4)],
             "impact_peak_g": round(float(self.impact_peak_g), 2),
             "ctrl_impacts": int(out.impact_count),
-            "base_hits_count": len(self.base_hits),
+            "base_hits_count": len(self.base_hits) + len(self.base_miss_hits),
             "armor_hits_count": len(self.base_hits),
             "base_miss_hits_count": len(self.base_miss_hits),
             "first_hit_s": first_hit_s,
@@ -1375,7 +1512,7 @@ class RMUC2027Session:
             cv2.circle(bgr, (int(round(vis.cx)), int(round(vis.cy))), 6, (0, 255, 80), 2)
             cv2.drawMarker(bgr, (int(round(vis.cx)), int(round(vis.cy))), (0, 255, 80), cv2.MARKER_CROSS, 14, 1)
 
-        st = STATE_NAMES.get(self.last_out.state, f"S{self.last_out.state}")
+        st = self.last_out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(self.last_out.state, f"S{self.last_out.state}")
         pair_tag = {0: "NO_TARGET", 1: "LAMP_PAIR", 2: "POINT_PAIR"}.get(int(vis.lamp_pair), "?")
         vis_tag = f"{pair_tag} r={vis.range_m:.2f}m uv=({vis.uv[0]:+.2f},{vis.uv[1]:+.2f})" if vis.valid else "NO_TARGET"
         cv2.rectangle(bgr, (0, 0), (bgr.shape[1], 48), (12, 16, 22), -1)
@@ -1397,7 +1534,8 @@ class RMUC2027Session:
         t0 = time.time()
         for _ in range(n_steps):
             self.step()
-            if self.last_out.state in (13, 14):  # LANDED_DONE or FAULT_DISARM
+            st_cur = self.last_out.state_name.decode("utf-8", errors="ignore")
+            if st_cur in ("AP_LANDED_DONE", "AP_FAULT_DISARM", "MISSION_LANDED_DONE", "MISSION_FAULT_DISARM"):
                 break
         wall_s = time.time() - t0
         snap = self.telemetry_snapshot()

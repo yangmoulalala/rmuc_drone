@@ -181,14 +181,23 @@ class GapEnv:
         def sym(frac):
             return 1.0 + (rnd(n) * 2 - 1) * frac
         if getattr(t, "dr", False):
+            wind_base = torch.zeros(n, 3, device=dev, dtype=dt)
+            wind_base[:, 0] = (rnd(n) * 2 - 1) * 0.22
+            wind_base[:, 1] = (rnd(n) * 2 - 1) * 0.22
+            self._wind_base = wind_base
+            self._wind_gust = torch.zeros(n, 3, device=dev, dtype=dt)
             self.dr = dict(mass=p.body.mass * sym(t.dr_mass),
                            thrust_gain=sym(t.dr_thrust),
                            drag_scale=sym(t.dr_drag),
-                           tau_scale=sym(t.dr_tau))
+                           tau_scale=sym(t.dr_tau),
+                           wind=wind_base.clone())
         else:
             one = torch.ones(n, device=dev, dtype=dt)
+            self._wind_base = torch.zeros(n, 3, device=dev, dtype=dt)
+            self._wind_gust = torch.zeros(n, 3, device=dev, dtype=dt)
             self.dr = dict(mass=p.body.mass * one, thrust_gain=one,
-                           drag_scale=one, tau_scale=one)
+                           drag_scale=one, tau_scale=one,
+                           wind=torch.zeros(n, 3, device=dev, dtype=dt))
         # Total latency delay_s = one structural ZOH step (dt_ctrl) + a
         # fractional remainder executed inside the next step.
         jit = getattr(t, "delay_jitter_s", 0.0)
@@ -302,6 +311,14 @@ class GapEnv:
                                                 # act term needs the old command
         prior_v = self.s.v
         command, old_command, fractional_delay = self._delayed_commands()
+        if getattr(t, "dr", False) and hasattr(self, "_wind_gust"):
+            a_g = math.exp(-b.dt_ctrl / 1.5)
+            sigma_g = 0.08 * math.sqrt(max(0.0, 1.0 - a_g * a_g))
+            self._wind_gust[:, :2] = (
+                a_g * self._wind_gust[:, :2]
+                + sigma_g * torch.randn((n, 2), device=dev, dtype=dt)
+            )
+            self.dr["wind"] = self._wind_base + self._wind_gust
         self.s = quad_step(self.s, command, p, b.dt_ctrl,
                            u_old=old_command, delay_extra=fractional_delay,
                            dr=self.dr)

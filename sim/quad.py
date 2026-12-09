@@ -167,15 +167,25 @@ def step(s: State, u: torch.Tensor, params, dt: float, action_scale: float = 1.0
         # first order actuator lags (motor/prop + BF rate loop)
         T = T + (T_cmd - T) * k_T
         w = w + (w_cmd - w) * k_w
+        # High-throttle mixer clipping (matching real 1S 550mAh flight & 3D sim)
+        max_T_ref = b.max_thrust * action_scale
+        if max_T_ref > 0.2:
+            rp_dem = torch.hypot(w_cmd[:, 0], w_cmd[:, 1]).clamp(max=3.5)
+            thr_frac = ((T / max_T_ref) - 0.62).clamp(min=0.0) / 0.38
+            mixer_scale = (1.0 - 0.045 * rp_dem * thr_frac).clamp(min=0.80)
+            T_mixed = T * mixer_scale
+        else:
+            T_mixed = T
 
         R = quat_to_R(q)
-        v_b = (R.transpose(-1, -2) @ v.unsqueeze(-1)).squeeze(-1)
+        v_rel_w = v - dr["wind"] if (dr is not None and "wind" in dr) else v
+        v_b = (R.transpose(-1, -2) @ v_rel_w.unsqueeze(-1)).squeeze(-1)
 
         # drag, expressed as acceleration in the body frame
         a_drag_b = -(b.drag_c1 * v_b + b.drag_c2 * v_b.abs() * v_b)
         if dr is not None:
             a_drag_b = a_drag_b * dscale.unsqueeze(-1)
-        T_eff = T * gain
+        T_eff = T_mixed * gain
         a_thrust = (R @ torch.stack([torch.zeros_like(T), torch.zeros_like(T), T_eff], -1)
                     .unsqueeze(-1)).squeeze(-1) / (mass.unsqueeze(-1) if dr is not None else mass)
         a = g + a_thrust + (R @ a_drag_b.unsqueeze(-1)).squeeze(-1)

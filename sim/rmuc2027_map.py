@@ -526,8 +526,18 @@ def build_sim_assets(
 
     x_3m = round(armor_px["center"][0] - 2.8, 4)
     x_5m = round(armor_px["center"][0] - 4.5, 4)
+    p20_spawn = [-8.8, -1.2, ground_spawn_z(-8.8, -1.2)]
 
     presets = {
+        "cross_arena_20m_to_base_plus_x": {
+            "label": "全场20m纯自主跨场进攻：己方后场(-8.8,-1.2) → +X基地 (20.3m)",
+            "spawn_pos": p20_spawn,
+            "spawn_yaw_deg": 0.0,
+            "target_base": "plus_x",
+            "target_armor": armor_px,
+            "distance_m": round(math.hypot(armor_px["center"][0] - p20_spawn[0], armor_px["center"][1] - p20_spawn[1]), 2),
+            "description": "从己方后场起飞区 (-8.8, -1.2) 纯自主起飞、沿南侧走廊绕越中心塔飞越 20.3 m 抵达 +X 敌方基地并完成连续复撞。",
+        },
         "cross_arena_pad2_to_base_plus_x": {
             "label": "跨场绕塔进攻：起飞降落点:2 → +X基地 (12.75m，默认)",
             "spawn_pos": p2_top,

@@ -344,6 +344,25 @@ class RMUC2027CameraRenderer:
         self.vbo_boards = self.ctx.buffer(board_arr.tobytes())
         self.add_vertical_boards = add_vertical_boards
 
+        # Ground robot distractor armor plates (Z = 0.30..0.42 m) simulating arena enemy robots
+        d_parts = []
+        for d_ctr, d_nrm in (
+            ([6.2, -1.7, 0.36], [-1.0, 0.2, 0.0]),
+            ([8.1, 1.55, 0.38], [-1.0, -0.25, 0.0]),
+            ([4.6, -0.85, 0.32], [-1.0, 0.1, 0.0]),
+            ([-6.2, 1.7, 0.36], [1.0, -0.2, 0.0]),
+        ):
+            dp, dn, dc, de = _build_vertical_board_mesh(
+                d_ctr, d_nrm,
+                board_w=float(c["target_width"]),
+                board_h=float(c["target_height"]),
+                lamp_len=float(c["lamp_length"]),
+            )
+            d_parts.append(np.hstack([dp, dn, dc, de[:, None]]))
+        dist_arr = np.vstack(d_parts).astype(np.float32)
+        self.vbo_distractors = self.ctx.buffer(dist_arr.tobytes())
+        self.enable_distractor_lights = True
+
         # Compile shaders
         self.prog_scene = self.ctx.program(vertex_shader=SCENE_VS, fragment_shader=SCENE_FS)
         self.prog_blur = self.ctx.program(vertex_shader=BLUR_VS, fragment_shader=BLUR_FS)
@@ -354,6 +373,9 @@ class RMUC2027CameraRenderer:
         )
         self.vao_boards = self.ctx.vertex_array(
             self.prog_scene, [(self.vbo_boards, "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
+        )
+        self.vao_distractors = self.ctx.vertex_array(
+            self.prog_scene, [(self.vbo_distractors, "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
         )
 
         # Fullscreen quad for blur + distortion passes
@@ -464,6 +486,8 @@ class RMUC2027CameraRenderer:
         self.vao_arena.render()
         if self.add_vertical_boards:
             self.vao_boards.render()
+        if self.enable_distractor_lights:
+            self.vao_distractors.render()
 
         # Pass 2: Crisp optical halo blur on LED glow attachment (tight radius preserves slender core)
         self.ctx.disable(self.ctx.DEPTH_TEST)
@@ -489,7 +513,10 @@ class RMUC2027CameraRenderer:
         self.prog_distort["u_glow"].value = 1
         self.prog_distort["u_remap"].value = 2
         self.prog_distort["u_bloom_gain"].value = self.bloom_gain
-        self.prog_distort["u_exposure"].value = self.exposure
+        exp_frame = self.exposure
+        if rng is not None:
+            exp_frame = float(np.clip(self.exposure * (1.0 + rng.normal(0.0, 0.025)), 0.72, 1.28))
+        self.prog_distort["u_exposure"].value = exp_frame
         self.vao_distort.render()
 
         raw = self.fbo_out.read(components=3, alignment=1)

@@ -130,9 +130,11 @@
       ],
       "roll_deg": 0.0,
       "pitch_deg": 0.0,
-      "yaw_deg": 0.57,
+      "yaw_deg": 0.059,
       "alignment": 8,
-      "scale_factor": 1.0
+      "scale_factor": 1.0,
+      "scale_factor_x": 1.0,
+      "scale_factor_y": 1.0
     },
     "imu": {
       "roll_deg": 0.0,
@@ -183,15 +185,21 @@
       "exposure_scale": 1.0,
       "bloom_gain": 2.6,
       "frame_drop_prob": 0.015,
+      "burst_drop_enter_prob": 0.008,
+      "burst_drop_ms_range": [
+        70.0,
+        260.0
+      ],
+      "distractor_lights_enabled": true,
       "motion_blur_rate_thresh_rad_s": 2.2
     },
     "mtf02p": {
-      "_comment": "MTF02P UART3 49Hz，已同步 2026-12-07 实飞拟合结果（scale=4.00 counts/deg、delay=35.0ms、yaw=0.57°、室内光流质量中位数 ~70），测距噪声~4mm 及偶发尖峰",
+      "_comment": "MTF02P UART3 49Hz，已同步 2026-12-07 实飞标定结果（delay=26.5ms、yaw=0.57°、X/Y 独立比例、室内光流质量中位数 ~70），测距噪声~4mm 及偶发尖峰",
       "period_ms": 20.4,
       "jitter_ms": 3.0,
-      "flow_delay_ms": 35.0,
+      "flow_delay_ms": 30.5,
       "flow_quantize": true,
-      "flow_counts_per_deg": 4.0,
+      "flow_counts_per_deg": 2.92442,
       "flow_noise_rad_s": 0.045,
       "flow_quality_bright": 115,
       "flow_quality_shadow": 58,
@@ -308,6 +316,19 @@
       0.93,
       1.07
     ],
+    "mtf_scale_xy_range": [
+      0.85,
+      1.15
+    ],
+    "launch_yaw_err_deg_range": [
+      -5.0,
+      5.0
+    ],
+    "impact_rate_range_rad_s": [
+      3.0,
+      12.0
+    ],
+    "impact_ahrs_err_deg": 12.0,
     "mtf_flow_quality_delta_range": [
       -32,
       20
