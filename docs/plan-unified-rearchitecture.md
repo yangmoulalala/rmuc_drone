@@ -13,7 +13,7 @@
 
 1. **现有架构存在根本性缺陷，绝非“调参”或“多训练几轮网络”可救**：当前传统方案（`mission`）与小网络方案（`s55_hold`）在真机上都沦为“有干预的抽奖事件”，根因不在“传统 vs 神经网络”二选一，而在于 **9 处底层工程/算法契约断裂 + 真机与仿真跑着不同控制代码 + 仿真死锁单一幸运种子（`seed=42`）制造的虚假繁荣**。
 2. **仿真环境确实存在严重失真**：WebUI 默认 `--seed 42` 且 Reset/切换模式均不换种子，`seed=42` 恰好抽中全批次最优动力（推力 `0.981`、满电 `96.2%`、低内阻 `67.1 mΩ`）。一旦切换 5 个普通随机种子（42~46）或注入真机级撞击冲击（`+9.5 rad/s`）与突发丢帧，仿真立刻暴露出与真机完全一致的崩溃、原地转圈死锁与偏下脱靶。
-3. **对既有文档 `docs/plan-rearchitecture.md`（Claude 方案）的评审结论**：其宏观方向（统一架构、周期吞吐公式、离线回放、Commit/Abort 门控）正确，但**包含 5 处事实误判与 1 个危险修复建议**（把朝下 ToF 误读成前向距离、把撞击后大倾角断控的因果写反、且在 `command_invalid` 时永久锁死 `handoff.released` 会导致撞后彻底放弃自救），并**漏掉了 9 个决定真机成败的真正致命 Bug**。
+3. **对早期重构草案的评审结论**：其宏观方向（统一架构、周期吞吐公式、离线回放、Commit/Abort 门控）正确，但**包含 5 处事实误判与 1 个危险修复建议**（把朝下 ToF 误读成前向距离、把撞击后大倾角断控的因果写反、且在 `command_invalid` 时永久锁死 `handoff.released` 会导致撞后彻底放弃自救），并**漏掉了 9 个决定真机成败的真正致命 Bug**。
 4. **最终重构路线——“单一共享 C 核 (`autopilot_core.c`) + 像素空间 9 态目标相对 ESKF + 显式走廊导航与自适应助跑 Commit/Abort + 可选有界末端残差网络”**：
    - **Phase 0~4**：废弃双栈分叉与端到端黑盒 `s55`（立即关闭 `cfg/runtime-params.json` 中表现最差的 `use_s55_approach: true`），建立真机/仿真 100% 同源的物理-视觉统一 C 核心，跑通 **20 m 起飞坪自主跨场 → 远距漏斗捕抓 → 自适应 Standoff 对准 → 可调速度精准撞击 → 75° 抗翻改平 → 活塞复撞**全闭环；
    - **Phase 5（可选）**：仅当统一 C 核在 20+ 随机种子仿真 ≥85%、真机 ≥80% 命中率之后，才考虑挂接**限幅 ±15% 的有界残差网络**压榨极限吞吐。
@@ -79,7 +79,7 @@
 
 ---
 
-## 2. 对 `docs/plan-rearchitecture.md`（Claude 方案）的纠偏清单
+## 2. 早期重构草案纠偏清单
 
 | 分类 | 内容 | 实施 AI 必须遵循的处理方式 |
 | :--- | :--- | :--- |
@@ -89,7 +89,7 @@
 | **纠偏 3（过时报告）** | 声称“34 组批处理 0 命中；`rmuc2027_sim.py:1325` 疑似把基地误撞算成装甲命中” | 批处理 JSON 为 12 月 5 日旧代码产物；`rmuc2027_sim.py:1176-1193` 仅在 `is_armor_hit=True` 时记入 `base_hits`，计分口径无拷贝 Bug |
 | **纠偏 4（因果颠倒）** | 声称 `boot_id=8b590648` `t=11121..12378 ms` 先丢目标再 `command_invalid` 致俯仰 68° 坠机 | `hold_diag` 显示 `t=11294 ms` **已物理撞上靶板**（陀螺飙至 `[+5.50,+9.54,-4.17] rad/s`），把机身打到 58.8°→68.6° 后于 `t=11378 ms` 跨过 60° 才触发 `flight_safety.c:130` 断控 |
 | **纠偏 5（危险修改）** | `drone_shadow.c` 未提交改动中将 `command_invalid` 绑定 `control_handoff_allow(&handoff, 0)` | **必须回退！** 撞击弹起 >60° 时永久置位 `handoff.released=1` 会让整场自主恢复彻底锁死，必须改为 75° 内主动改平，仅倒扣持续 >300 ms 才转地面反乌龟 |
-| **补齐（漏检）** | 第 1.2 节全部 9 个致命根因在 `docs/plan-rearchitecture.md` 中均未被发现 | 按本计划书第 4~6 章逐一根除 |
+| **补齐（漏检）** | 第 1.2 节全部 9 个致命根因在早期重构草案中均未被发现 | 按本计划书第 4~6 章逐一根除 |
 
 ---
 
@@ -313,6 +313,7 @@ typedef struct {
 > | **Phase 2：抗台阶里程计 + 9 态像素空间 ESKF** | **已完成 [x]** | 新增 `onboard/target_eskf.h/.c`、`onboard/tests/test_target_eskf.c`：0.85 s 静态陀螺零偏校准、基于原始 ToF 单拍跳变增量的台阶免疫 `z_arena/h_agl/terrain_z` 分离、9 态 float32 ESKF（4 端点/2 质心 Joseph 标量更新、NIS/Huber 门控、地面车辆高度剔除、`0x2F31` 在线 `k_hat` 且撞后不清零、`target_eskf_on_impact` 重锚定）。`test_target_eskf` 通过（台阶+2× 测距毒化下 `err=(0,0,0)`、`k_hat=0.881 vs 0.880`、主机单步 0.0021 ms）。 |
 > | **Phase 3：单一共享核心 `autopilot_core.c` 合龙** | **已完成 [x]** | 新增 `onboard/autopilot_core.h/.c`、`onboard/tests/test_autopilot_core.c`；`full_sim_bridge.c` 与 `drone_shadow.c` 均已重构为 100% 共享 `camera_build_target_measurement()` -> `autopilot_core_step()` -> `flight_map_action()` 的薄 HAL；`camera_config.sh`、`tools/real_backend.py`、`tools/sim_backend.py`、`tools/webui.html` 已暴露 `strike_speed_m_s`、`cruise_speed_m_s`、`mission_profile`、`route_waypoints`（含红/蓝 Y 镜像）、随机种子锁定与 ESKF 遥测；`make -C onboard all test arm`（x86 + ARMv7 `-Wall -Wextra -Werror`）与 `git diff --check` 全通。**多速闭环压测结果（vs Phase 0 基线 51.7% / 偏下 38.6% / 20m 0%）**：① **`2.0 m/s` 80 局全压测**（`work/phase3_eval_80ep_v20.json`）：总撞击命中率 **80.3%（106/132）**、翻机率 **0.0%（0/80）**、偏下占比 **7.6%**、撞击均速 **1.834 m/s（偏差 -0.166 m/s）**，其中 3m 正对局命中 **85.0%**（撞击 80.0%、`abs_dy_p95=5.4 cm`）、3m 斜向撞击 **81.1%**、12.5m Pad2 撞击 **75.9%**、**20m 跨场撞击 83.9%（26/31）**；② **`1.5 m/s` 20 局**（`work/phase3_eval_20ep_v15.json`）：总撞击命中 **88.5%（23/26）**、偏下 **0.0%**、翻机 **0.0%**、均速 **1.627 m/s（+0.127）**、20m 跨场 **100%（8/8）**；③ **`2.6 m/s` 20 局**（`work/phase3_eval_20ep_v26.json`）：总撞击命中 **82.9%（29/35）**、偏下 **0.0%**、翻机 **0.0%**、均速 **2.341 m/s（-0.259）**、3m 斜向 **100%（9/9，`7.2 hits/min`，`abs_dz_p95=1.3 cm`）**、20m 跨场 **88.9%（8/9）**。注：80 局中仅 3 个极低推重比随机种子（`seed=100/106/117`，悬停 `T/W≈1.08–1.09`）在 20 m 跨场中出现未抵达，其余健康电量种子全线通过。 |
 > | **Phase 4：真机 5 级渐进试飞与触发速度标定** | **Level 1 / Level 2 / Level 3 均已完成 [x]；可随时进入 Level 4（连续活塞复撞）[ ]** | 已补齐机载分级安全门控（`autopilot_core.h/.c` `flight_test_level`：`level1_hover` / `level2_standoff` / `level3_single` / `full`）、地面验收工具 `tools/phase4_flight_test.py`、WebUI 真机操作台快捷撞击速度与门控卡片（`tools/webui.html` 双向联动 `cfg/runtime-params.json` 与 `/oem/drone/runtime_params`）、MicroSD 卡自动挂载（`mount_sdcard.sh`，GPT 优先 `losetup` + `ext4 commit=1` + `32 MiB` 非覆盖归档）、`S99droneuart` 早启动与双 LED 状态指示（`led_status.h/.c`：ACT GPIO118 + USER GPIO34）。**① Level 1 完成**（`level1_20261209_194048.jsonl`：29.4 s 悬停、高度 P95 = 3.5 cm、水平 P50 = 8.1 cm / P95 = 15.1 cm、`k_hat = 0.933`）。**② Level 2 完成**（`level2_20261209_204543.jsonl`：50.4 s、0.23 s 锁靶、25 s 稳态横向 P50 = 1.7 cm / P95 = 4.7 cm、垂向 P50 = 2.0 cm / P95 = 5.0 cm、Commit 门控拦截 865 拍）。**③ Level 3 完成**（2026-12-09：首飞 `level3_20261209_210648.jsonl` 定位并修复假阻力前馈超速、涵道前飞升力损失掉高 12 cm 与远距提前 Commit 后，复飞 `level3_20261209_212201.jsonl` **连续 4/4 架次精准命中真实装甲板并全部触发计分识别**，末端垂向误差 `-6 / -2 / -1 / +1 cm`、撞击速度 `v_imp = 1.19 ~ 1.79 m/s`、过载 `8.23 ~ 16.25 g`、`0` 翻机、`0` `command_invalid`，撞后 `0.1 ~ 0.3 s` 改平、`0.7 ~ 0.9 s` 稳退锁入安全悬停，确认最低触发速度 `v_min ≈ 1.20 m/s`）。 |
+> | **Phase 4.5：弱 MTF02P 降级容错 + 基地绿灯视觉归航** | **代码与仿真压测已完成 [x] / 待用户确认后部署 RV1103** | 经 RV1103 实机评估后放弃通用重型单目 VIO（实验分支已删除），保留 MTF02P 作为软辅助传感器，彻底消除对光流与 ToF 的强依赖并引入基地绿灯（`Z_green ≈ Z_armor + 10–20 cm`，`±1 m` 移动偏移，起飞直视）视觉引导：① `vision.c` 单遍 NEON 绿灯检测（YUV 绿度余量 + 自发光亮度门限 + 20 m 单单元高纯峰 + 灯对近邻加权）；② `target_eskf.c` 保留标定内参的 `ESKF_CAM_MAGIC`、预飞 `0x2F31` 加速度零偏学习、弱 ToF 下离台 `terrain_z_m` 解锁 / `0x2F31` 垂向融合 / 4 点 PnP 高度锚定 / 撞后垂向速度复位、弱光流下解耦光流与 `0x2F31` 旋翼阻力速度观测（无观测时衰减 `b_a` 防发散）、以及零 ToF 精确几何垂向门控 `dz_est = r·(green_ray_z - ray_z)` 剔除地面干扰车；③ `autopilot_core.c` 无尺度绿灯归航（PN 侧向阻尼 + 零 ToF `r_w_z` 俯仰高度 PD）、撞后锚定近距防撞底座保护、无 ToF 盲扫/后撤中性悬停与走廊限速爬升、1S 压降升力优先保护、以及无 ToF IMU 触地检测；④ `make -C onboard all test arm`（25 组原生测试 + ARMv7 交叉编译，`-Werror` 零警告）全通，`tools/eval_suite.py` 新增 `--no-flow` / `--no-tof` / `--no-green` 故障注入三工况压测。 |
 > | **Phase 5：可选有界 ±15% 末端残差网络** | **待 Phase 4 后评估 [ ]** | 已在 `autopilot_core.h/.c` 预留 `residual_policy_enabled` 与 `±15%` 硬限幅接口，按路线图须等 Phase 4 真机稳定 ≥80% 后再决定是否启用。 |
 >
 > ---

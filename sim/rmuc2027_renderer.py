@@ -90,7 +90,11 @@ void main() {
     vec3 col = base * shade;
     vec3 glow = vec3(0.0);
 
-    if (v_em > 0.5) {
+    if (v_em > 1.5) {
+        // Base green guide beacon: bright mint-white core + saturated green bloom halo
+        col = vec3(0.84, 1.0, 0.86);
+        glow = vec3(0.0, 1.0, 0.0);
+    } else if (v_em > 0.5) {
         bool use_blue = (!friendly_side && u_enemy_blue > 0.5) || (friendly_side && u_enemy_blue <= 0.5);
         if (!use_blue) {
             // Enemy Red Base LED lamp core: bright pink-white core + deep red halo emitter
@@ -155,13 +159,14 @@ void main() {
         return;
     }
     vec3 base = texture(u_scene, src_uv).rgb * u_exposure;
-    vec3 glow_rb = texture(u_glow, src_uv).rgb;
-    float halo_r = glow_rb.r;
-    float halo_b = glow_rb.b;
-    // Realistic optical PSF: tight pinkish core boost for far LEDs + deep saturated red/blue halo
-    vec3 halo = vec3(clamp(halo_r * u_bloom_gain + halo_b * 0.06, 0.0, 0.96),
-                     clamp((halo_r + halo_b) * 0.06, 0.0, 0.14),
-                     clamp(halo_b * u_bloom_gain + halo_r * 0.06, 0.0, 0.96));
+    vec3 glow_rgb = texture(u_glow, src_uv).rgb;
+    float halo_r = glow_rgb.r;
+    float halo_g = glow_rgb.g;
+    float halo_b = glow_rgb.b;
+    // Realistic optical PSF: tight core boost for far LEDs + deep saturated red/green/blue halo
+    vec3 halo = vec3(clamp(halo_r * u_bloom_gain + (halo_b + halo_g) * 0.05, 0.0, 0.96),
+                     clamp(halo_g * u_bloom_gain + (halo_r + halo_b) * 0.05, 0.0, 0.96),
+                     clamp(halo_b * u_bloom_gain + (halo_r + halo_g) * 0.05, 0.0, 0.96));
     vec3 out_col = clamp(base + halo, 0.0, 1.0);
     frag_out = vec4(out_col, 1.0);
 }
@@ -220,6 +225,30 @@ def _build_vertical_board_mesh(center: list[float], normal: list[float], board_w
     rgb = np.vstack([p[2] for p in parts])
     emf = np.concatenate([p[3] for p in parts])
     return pos, nrm, rgb, emf
+
+
+def _build_green_beacon_box(
+    center: np.ndarray,
+    half_size: tuple[float, float, float] = (0.055, 0.055, 0.055),
+    rgb: tuple[float, float, float] = (0.10, 1.0, 0.15),
+) -> np.ndarray:
+    """Create a glowing 3D green Base guide beacon box (emissive=2.0, visible from all angles)."""
+    cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
+    hx, hy, hz = half_size
+    cr, cg, cb = rgb
+    faces = [
+        ((1, 0, 0), [(cx+hx, cy-hy, cz-hz), (cx+hx, cy+hy, cz-hz), (cx+hx, cy+hy, cz+hz), (cx+hx, cy-hy, cz+hz)]),
+        ((-1, 0, 0), [(cx-hx, cy+hy, cz-hz), (cx-hx, cy-hy, cz-hz), (cx-hx, cy-hy, cz+hz), (cx-hx, cy+hy, cz+hz)]),
+        ((0, 1, 0), [(cx+hx, cy+hy, cz-hz), (cx-hx, cy+hy, cz-hz), (cx-hx, cy+hy, cz+hz), (cx+hx, cy+hy, cz+hz)]),
+        ((0, -1, 0), [(cx-hx, cy-hy, cz-hz), (cx+hx, cy-hy, cz-hz), (cx+hx, cy-hy, cz+hz), (cx-hx, cy-hy, cz+hz)]),
+        ((0, 0, 1), [(cx-hx, cy-hy, cz+hz), (cx+hx, cy-hy, cz+hz), (cx+hx, cy+hy, cz+hz), (cx-hx, cy+hy, cz+hz)]),
+        ((0, 0, -1), [(cx-hx, cy+hy, cz-hz), (cx+hx, cy+hy, cz-hz), (cx+hx, cy-hy, cz-hz), (cx-hx, cy-hy, cz-hz)]),
+    ]
+    rows = []
+    for n, q in faces:
+        for p in (q[0], q[1], q[2], q[0], q[2], q[3]):
+            rows.append([p[0], p[1], p[2], float(n[0]), float(n[1]), float(n[2]), cr, cg, cb, 2.0])
+    return np.array(rows, dtype=np.float32)
 
 
 def rgb_to_nv12_bt601(rgb: np.ndarray) -> np.ndarray:
@@ -363,6 +392,16 @@ class RMUC2027CameraRenderer:
         self.vbo_distractors = self.ctx.buffer(dist_arr.tobytes())
         self.enable_distractor_lights = True
 
+        # Dynamic Base green guide beacons (~10-20 cm above target armor, within ~1 m)
+        g_init_parts = []
+        for bkey in ("plus_x", "minus_x"):
+            arm = self.meta["bases"][bkey]["front_upper_armor"]
+            g_ctr = np.array(arm["center"], dtype=np.float32) + np.array([0.0, 0.0, 0.16], dtype=np.float32)
+            g_init_parts.append(_build_green_beacon_box(g_ctr))
+        g_arr = np.vstack(g_init_parts).astype(np.float32)
+        self.vbo_green_beacons = self.ctx.buffer(g_arr.tobytes(), dynamic=True)
+        self.enable_green_beacon = True
+
         # Compile shaders
         self.prog_scene = self.ctx.program(vertex_shader=SCENE_VS, fragment_shader=SCENE_FS)
         self.prog_blur = self.ctx.program(vertex_shader=BLUR_VS, fragment_shader=BLUR_FS)
@@ -376,6 +415,9 @@ class RMUC2027CameraRenderer:
         )
         self.vao_distractors = self.ctx.vertex_array(
             self.prog_scene, [(self.vbo_distractors, "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
+        )
+        self.vao_green_beacons = self.ctx.vertex_array(
+            self.prog_scene, [(self.vbo_green_beacons, "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
         )
 
         # Fullscreen quad for blur + distortion passes
@@ -449,6 +491,21 @@ class RMUC2027CameraRenderer:
         if target_color is not None:
             self.enemy_blue = 1.0 if str(target_color).lower() == "blue" else 0.0
 
+    def set_green_beacon_positions(
+        self,
+        plus_x_pos: np.ndarray,
+        minus_x_pos: np.ndarray,
+        plus_half_size: tuple[float, float, float] = (0.055, 0.055, 0.055),
+        minus_half_size: tuple[float, float, float] = (0.055, 0.055, 0.055),
+        rgb: tuple[float, float, float] = (0.10, 1.0, 0.15),
+    ) -> None:
+        """Update 3D positions, randomized size & brightness of Base green guide beacons."""
+        g_arr = np.vstack([
+            _build_green_beacon_box(np.asarray(plus_x_pos, dtype=np.float32), plus_half_size, rgb),
+            _build_green_beacon_box(np.asarray(minus_x_pos, dtype=np.float32), minus_half_size, rgb),
+        ]).astype(np.float32)
+        self.vbo_green_beacons.write(g_arr.tobytes())
+
     def _compute_mvp(self, p_body: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Build MVP mapping Arena Z-up world coordinates -> OpenGL clip space."""
         cam_pos = p_body + R_bw @ self.cam_off
@@ -488,6 +545,8 @@ class RMUC2027CameraRenderer:
             self.vao_boards.render()
         if self.enable_distractor_lights:
             self.vao_distractors.render()
+        if self.enable_green_beacon:
+            self.vao_green_beacons.render()
 
         # Pass 2: Crisp optical halo blur on LED glow attachment (tight radius preserves slender core)
         self.ctx.disable(self.ctx.DEPTH_TEST)

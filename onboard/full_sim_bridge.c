@@ -46,6 +46,13 @@ typedef struct {
     float center_norm[2];
     float sep_px;
     float sigma_px;
+    /* Base green guide beacon payload */
+    int green_valid;
+    float green_norm[2];
+    float green_px[2];
+    float green_box[4];
+    float green_area_px;
+    float armor_box[4];
 } FullSimVisionOut;
 
 void *full_sim_vision_create(int width, int height,
@@ -111,27 +118,35 @@ int full_sim_vision_detect_nv12(void *ptr, const uint8_t *nv12, float gyro_norm_
     memcpy(out->lamp_quads, det.lamp_quads, sizeof(out->lamp_quads));
     memcpy(out->board_quad, det.board_quad, sizeof(out->board_quad));
 
-    if (det.valid) {
-        CameraMeasurement meas;
-        memset(&meas, 0, sizeof(meas));
-        if (camera_measure_target(&v->model, &det, v->cfg.lamp_length_m,
-                                  v->cfg.board_width_m, &meas) == 0) {
-            out->geometry_valid = 1;
-            out->sensor_uv[0] = meas.uv[0];
-            out->sensor_uv[1] = meas.uv[1];
-            camera_sensor_to_policy_uv(out->sensor_uv, out->uv);
-            out->range_m = meas.range_m;
+    if (det.valid || det.green_valid) {
+        if (det.valid) {
+            CameraMeasurement meas;
+            memset(&meas, 0, sizeof(meas));
+            if (camera_measure_target(&v->model, &det, v->cfg.lamp_length_m,
+                                      v->cfg.board_width_m, &meas) == 0) {
+                out->geometry_valid = 1;
+                out->sensor_uv[0] = meas.uv[0];
+                out->sensor_uv[1] = meas.uv[1];
+                camera_sensor_to_policy_uv(out->sensor_uv, out->uv);
+                out->range_m = meas.range_m;
+            }
         }
         TargetMeasurement tm;
         if (camera_build_target_measurement(&v->model, &det, v->cfg.lamp_length_m,
                                             v->cfg.board_width_m, t_exp_ms,
                                             gyro_norm_rad_s, &tm) == 0) {
-            out->meas_valid = 1;
+            out->meas_valid = tm.valid ? 1 : 0;
             out->meas_kind = (int)tm.kind;
             memcpy(out->pts_norm, tm.pts_norm, sizeof(out->pts_norm));
             memcpy(out->center_norm, tm.center_norm, sizeof(out->center_norm));
             out->sep_px = tm.sep_px;
             out->sigma_px = tm.sigma_px;
+            out->green_valid = tm.green_valid ? 1 : 0;
+            memcpy(out->green_norm, tm.green_norm, sizeof(out->green_norm));
+            memcpy(out->green_px, tm.green_px, sizeof(out->green_px));
+            memcpy(out->green_box, tm.green_box, sizeof(out->green_box));
+            out->green_area_px = tm.green_area_px;
+            memcpy(out->armor_box, tm.armor_box, sizeof(out->armor_box));
         }
     }
     return 0;
@@ -414,18 +429,28 @@ int full_sim_ctrl_step(
 
     TargetMeasurement tm;
     memset(&tm, 0, sizeof(tm));
-    if (vis_new_frame && vis_out && vis_out->meas_valid && !camera_fault) {
-        tm.valid = 1;
-        tm.kind = (uint8_t)vis_out->meas_kind;
+    if (vis_new_frame && vis_out && (vis_out->meas_valid || vis_out->green_valid) && !camera_fault) {
         tm.t_exp_ms = (double)now_ms;
-        memcpy(tm.pts_norm, vis_out->pts_norm, sizeof(tm.pts_norm));
-        memcpy(tm.center_norm, vis_out->center_norm, sizeof(tm.center_norm));
-        memcpy(tm.uv, vis_out->uv, sizeof(tm.uv));
-        tm.range_m = vis_out->range_m;
-        tm.lamp_len_px = vis_out->lamp_length_px;
-        tm.sep_px = vis_out->sep_px;
-        tm.sigma_px = vis_out->sigma_px;
-        tm.score = vis_out->score;
+        if (vis_out->meas_valid) {
+            tm.valid = 1;
+            tm.kind = (uint8_t)vis_out->meas_kind;
+            memcpy(tm.pts_norm, vis_out->pts_norm, sizeof(tm.pts_norm));
+            memcpy(tm.center_norm, vis_out->center_norm, sizeof(tm.center_norm));
+            memcpy(tm.uv, vis_out->uv, sizeof(tm.uv));
+            tm.range_m = vis_out->range_m;
+            tm.lamp_len_px = vis_out->lamp_length_px;
+            tm.sep_px = vis_out->sep_px;
+            tm.sigma_px = vis_out->sigma_px;
+            tm.score = vis_out->score;
+            memcpy(tm.armor_box, vis_out->armor_box, sizeof(tm.armor_box));
+        }
+        if (vis_out->green_valid) {
+            tm.green_valid = 1;
+            memcpy(tm.green_norm, vis_out->green_norm, sizeof(tm.green_norm));
+            memcpy(tm.green_px, vis_out->green_px, sizeof(tm.green_px));
+            memcpy(tm.green_box, vis_out->green_box, sizeof(tm.green_box));
+            tm.green_area_px = vis_out->green_area_px;
+        }
     }
 
     AutopilotInput ap_in;
@@ -440,7 +465,7 @@ int full_sim_ctrl_step(
     ap_in.mtf_rotation_deg = 0.0f;
     ap_in.msp = m;
     ap_in.mtf = &h->mtf;
-    ap_in.vision = tm.valid ? &tm : NULL;
+    ap_in.vision = (tm.valid || tm.green_valid) ? &tm : NULL;
 
     AutopilotOutput ap_out;
     if (autopilot_core_step(&h->ap, now_ms, &ap_in, &ap_out) != 0) return -1;

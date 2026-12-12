@@ -59,6 +59,9 @@ def make_scenario_cfg(
     use_s55_in_mission: bool,
     distractors: bool,
     profile_path: Path,
+    disable_mtf_flow: bool = False,
+    disable_mtf_tof: bool = False,
+    enable_green_beacon: bool = True,
 ) -> tuple[RMUC2027SimConfig, float]:
     rng = np.random.default_rng(seed * 7919 + 17)
     base_kwargs: dict[str, Any] = dict(
@@ -72,6 +75,12 @@ def make_scenario_cfg(
         randomize=True,
         approach_speed_m_s=strike_speed_m_s,
     )
+    if hasattr(RMUC2027SimConfig, "disable_mtf_flow"):
+        base_kwargs["disable_mtf_flow"] = disable_mtf_flow
+    if hasattr(RMUC2027SimConfig, "disable_mtf_tof"):
+        base_kwargs["disable_mtf_tof"] = disable_mtf_tof
+    if hasattr(RMUC2027SimConfig, "enable_green_beacon"):
+        base_kwargs["enable_green_beacon"] = enable_green_beacon
     if hasattr(RMUC2027SimConfig, "strike_speed_m_s"):
         base_kwargs["strike_speed_m_s"] = strike_speed_m_s
     if hasattr(RMUC2027SimConfig, "cruise_speed_m_s"):
@@ -196,6 +205,9 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
             cfg, dur_s = make_scenario_cfg(
                 sc, seed, task["control_mode"], task["strike_speed_m_s"], task["cruise_speed_m_s"],
                 task["use_s55_in_mission"], task["distractors"], Path(task["profile_path"]),
+                disable_mtf_flow=task["disable_mtf_flow"],
+                disable_mtf_tof=task["disable_mtf_tof"],
+                enable_green_beacon=task["enable_green_beacon"],
             )
             sess = RMUC2027Session(world, cfg)
             min_dist = 999.0
@@ -257,6 +269,9 @@ def run_eval_suite(
     profile_path: Path = DEFAULT_PROFILE_PATH,
     workers: int = 1,
     quiet: bool = False,
+    disable_mtf_flow: bool = False,
+    disable_mtf_tof: bool = False,
+    enable_green_beacon: bool = True,
 ) -> dict[str, Any]:
     t_all = time.time()
     hw_sha = hashlib.sha256((ROOT / "cfg" / "hardware-current.json").read_bytes()).hexdigest()[:12]
@@ -274,6 +289,9 @@ def run_eval_suite(
             "distractors": distractors,
             "profile_path": str(profile_path),
             "quiet": quiet,
+            "disable_mtf_flow": disable_mtf_flow,
+            "disable_mtf_tof": disable_mtf_tof,
+            "enable_green_beacon": enable_green_beacon,
         })
     else:
         chunks: list[list[tuple[str, int]]] = [[] for _ in range(workers)]
@@ -288,6 +306,9 @@ def run_eval_suite(
             "distractors": distractors,
             "profile_path": str(profile_path),
             "quiet": quiet,
+            "disable_mtf_flow": disable_mtf_flow,
+            "disable_mtf_tof": disable_mtf_tof,
+            "enable_green_beacon": enable_green_beacon,
         } for ch in chunks if ch]
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
@@ -307,6 +328,9 @@ def run_eval_suite(
             "strike_speed_m_s": strike_speed_m_s,
             "cruise_speed_m_s": cruise_speed_m_s,
             "distractors": distractors,
+            "disable_mtf_flow": disable_mtf_flow,
+            "disable_mtf_tof": disable_mtf_tof,
+            "enable_green_beacon": enable_green_beacon,
             "eval_seeds": len(seeds),
             "seeds": seeds,
             "scenarios": scenarios,
@@ -335,6 +359,9 @@ def main() -> None:
     ap.add_argument("--cruise-speed", type=float, default=2.6, help="Cross-arena cruise speed (m/s)")
     ap.add_argument("--use-s55", action="store_true", help="Enable s55 approach inside legacy mission mode")
     ap.add_argument("--no-distractors", action="store_true", help="Disable ground distractor red/blue armor boards")
+    ap.add_argument("--no-flow", action="store_true", help="Fault test: disable MTF02P optical flow")
+    ap.add_argument("--no-tof", action="store_true", help="Fault test: disable MTF02P ToF rangefinder")
+    ap.add_argument("--no-green", action="store_true", help="Ablation: disable Base green guide beacon")
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_PATH)
     ap.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default 4)")
     ap.add_argument("--out", type=Path, default=None, help="Output JSON report path")
@@ -354,6 +381,9 @@ def main() -> None:
         profile_path=args.profile,
         workers=args.workers,
         quiet=args.quiet,
+        disable_mtf_flow=args.no_flow,
+        disable_mtf_tof=args.no_tof,
+        enable_green_beacon=not args.no_green,
     )
     compact = {k: v for k, v in report.items() if k != "episodes"}
     print(json.dumps(compact, ensure_ascii=False, indent=2))

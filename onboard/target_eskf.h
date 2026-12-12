@@ -33,12 +33,16 @@ typedef struct {
     int initialized;
     uint64_t last_ms;
 
-    /* Preflight static gyro bias calibration */
+    /* Preflight static gyro + 0x2F31 accel bias calibration */
     int calib_done;
     float calib_elapsed_s;
     unsigned calib_samples;
     float gyro_bias_sum[3];
     float gyro_bias[3];
+    unsigned acc_calib_samples;
+    float acc_bias_sum[3];
+    float acc_bias_g[3];
+    int acc_calib_done;
     float launch_yaw_cw_deg;
     float init_battery_v;
     float z_launch_m;
@@ -83,6 +87,18 @@ typedef struct {
     uint8_t last_vis_kind;
     float target_world_anchor[3];
 
+    /* Base green guide beacon bearing & filtered optical rates (within ~1 m of armor, ~10-20 cm higher) */
+    int green_locked;
+    int green_ever_seen;
+    unsigned green_streak;
+    uint64_t last_green_ms;
+    float green_ray_w[3];       /* Unit sightline in Launch-Local FLU */
+    float green_yaw_rad;        /* Launch-Local FLU bearing angle atan2(ry, rx) */
+    float green_elev_rad;       /* Launch-Local elevation angle asin(rz) */
+    float green_yaw_rate_rad_s; /* 120 ms LPF bearing rate for scale-free PN lateral damping */
+    float green_elev_rate;      /* 120 ms LPF dr_w_z/dt for scale-free elevation vertical damping */
+    float green_area_px;
+
     /* 45 ms delayed thrust & ~35 ms delayed horizontal tilt FIFOs for causal prediction */
     EskfThrustSlot thrust_q[ESKF_CMD_QUEUE_LEN];
     unsigned thrust_q_count;
@@ -92,7 +108,8 @@ typedef struct {
     float k_hat_filtered;
     unsigned k_hat_updates;
 
-    /* Camera intrinsics copy for reprojection Jacobians */
+    /* Camera intrinsics copy for reprojection Jacobians (preserved across target_eskf_init) */
+    uint32_t cam_magic;
     float cam_fx;
     float cam_fy;
     float board_width_m;

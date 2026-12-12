@@ -92,8 +92,16 @@
     align-items: center; justify-content: center; gap: 6px; color: var(--muted);
     font-size: 13px; text-align: center; padding: 20px;
   }
-  .real-bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  @media (max-width: 1280px) { .real-bottom-grid { grid-template-columns: 1fr; } }
+  .module-tests summary { cursor: pointer; padding: 3px 0; font-size: 13px; font-weight: 600; }
+  .module-tests summary span { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+  .module-test-grid {
+    display: grid; grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr); gap: 10px;
+    align-items: start; margin-top: 8px;
+  }
+  .module-tests:not([open]) > .module-test-grid { display: none; }
+  .module-test-column, .flow-results { display: grid; gap: 8px; }
+  .module-test-grid h3 { text-transform: none; }
+  @media (max-width: 1150px) { .module-test-grid { grid-template-columns: minmax(0, 1fr); } }
   .calib-gallery {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
     gap: 6px; max-height: 210px; overflow-y: auto; padding: 2px;
@@ -442,81 +450,194 @@
       <div id="real-video-stage">
         <img id="real-video" class="hidden" alt="Real Drone Live Camera" />
         <div id="real-video-placeholder">
-          <div style="font-size:15px;color:var(--text);font-weight:600;">真机实时视觉监控与标定工作台</div>
-          <div>请在右侧确认 RV1103 板端 IP（默认 <code>172.32.0.93</code>）后点击「连接真机」</div>
-          <div style="font-size:11px;">支持 Viewer 共享预览（不影响运行中策略）与 Shadow 独占模式（适合无飞控台架标定）</div>
+          <div style="font-size:15px;color:var(--text);font-weight:600;">相机预览</div>
+          <div>请在右侧确认 RV1103 板端 IP 后点击「连接真机」</div>
         </div>
-      </div>
-    </div>
-
-    <div class="real-bottom-grid">
-      <div class="section">
-        <h3><span>实时飞控与视觉遥测 (RV1103 / Betaflight)</span><span id="r-tel-fps" style="color:var(--accent)">--</span></h3>
-        <div class="kv-grid">
-          <div class="kv"><span>控制状态</span><span id="rt-ctrl">--</span></div>
-          <div class="kv"><span>解锁 / 接管</span><span id="rt-arm">--</span></div>
-          <div class="kv"><span>姿态 R/P/Y</span><span id="rt-att">--</span></div>
-          <div class="kv"><span>电池电压</span><span id="rt-bat">--</span></div>
-          <div class="kv"><span>发送 RC R/P/T/Y</span><span id="rt-rc">--</span></div>
-          <div class="kv"><span>规划 RC R/P/Y/T</span><span id="rt-plan">--</span></div>
-          <div class="kv"><span>MTF02P 高度/质量</span><span id="rt-mtf">--</span></div>
-          <div class="kv"><span>定点 Z / Vz</span><span id="rt-hold">--</span></div>
-          <div class="kv"><span>定点原因</span><span id="rt-hreason">--</span></div>
-          <div class="kv"><span>MSP TX / ACK / ERR</span><span id="rt-msp">--</span></div>
-          <div class="kv"><span>视觉检测质量</span><span id="rt-vqual">--</span></div>
-          <div class="kv"><span>定位抖动 / 对比度</span><span id="rt-vfeat">--</span></div>
-        </div>
-      </div>
-
-      <div class="section">
-        <h3><span>相机标定样本与求解结果</span><span id="rc-count" style="color:var(--accent)">0 样本</span></h3>
-        <div id="rc-result-box" class="mono-box" style="margin-bottom:8px;">
-          尚未求解。开启右侧「实时画面渲染棋盘格」即可在视频上直接预览角点识别，采集至少 5~15 张不同角度/边缘位置的样本后求解。
-        </div>
-        <div id="rc-gallery" class="calib-gallery"></div>
       </div>
     </div>
 
     <div class="section">
-      <h3>
-        <span>MTF02P 光流标定：实时光流-陀螺波形、位移积分与求解结果</span>
-        <span style="display:flex;align-items:center;gap:8px;">
-          <span id="fl-rec-badge" style="color:var(--muted)">空闲</span>
-          <span id="fl-seg-count" style="color:var(--accent)">0 片段</span>
-        </span>
-      </h3>
-      <div class="kv-grid" style="grid-template-columns: repeat(4, minmax(150px, 1fr)); margin-bottom: 8px;">
-        <div class="kv"><span>原始光流 / 质量</span><span id="fl-live-raw">--</span></div>
-        <div class="kv"><span>ToF 高度 / 质量</span><span id="fl-live-tof">--</span></div>
-        <div class="kv"><span>机体系速度 Vf/Vl</span><span id="fl-live-vel">--</span></div>
-        <div class="kv">
-          <span>积分位移 (路径)</span>
-          <span style="display:flex;align-items:center;gap:5px;">
-            <b id="fl-live-disp">0.00, 0.00m</b>
-            <button id="fl-reset-odom" style="padding:1px 6px;font-size:10px;">归零</button>
-          </span>
-        </div>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--muted);margin-bottom:3px;flex-wrap:wrap;gap:6px;">
-        <span>波形 (rad/s): <b style="color:#38bdf8">━ 光流Y(前向)</b> <b style="color:#f59e0b">┄ 陀螺Pitch</b> | <b style="color:#22c55e">━ 光流X(左向)</b> <b style="color:#a855f7">┄ 陀螺Roll</b></span>
-        <span id="fl-active-cfg" style="font-family:ui-monospace,monospace;">align=8 | scale=4.0000 | rot=0.00° | delay=29.0ms</span>
-      </div>
-      <canvas id="fl-wave-canvas" width="840" height="128"></canvas>
-      <div class="real-bottom-grid">
-        <div id="fl-result-box" class="mono-box">
-          光流标定步骤：① 连接真机（保持板端有供电与纹理地面）；② 采集 1 段<b>悬空旋转</b>（原地俯仰/横滚摆动 6~12 秒，辨识轴向与陀螺延迟）；③ 采集 1~2 段<b>已知距离平移</b>（尺测 100cm 平移，精确标定 flow_scale 与安装偏角）；④ 点击「计算光流标定」并写入 <code>/oem/drone/mtf_calib</code>。
-        </div>
-        <div id="fl-seg-list" class="flow-seg-list">
-          <div class="mono-box" style="color:var(--muted)">暂无光流标定片段</div>
-        </div>
+      <h3><span>飞控与视觉遥测</span><span id="r-tel-fps" style="color:var(--accent)">--</span></h3>
+      <div class="kv-grid">
+        <div class="kv"><span>控制状态</span><span id="rt-ctrl">--</span></div>
+        <div class="kv"><span>解锁 / 接管</span><span id="rt-arm">--</span></div>
+        <div class="kv"><span>姿态 R/P/Y</span><span id="rt-att">--</span></div>
+        <div class="kv"><span>电池电压</span><span id="rt-bat">--</span></div>
+        <div class="kv"><span>发送 RC R/P/T/Y</span><span id="rt-rc">--</span></div>
+        <div class="kv"><span>规划 RC R/P/Y/T</span><span id="rt-plan">--</span></div>
+        <div class="kv"><span>MTF02P 高度/质量</span><span id="rt-mtf">--</span></div>
+        <div class="kv"><span>定点 Z / Vz</span><span id="rt-hold">--</span></div>
+        <div class="kv"><span>定点原因</span><span id="rt-hreason">--</span></div>
+        <div class="kv"><span>MSP TX / ACK / ERR</span><span id="rt-msp">--</span></div>
+        <div class="kv"><span>视觉检测质量</span><span id="rt-vqual">--</span></div>
+        <div class="kv"><span>定位抖动 / 对比度</span><span id="rt-vfeat">--</span></div>
       </div>
     </div>
+
+    <details id="real-module-tests" class="section module-tests">
+      <summary>模块任务测试 <span>相机 · 光流</span></summary>
+      <div class="module-test-grid">
+        <div class="module-test-column">
+          <div class="section">
+            <h3><span>相机传感器</span><span style="font-size:10px;color:var(--muted)">/dev/v4l-subdev2</span></h3>
+            <div class="slider-row">
+              <span>曝光 Exposure</span>
+              <input id="v4l-exp-r" type="range" min="1" max="1200" value="70" />
+              <input id="v4l-exp" type="number" min="1" max="4000" value="70" />
+            </div>
+            <div class="slider-row">
+              <span>增益 Gain</span>
+              <input id="v4l-gain-r" type="range" min="32" max="2048" value="284" />
+              <input id="v4l-gain" type="number" min="32" max="4096" value="284" />
+            </div>
+            <div class="slider-row">
+              <span>帧间隔 VBLANK</span>
+              <input id="v4l-vb-r" type="range" min="16" max="1200" value="56" />
+              <input id="v4l-vb" type="number" min="16" max="4000" value="56" />
+            </div>
+            <div class="row" style="margin-bottom:0">
+              <button id="v4l-read">读取当前</button>
+              <button id="v4l-apply" class="primary" style="flex:1">实时应用</button>
+              <button id="v4l-default">RAW10默认</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <h3><span>棋盘格相机标定</span><span id="c-live-badge" style="font-size:10px;color:var(--muted)">叠加未开启</span></h3>
+            <div class="row">
+              <label style="color:var(--text);font-weight:600"><input id="c-overlay" type="checkbox" /> 实时画面渲染识别出的棋盘格</label>
+            </div>
+            <div class="row">
+              <label>列 cols <input id="c-cols" type="number" value="9" min="3" max="20" style="width:48px" /></label>
+              <label>行 rows <input id="c-rows" type="number" value="7" min="3" max="20" style="width:48px" /></label>
+              <label>格长 mm <input id="c-sq" type="number" value="20" step="0.5" min="2" max="200" style="width:58px" /></label>
+            </div>
+            <div class="row">
+              <label><input id="c-fixk3" type="checkbox" checked /> 固定 k3 = 0 (Brown-Conrady)</label>
+            </div>
+            <div class="row">
+              <button id="c-capture" class="primary" style="flex:1.2">采集当前帧</button>
+              <button id="c-solve" style="flex:1">计算标定</button>
+              <button id="c-clear" class="danger">清空</button>
+            </div>
+            <div class="row">
+              <label><input id="c-sync-hw" type="checkbox" checked /> 同步本地 cfg/hardware-current.json</label>
+            </div>
+            <div class="row" style="margin-bottom:0">
+              <label><input id="c-restart-pol" type="checkbox" /> 写入后重启策略</label>
+              <button id="c-deploy" class="active" style="flex:1">写入板端模型</button>
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <h3><span>相机标定样本与求解结果</span><span id="rc-count" style="color:var(--accent)">0 样本</span></h3>
+          <div id="rc-result-box" class="mono-box" style="margin-bottom:8px;">
+            尚未求解。开启「实时画面渲染棋盘格」即可在视频上直接预览角点识别，采集至少 5~15 张不同角度/边缘位置的样本后求解。
+          </div>
+          <div id="rc-gallery" class="calib-gallery"></div>
+          <div class="row">
+            <label>参考距离 (cm) <input id="rng-gt-cm" type="number" value="50" step="1" min="5" max="1500" style="width:68px" /></label>
+            <span id="rng-err-out" style="font-family:ui-monospace,monospace;font-size:12px;color:var(--accent)">误差: --</span>
+          </div>
+        </div>
+        <div class="section">
+          <h3><span>MTF02P 光流标定</span><span id="fl-stream-badge" style="font-size:10px;color:var(--muted)">高频流未连接</span></h3>
+          <div class="row">
+            <select id="fl-kind">
+              <option value="rotation">悬空旋转（原地摆动 R/P：辨识轴向与延迟）</option>
+              <option value="translation">已知距离平移（尺测平移：标定 scale 与偏角）</option>
+              <option value="static">静态校验（静止悬停/台架：测零偏与噪声）</option>
+            </select>
+          </div>
+          <div id="fl-trans-opts" class="row hidden">
+            <label>真值 (cm) <input id="fl-dist-cm" type="number" value="100" min="5" max="2000" step="1" style="width:62px" /></label>
+            <select id="fl-dir">
+              <option value="any">任意水平方向 (仅校验/标定 scale)</option>
+              <option value="fwd">正前方 (+X)</option>
+              <option value="back">正后方 (-X)</option>
+              <option value="left">正左方 (+Y)</option>
+              <option value="right">正右方 (-Y)</option>
+            </select>
+          </div>
+          <div class="row">
+            <button id="fl-rec-start" class="primary" style="flex:1.1">开始采集</button>
+            <button id="fl-rec-stop" style="flex:1.1" disabled>停止并保存</button>
+            <button id="fl-reconnect" title="重连板端高频光流流">重连流</button>
+          </div>
+          <div class="row">
+            <label>轴向
+              <select id="fl-lock-align" style="width:auto">
+                <option value="">自动搜索 (1~8)</option>
+                <option value="8">锁定 8 (CW270_FLIP)</option>
+                <option value="1">锁定 1 (CW0)</option>
+                <option value="2">锁定 2 (CW90)</option>
+                <option value="3">锁定 3 (CW180)</option>
+                <option value="4">锁定 4 (CW270)</option>
+                <option value="5">锁定 5 (CW0_FLIP)</option>
+                <option value="6">锁定 6 (CW90_FLIP)</option>
+                <option value="7">锁定 7 (CW180_FLIP)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label><input id="fl-opt-delay" type="checkbox" checked /> 自动优化延迟 (ms)</label>
+            <label><input id="fl-fix-rot0" type="checkbox" /> 固定安装偏角 = 0°</label>
+          </div>
+          <div class="row">
+            <button id="fl-solve" style="flex:1.3">计算光流标定</button>
+            <button id="fl-clear" class="danger">清空</button>
+          </div>
+          <div class="row">
+            <label><input id="fl-sync-prof" type="checkbox" checked /> 同步本地 cfg/drone-sim-profile.json</label>
+          </div>
+          <div class="row" style="margin-bottom:0">
+            <label><input id="fl-restart-pol" type="checkbox" /> 写入后重启策略</label>
+            <button id="fl-deploy" class="active" style="flex:1">写入板端光流标定</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <h3>
+            <span>光流波形与结果</span>
+            <span style="display:flex;align-items:center;gap:8px;">
+              <span id="fl-rec-badge" style="color:var(--muted)">空闲</span>
+              <span id="fl-seg-count" style="color:var(--accent)">0 片段</span>
+            </span>
+          </h3>
+          <div class="kv-grid" style="margin-bottom:8px;">
+            <div class="kv"><span>原始光流 / 质量</span><span id="fl-live-raw">--</span></div>
+            <div class="kv"><span>ToF 高度 / 质量</span><span id="fl-live-tof">--</span></div>
+            <div class="kv"><span>机体系速度 Vf/Vl</span><span id="fl-live-vel">--</span></div>
+            <div class="kv">
+              <span>积分位移 (路径)</span>
+              <span style="display:flex;align-items:center;gap:5px;">
+                <b id="fl-live-disp">0.00, 0.00m</b>
+                <button id="fl-reset-odom" style="padding:1px 6px;font-size:10px;">归零</button>
+              </span>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--muted);margin-bottom:3px;flex-wrap:wrap;gap:6px;">
+            <span>波形 (rad/s): <b style="color:#38bdf8">━ 光流Y(前向)</b> <b style="color:#f59e0b">┄ 陀螺Pitch</b> | <b style="color:#22c55e">━ 光流X(左向)</b> <b style="color:#a855f7">┄ 陀螺Roll</b></span>
+            <span id="fl-active-cfg" style="font-family:ui-monospace,monospace;">align=8 | scale=4.0000 | rot=0.00° | delay=29.0ms</span>
+          </div>
+          <canvas id="fl-wave-canvas" width="840" height="128"></canvas>
+          <div class="flow-results">
+            <div id="fl-result-box" class="mono-box">
+              光流标定步骤：① 连接真机（保持板端有供电与纹理地面）；② 采集 1 段<b>悬空旋转</b>（原地俯仰/横滚摆动 6~12 秒，辨识轴向与陀螺延迟）；③ 采集 1~2 段<b>已知距离平移</b>（尺测 100cm 平移，精确标定 flow_scale 与安装偏角）；④ 点击「计算光流标定」并写入 <code>/oem/drone/mtf_calib</code>。
+            </div>
+            <div id="fl-seg-list" class="flow-seg-list">
+              <div class="mono-box" style="color:var(--muted)">暂无光流标定片段</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
   </div>
 
   <!-- ═══ Real Drone Control Sidebar ═══ -->
   <aside id="real-aside">
     <div class="section">
-      <h3><span>1. 真机连接与视频流</span><span id="r-sup-badge" style="color:var(--muted)">--</span></h3>
+      <h3><span>真机连接与预览</span><span id="r-sup-badge" style="color:var(--muted)">--</span></h3>
       <div class="row">
         <input id="r-host" type="text" value="172.32.0.93" placeholder="板端 IP" style="flex:1.4" />
         <input id="r-user" type="text" value="root" placeholder="用户" style="flex:0.7" />
@@ -544,150 +665,7 @@
     </div>
 
     <div class="section">
-      <h3><span>快捷撞击速度与任务参数</span><span id="rq-badge" style="font-size:10px;color:var(--accent)">同步程序参数</span></h3>
-      <div class="slider-row">
-        <span>撞击速度 m/s</span>
-        <input id="rq-speed-r" type="range" min="1.00" max="3.20" step="0.05" value="1.20" />
-        <input id="rq-speed" type="number" min="1.00" max="3.20" step="0.05" value="1.20" />
-      </div>
-      <div class="row" style="gap:4px;">
-        <button type="button" class="rq-spd-preset" data-v="1.20" style="flex:1;padding:3px 0;font-size:11px;">1.2</button>
-        <button type="button" class="rq-spd-preset" data-v="1.50" style="flex:1;padding:3px 0;font-size:11px;">1.5</button>
-        <button type="button" class="rq-spd-preset" data-v="1.80" style="flex:1;padding:3px 0;font-size:11px;">1.8</button>
-        <button type="button" class="rq-spd-preset" data-v="2.00" style="flex:1;padding:3px 0;font-size:11px;">2.0</button>
-        <button type="button" class="rq-spd-preset" data-v="2.40" style="flex:1;padding:3px 0;font-size:11px;">2.4</button>
-      </div>
-      <div class="row">
-        <select id="rq-test-level" style="flex:1.5" title="Phase 4 试飞安全门控">
-          <option value="full">正式全任务（连续复撞）</option>
-          <option value="level3_single">Level 3：单次受控撞击→悬停</option>
-          <option value="level2_standoff">Level 2：视觉对准（屏蔽撞击）</option>
-          <option value="level1_hover">Level 1：室内纯悬停</option>
-        </select>
-        <select id="rq-color" style="flex:0.7" title="目标灯条颜色">
-          <option value="red">红甲</option>
-          <option value="blue">蓝甲</option>
-        </select>
-      </div>
-      <div class="row" style="margin-bottom:0">
-        <button id="rq-btn-pull" style="flex:0.8">读取板端</button>
-        <button id="rq-btn-apply" class="primary" style="flex:1.4">保存并写入真机（重启策略）</button>
-      </div>
-    </div>
-
-    <div class="section">
-      <h3><span>2. SC3336 相机传感器参数 (V4L2)</span><span style="font-size:10px;color:var(--muted)">/dev/v4l-subdev2</span></h3>
-      <div class="slider-row">
-        <span>曝光 Exposure</span>
-        <input id="v4l-exp-r" type="range" min="1" max="1200" value="70" />
-        <input id="v4l-exp" type="number" min="1" max="4000" value="70" />
-      </div>
-      <div class="slider-row">
-        <span>增益 Gain</span>
-        <input id="v4l-gain-r" type="range" min="32" max="2048" value="284" />
-        <input id="v4l-gain" type="number" min="32" max="4096" value="284" />
-      </div>
-      <div class="slider-row">
-        <span>帧间隔 VBLANK</span>
-        <input id="v4l-vb-r" type="range" min="16" max="1200" value="56" />
-        <input id="v4l-vb" type="number" min="16" max="4000" value="56" />
-      </div>
-      <div class="row" style="margin-bottom:0">
-        <button id="v4l-read">读取当前</button>
-        <button id="v4l-apply" class="primary" style="flex:1">实时应用</button>
-        <button id="v4l-default">RAW10默认</button>
-      </div>
-    </div>
-
-    <div class="section">
-      <h3><span>3. 棋盘格相机标定</span><span id="c-live-badge" style="font-size:10px;color:var(--muted)">叠加未开启</span></h3>
-      <div class="row">
-        <label style="color:var(--text);font-weight:600"><input id="c-overlay" type="checkbox" /> 实时画面渲染识别出的棋盘格</label>
-      </div>
-      <div class="row">
-        <label>列 cols <input id="c-cols" type="number" value="9" min="3" max="20" style="width:48px" /></label>
-        <label>行 rows <input id="c-rows" type="number" value="7" min="3" max="20" style="width:48px" /></label>
-        <label>格长 mm <input id="c-sq" type="number" value="20" step="0.5" min="2" max="200" style="width:58px" /></label>
-      </div>
-      <div class="row">
-        <label><input id="c-fixk3" type="checkbox" checked /> 固定 k3 = 0 (Brown-Conrady)</label>
-      </div>
-      <div class="row">
-        <button id="c-capture" class="primary" style="flex:1.2">采集当前帧</button>
-        <button id="c-solve" style="flex:1">计算标定</button>
-        <button id="c-clear" class="danger">清空</button>
-      </div>
-      <div class="row">
-        <label><input id="c-sync-hw" type="checkbox" checked /> 同步本地 cfg/hardware-current.json</label>
-      </div>
-      <div class="row" style="margin-bottom:0">
-        <label><input id="c-restart-pol" type="checkbox" /> 写入后重启策略</label>
-        <button id="c-deploy" class="active" style="flex:1">写入板端模型</button>
-      </div>
-    </div>
-
-    <div class="section">
-      <h3><span>4. MTF02P 光流标定</span><span id="fl-stream-badge" style="font-size:10px;color:var(--muted)">高频流未连接</span></h3>
-      <div class="row">
-        <select id="fl-kind">
-          <option value="rotation">悬空旋转（原地摆动 R/P：辨识轴向与延迟）</option>
-          <option value="translation">已知距离平移（尺测平移：标定 scale 与偏角）</option>
-          <option value="static">静态校验（静止悬停/台架：测零偏与噪声）</option>
-        </select>
-      </div>
-      <div id="fl-trans-opts" class="row hidden">
-        <label>真值 (cm) <input id="fl-dist-cm" type="number" value="100" min="5" max="2000" step="1" style="width:62px" /></label>
-        <select id="fl-dir">
-          <option value="any">任意水平方向 (仅校验/标定 scale)</option>
-          <option value="fwd">正前方 (+X)</option>
-          <option value="back">正后方 (-X)</option>
-          <option value="left">正左方 (+Y)</option>
-          <option value="right">正右方 (-Y)</option>
-        </select>
-      </div>
-      <div class="row">
-        <button id="fl-rec-start" class="primary" style="flex:1.1">开始采集</button>
-        <button id="fl-rec-stop" style="flex:1.1" disabled>停止并保存</button>
-        <button id="fl-reconnect" title="重连板端高频光流流">重连流</button>
-      </div>
-      <div class="row">
-        <label>轴向
-          <select id="fl-lock-align" style="width:auto">
-            <option value="">自动搜索 (1~8)</option>
-            <option value="8">锁定 8 (CW270_FLIP)</option>
-            <option value="1">锁定 1 (CW0)</option>
-            <option value="2">锁定 2 (CW90)</option>
-            <option value="3">锁定 3 (CW180)</option>
-            <option value="4">锁定 4 (CW270)</option>
-            <option value="5">锁定 5 (CW0_FLIP)</option>
-            <option value="6">锁定 6 (CW90_FLIP)</option>
-            <option value="7">锁定 7 (CW180_FLIP)</option>
-          </select>
-        </label>
-      </div>
-      <div class="row">
-        <label><input id="fl-opt-delay" type="checkbox" checked /> 自动优化延迟 (ms)</label>
-        <label><input id="fl-fix-rot0" type="checkbox" /> 固定安装偏角 = 0°</label>
-      </div>
-      <div class="row">
-        <button id="fl-solve" style="flex:1.3">计算光流标定</button>
-        <button id="fl-clear" class="danger">清空</button>
-      </div>
-      <div class="row">
-        <label><input id="fl-sync-prof" type="checkbox" checked /> 同步本地 cfg/drone-sim-profile.json</label>
-      </div>
-      <div class="row" style="margin-bottom:0">
-        <label><input id="fl-restart-pol" type="checkbox" /> 写入后重启策略</label>
-        <button id="fl-deploy" class="active" style="flex:1">写入板端光流标定</button>
-      </div>
-    </div>
-
-    <div class="section">
-      <h3><span>5. 实机灯条测距校验 & 操作日志</span></h3>
-      <div class="row">
-        <label>实测真值 (cm) <input id="rng-gt-cm" type="number" value="50" step="1" min="5" max="1500" style="width:68px" /></label>
-        <span id="rng-err-out" style="font-family:ui-monospace,monospace;font-size:12px;color:var(--accent)">误差: --</span>
-      </div>
+      <h3><span>操作日志</span></h3>
       <div id="real-logs" class="mono-box" style="max-height:160px;overflow-y:auto;">等待真机操作...</div>
     </div>
   </aside>
@@ -1196,11 +1174,6 @@ function writeUnifiedParamsForm(data) {
   document.getElementById("u-tkf-alt").value = d.takeoff_altitude;
   document.getElementById("u-aim-alt").value = d.aim_altitude;
   document.getElementById("u-speed").value = d.strike_speed_m_s !== undefined ? d.strike_speed_m_s : d.approach_speed;
-  const rqSpd = d.strike_speed_m_s !== undefined ? d.strike_speed_m_s : d.approach_speed;
-  const rqSpdEl = document.getElementById("rq-speed");
-  const rqSpdR = document.getElementById("rq-speed-r");
-  if (rqSpdEl) rqSpdEl.value = Number(rqSpd).toFixed(2);
-  if (rqSpdR) rqSpdR.value = rqSpd;
   const csEl = document.getElementById("u-cruise-speed");
   if (csEl) csEl.value = d.cruise_speed_m_s !== undefined ? d.cruise_speed_m_s : 2.60;
   const mpEl = document.getElementById("u-mission-profile");
@@ -1218,12 +1191,8 @@ function writeUnifiedParamsForm(data) {
   const flVal = (d.flight_test_level === "level1_hover" || d.flight_test_level === "level2_standoff" || d.flight_test_level === "level3_single") ? d.flight_test_level : "full";
   const flEl = document.getElementById("u-flight-test-level");
   if (flEl) flEl.value = flVal;
-  const rqFlEl = document.getElementById("rq-test-level");
-  if (rqFlEl) rqFlEl.value = flVal;
   const colVal = (d.target_color === "blue") ? "blue" : "red";
   document.getElementById("u-target-color").value = colVal;
-  const rqColEl = document.getElementById("rq-color");
-  if (rqColEl) rqColEl.value = colVal;
   if (data.camera_model !== undefined) {
     document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
   }
@@ -1254,11 +1223,6 @@ function updateParamsBadges(simRunning, realConnected) {
   const rb = document.getElementById("params-badge-real");
   setText(rb, lastRealConnected ? "真机已连接" : "真机未连接");
   rb.className = "pill " + (lastRealConnected ? "green" : "red");
-  const rqb = document.getElementById("rq-badge");
-  if (rqb) {
-    setText(rqb, lastRealConnected ? "真机已连接 · 可直写" : "未连真机 · 仅存本地");
-    rqb.style.color = lastRealConnected ? "var(--green)" : "var(--muted)";
-  }
 }
 
 function getSimConfigPayload() {
@@ -1914,7 +1878,7 @@ async function loadUnifiedParams() {
 }
 
 async function saveUnifiedParams(forceSyncBoard, restartPolicy) {
-  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart", "rq-btn-apply"].map(id => document.getElementById(id));
+  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart"].map(id => document.getElementById(id));
   btns.forEach(b => { if (b) b.disabled = true; });
   setParamsSaveIndicator("dirty", "正在保存参数...", "保存中...");
   try {
@@ -1966,59 +1930,7 @@ document.getElementById("params-page").addEventListener("input", (ev) => {
   if (ev.target && ev.target.id !== "u-sync-board") {
     setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");
   }
-  if (ev.target && ev.target.id === "u-speed") {
-    const v = parseFloat(ev.target.value);
-    if (Number.isFinite(v)) {
-      const rq = document.getElementById("rq-speed"), rqr = document.getElementById("rq-speed-r");
-      if (rq) rq.value = v.toFixed(2);
-      if (rqr) rqr.value = v;
-    }
-  }
-  if (ev.target && ev.target.id === "u-flight-test-level") {
-    const rqFl = document.getElementById("rq-test-level");
-    if (rqFl) rqFl.value = ev.target.value;
-  }
-  if (ev.target && ev.target.id === "u-target-color") {
-    const rqCol = document.getElementById("rq-color");
-    if (rqCol) rqCol.value = ev.target.value;
-  }
 });
-
-// Two-way bindings for Real Drone Quick Strike Speed & Mission Card
-(function bindRealQuickParams() {
-  const rqSpd = document.getElementById("rq-speed");
-  const rqSpdR = document.getElementById("rq-speed-r");
-  const uSpd = document.getElementById("u-speed");
-  const rqFl = document.getElementById("rq-test-level");
-  const uFl = document.getElementById("u-flight-test-level");
-  const rqCol = document.getElementById("rq-color");
-  const uCol = document.getElementById("u-target-color");
-  const syncSpeed = (raw) => {
-    const v = Math.min(3.2, Math.max(1.0, parseFloat(raw)));
-    if (!Number.isFinite(v)) return;
-    if (rqSpd) rqSpd.value = v.toFixed(2);
-    if (rqSpdR) rqSpdR.value = v;
-    if (uSpd) uSpd.value = v.toFixed(2);
-    setParamsSaveIndicator("dirty", `● 撞击速度已改为 ${v.toFixed(2)} m/s（尚未写入）`, "● 有未保存修改");
-  };
-  if (rqSpdR) rqSpdR.oninput = () => syncSpeed(rqSpdR.value);
-  if (rqSpd) rqSpd.onchange = () => syncSpeed(rqSpd.value);
-  document.querySelectorAll(".rq-spd-preset").forEach((btn) => {
-    btn.onclick = () => syncSpeed(btn.dataset.v);
-  });
-  if (rqFl) rqFl.onchange = () => {
-    if (uFl) uFl.value = rqFl.value;
-    setParamsSaveIndicator("dirty", "● 试飞门控已修改（尚未写入）", "● 有未保存修改");
-  };
-  if (rqCol) rqCol.onchange = () => {
-    if (uCol) uCol.value = rqCol.value;
-    setParamsSaveIndicator("dirty", "● 目标颜色已修改（尚未写入）", "● 有未保存修改");
-  };
-  const btnPull = document.getElementById("rq-btn-pull");
-  if (btnPull) btnPull.onclick = () => pullBoardParams();
-  const btnApply = document.getElementById("rq-btn-apply");
-  if (btnApply) btnApply.onclick = () => saveUnifiedParams(lastRealConnected, lastRealConnected);
-})();
 document.getElementById("params-page").addEventListener("change", (ev) => {
   if (ev.target && ev.target.id !== "u-sync-board") {
     setParamsSaveIndicator("dirty", "● 参数已修改，尚未保存（请点击「保存并应用」）", "● 有未保存修改");
@@ -2057,8 +1969,8 @@ function renderCalibState(cs) {
   const r = cs.result;
   if (!r) {
     box.innerHTML = samples.length
-      ? `已采集 <b>${samples.length}</b> 张样本（建议 10~20 张，覆盖四角与上下边缘）。点击右侧「计算标定」求解内参。`
-      : "尚未求解。开启右侧「实时画面渲染棋盘格」即可在视频上直接预览角点识别，采集至少 5~15 张不同角度/边缘位置的样本后求解。";
+      ? `已采集 <b>${samples.length}</b> 张样本（建议 10~20 张，覆盖四角与上下边缘）。点击「计算标定」求解内参。`
+      : "尚未求解。开启「实时画面渲染棋盘格」即可在视频上直接预览角点识别，采集至少 5~15 张不同角度/边缘位置的样本后求解。";
   } else {
     const okTag = r.monotonic_valid
       ? `<span style="color:#22c55e;font-weight:700">单调性校验通过</span>`
@@ -2454,9 +2366,8 @@ async function pollRealStatus(once = false) {
             `<div style="font-size:12px;max-width:560px;">${errBrief || "板端策略服务已停止，请点击右侧「启动策略」或切换 Shadow 模式"}</div>`);
         } else if (!conn) {
           setHtml(ph,
-            `<div style="font-size:15px;color:var(--text);font-weight:600;">真机实时视觉监控与标定工作台</div>` +
-            `<div>请在右侧确认 RV1103 板端 IP（默认 <code>172.32.0.93</code>）后点击「连接真机」</div>` +
-            `<div style="font-size:11px;">支持 Viewer 共享预览（不影响运行中策略）与 Shadow 独占模式（适合无飞控台架标定）</div>`);
+            `<div style="font-size:15px;color:var(--text);font-weight:600;">相机预览</div>` +
+            `<div>请在右侧确认 RV1103 板端 IP 后点击「连接真机」</div>`);
         }
       }
       setText("real-badge-res", s.width ? `${s.width}×${s.height}` : "--");
@@ -2499,7 +2410,7 @@ async function pollRealStatus(once = false) {
         const estCm = rng * 100.0;
         const diffCm = estCm - gtCm;
         const pct = (diffCm / gtCm) * 100.0;
-        setText(errOut, `实测 ${estCm.toFixed(1)}cm | 误差 ${diffCm >= 0 ? "+" : ""}${diffCm.toFixed(1)}cm (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`);
+        setText(errOut, `估计 ${estCm.toFixed(1)}cm | 误差 ${diffCm >= 0 ? "+" : ""}${diffCm.toFixed(1)}cm (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`);
         errOut.style.color = Math.abs(pct) <= 5.0 ? "#22c55e" : "#f59e0b";
       } else {
         setText(errOut, "误差: -- (等待有效灯条测距)");
@@ -2553,6 +2464,7 @@ async function pollRealStatus(once = false) {
   if (!once) setTimeout(pollRealStatus, activeTab === "real" ? 500 : 2500);
 }
 pollRealStatus();
+
 </script>
 </body>
 </html>

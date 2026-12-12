@@ -164,10 +164,28 @@ int camera_build_target_measurement(const CameraModel *m,
     if (!m || !d || !out) return -1;
     memset(out, 0, sizeof(*out));
     out->t_exp_ms = t_exp_ms;
+
+    /* Populate Base green guide beacon ray even when red/blue armor is not yet resolved */
+    if (d->green_valid) {
+        float gxy[2];
+        if (camera_unproject(m, d->green_cx, d->green_cy, gxy) == 0) {
+            out->green_valid = 1;
+            out->green_norm[0] = gxy[0];
+            out->green_norm[1] = gxy[1];
+            out->green_px[0] = d->green_cx;
+            out->green_px[1] = d->green_cy;
+            out->green_box[0] = (float)d->green_x0;
+            out->green_box[1] = (float)d->green_y0;
+            out->green_box[2] = (float)d->green_x1;
+            out->green_box[3] = (float)d->green_y1;
+            out->green_area_px = (float)d->green_area;
+        }
+    }
+
     if (!d->valid || (d->lamp_pair != VISION_LAMP_PAIR && d->lamp_pair != VISION_POINT_PAIR))
-        return -1;
+        return out->green_valid ? 0 : -1;
     if (camera_measure_target(m, d, lamp_length_m, board_width_m, &cm) != 0)
-        return -1;
+        return out->green_valid ? 0 : -1;
 
     float blur_extra = 1.2f * fmaxf(0.0f, fabsf(gyro_norm_rad_s) - 0.5f);
 
@@ -203,9 +221,9 @@ int camera_build_target_measurement(const CameraModel *m,
         float sep_px = hypotf(sep_dx, sep_dy);
         float len_px = d->lamp_length_px;
         /* Rigid aspect ratio gate: 135mm / 56mm = 2.41; allow foreshortening up to ~58 deg */
-        if (!(len_px >= 5.0f) || !(sep_px >= 6.0f)) return -1;
+        if (!(len_px >= 5.0f) || !(sep_px >= 6.0f)) return out->green_valid ? 0 : -1;
         float ratio = sep_px / len_px;
-        if (VISION_Y_SCALE > 1.2f && (ratio < 0.95f || ratio > 3.60f)) return -1;
+        if (VISION_Y_SCALE > 1.2f && (ratio < 0.95f || ratio > 3.60f)) return out->green_valid ? 0 : -1;
 
         out->kind = VISION_LAMP_PAIR;
         out->lamp_len_px = len_px;
@@ -237,5 +255,9 @@ int camera_build_target_measurement(const CameraModel *m,
     camera_sensor_to_policy_uv(cm.uv, out->uv);
     out->range_m = cm.range_m;
     out->score = d->score;
+    out->armor_box[0] = (float)d->x0;
+    out->armor_box[1] = (float)d->y0;
+    out->armor_box[2] = (float)d->x1;
+    out->armor_box[3] = (float)d->y1;
     return 0;
 }

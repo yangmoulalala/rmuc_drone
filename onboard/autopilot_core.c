@@ -95,8 +95,8 @@ void autopilot_apply_profile_defaults(AutopilotConfig *cfg, AutopilotMissionProf
          * Base is at x_rel = 20.26 m, y_rel = +1.20 m. Stop wp[2] at x_rel = 14.2 m so even
          * with mtf_scale_x = 0.85 (-15% under-read -> 16.7 m actual) we arrive 3.5 m in front
          * of Base and NEVER overshoot into the < 0.4 m camera blind zone! */
-        cfg->waypoints[0] = (MissionWaypoint){1.4f, -1.55f, 1.12f, 0.70f};
-        cfg->waypoints[1] = (MissionWaypoint){10.5f, -1.55f, 1.12f, 0.90f};
+        cfg->waypoints[0] = (MissionWaypoint){1.4f, -1.75f, 1.12f, 0.65f};
+        cfg->waypoints[1] = (MissionWaypoint){10.5f, -1.65f, 1.12f, 0.90f};
         cfg->waypoints[2] = (MissionWaypoint){14.2f, 1.20f, 1.04f, 0.80f};
         cfg->waypoint_count = 3;
     } else if (profile == AP_PROFILE_CROSS_ARENA_PAD2) {
@@ -315,10 +315,14 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
                        ? msp->battery_volts : ap->battery_filtered_v;
     float v_bat_max = clipf(fmaxf(v_inst, ap->battery_filtered_v), 2.55f, 4.35f);
     float f_max = CANDIDATE_THRUST_MAX_N * powf(v_bat_max / CANDIDATE_THRUST_REF_V, 2.0f);
-    /* Reserve 8% mixer headroom in hover/takeoff/landing (never pin rc3=2000 & starve
-     * Betaflight roll/pitch authority); allow full thrust ceiling in aggressive strike/corridor. */
-    float f_avail = hover_regime ? (0.92f * f_max) : f_max;
+    /* Reserve 8% mixer headroom in Level-1 hover/takeoff/landing (never pin rc3=2000 & starve
+     * Betaflight roll/pitch authority); in active mission funnel/standoff allow up to 0.96..1.00
+     * so 1S under-load voltage sag (2.72..2.85 V) NEVER starves lift below hover weight! */
     float k_hat = clipf(ap->eskf.x[8], 0.82f, 1.15f);
+    float f_min_lift = fminf(f_max, 1.25f * mass * G_ACC / k_hat);
+    float f_avail = standoff_calm
+                        ? fmaxf(0.96f * f_max, f_min_lift)
+                        : (hover_regime ? (0.92f * f_max) : f_max);
 
     /* 1. Lift priority within mixer-safe ceiling */
     float f_z = clipf(mass * (G_ACC + az_net) / k_hat, 0.30f * mass * G_ACC, f_avail);
@@ -329,8 +333,16 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
      * (the physical drone is still level!). In takeoff/landing keep 16.5 deg floor. */
     float f_sphere_r = (ap->state == AP_TRANSIT_CORRIDOR) ? f_avail : (0.98f * f_avail);
     float f_h_sphere = sqrtf(fmaxf(0.0f, f_sphere_r * f_sphere_r - f_z * f_z));
-    if (ap->state == AP_TEST_HOVER_HOLD || standoff_calm) {
+    if (ap->state == AP_TEST_HOVER_HOLD) {
         f_h_sphere = fmaxf(f_h_sphere, 0.45f * f_z);
+    } else if (standoff_calm) {
+        if (az_L > 0.6f && f_z >= 0.92f * f_avail) {
+            /* Under heavy 1S sag while actively climbing, preserve lift-first priority
+             * (~9 deg horizontal cap -> 98.7% vertical lift + Betaflight mixer headroom). */
+            f_h_sphere = fmaxf(f_h_sphere * 0.35f, 0.16f * f_z);
+        } else {
+            f_h_sphere = fmaxf(f_h_sphere, 0.45f * f_z);
+        }
     } else if (ap->state == AP_RETREAT_RESET) {
         f_h_sphere = fmaxf(f_h_sphere, 0.36f * f_z);
     } else if (hover_regime && ap->eskf.h_agl_m > 0.12f) {
@@ -408,7 +420,11 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
     out->thrust_n = f_cmd;
     ap->last_thrust_n = f_cmd;
 
-    target_eskf_push_thrust(&ap->eskf, f_cmd, dt_s);
+    /* Feed physically realizable voltage-capped thrust (matching rc3 <= 2000 at live v_inst)
+     * into ESKF so 1S battery sag saturation NEVER biases online k_hat! */
+    float f_max_live = CANDIDATE_THRUST_MAX_N *
+                       powf(clipf(v_inst, 2.55f, 4.35f) / CANDIDATE_THRUST_REF_V, 2.0f);
+    target_eskf_push_thrust(&ap->eskf, fminf(f_cmd, f_max_live), dt_s);
 }
 
 static int detect_impact_trigger(const AutopilotCore *ap, const MspClient *msp,
@@ -494,6 +510,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->midflight_relaunch = 0;
         ap->wp_idx = 0;
         ap->funnel_advance_m = 0.0f;
+        ap->funnel_backoff_s = 0.0f;
         ap->commit_ready_s = 0.0f;
         ap->abort_bad_s = 0.0f;
         ap->inverted_since_ms = 0;
@@ -548,7 +565,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         target_eskf_predict_and_fuse_sensors(&ap->eskf, now_ms, dt_s, msp, in->mtf,
                                              in->mtf_alignment, in->mtf_rotation_deg,
                                              in->fc_armed, airborne);
-        if (in->vision && in->vision->valid && !in->camera_fault &&
+        if (in->vision && (in->vision->valid || in->vision->green_valid) && !in->camera_fault &&
             ap->state != AP_IMPACT_ARREST && ap->state != AP_TERMINAL_BALLISTIC) {
             int accepted = target_eskf_update_vision(&ap->eskf, now_ms, msp, in->vision);
             if (accepted && ap->state == AP_RETREAT_RESET && in->vision->kind == VISION_LAMP_PAIR)
@@ -658,6 +675,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                                   0.26f, 2.0f, 1.6f, dt_s, out);
 
         int reached = (ap->eskf.z_arena_m >= ap->takeoff_target_z_m - 0.10f) && (elapsed_ms >= 350);
+        int tof_less_ready = (!ap->eskf.tof_valid) && (elapsed_ms >= 800) &&
+                             ((ap->eskf.green_locked && ap->eskf.green_streak >= 2) || elapsed_ms >= 1100);
         if (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) {
             if (reached || elapsed_ms >= 2400) {
                 ap->test_hover_pos[0] = 0.0f;
@@ -673,14 +692,23 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                               ap->eskf.target_locked && ap->eskf.last_vis_kind == VISION_LAMP_PAIR &&
                               ap->eskf.vis_updates >= 3 &&
                               (ap->eskf.z_arena_m >= ap->eskf.z_launch_m + 0.35f);
-        if (reached || local_fast_lock || elapsed_ms >= 2400) {
+        if (reached || local_fast_lock || tof_less_ready || elapsed_ms >= 2400) {
+            int direct_green_los = (ap->cfg.profile == AP_PROFILE_SAME_SIDE_PAD1) &&
+                                   ap->eskf.green_locked && ap->eskf.green_streak >= 2 &&
+                                   now_ms <= ap->eskf.last_green_ms + 450 &&
+                                   ap->eskf.green_ray_w[0] > 0.30f;
             if (ap->midflight_relaunch || ap->cfg.profile == AP_PROFILE_LOCAL_FLOOR ||
-                ap->cfg.waypoint_count == 0) {
+                ap->cfg.waypoint_count == 0 || direct_green_los) {
                 if (ap->eskf.target_locked && ap->eskf.last_vis_kind == VISION_LAMP_PAIR &&
                     ap->eskf.last_vis_range_m < 4.2f) {
                     set_state(ap, AP_STANDOFF_ALIGN, now_ms, "local_visual_lock");
                 } else {
-                    set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "local_funnel_search");
+                    if (ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 450) {
+                        ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                             ap->eskf.green_yaw_rad * RAD2DEG);
+                    }
+                    set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms,
+                              direct_green_los ? "pad1_direct_green_homing" : "local_funnel_search");
                 }
             } else {
                 ap->wp_idx = 0;
@@ -703,8 +731,17 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float dist_xy = hypotf(ex, ey);
         float tol = fmaxf(0.35f, wp->tol_m);
 
-        /* Advance waypoint upon arrival */
-        if (dist_xy <= tol) {
+        /* Advance waypoint upon arrival — OR on bounded time cap when optical flow is OFF
+         * so degraded odometry NEVER stays trapped flying into an arena wall! */
+        int flow_off_wp0_done = (!ap->eskf.flow_valid && ap->wp_idx == 0 && elapsed_ms >= 2100);
+        int flow_off_corridor_timeout = (!ap->eskf.flow_valid && elapsed_ms >= 4200);
+        if (flow_off_corridor_timeout) {
+            ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
+            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "corridor_noflow_handoff");
+            redispatch = 1;
+            break;
+        }
+        if (dist_xy <= tol || flow_off_wp0_done) {
             ++ap->wp_idx;
             if (ap->wp_idx >= ap->cfg.waypoint_count) {
                 ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
@@ -731,6 +768,24 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 break;
             }
         }
+        /* Direct green-beacon handoff once past the initial obstacle-clearing waypoint:
+         *  - Pad 2 / Pad 1: straight line after wp[0] is 100% obstacle-free -> hand off
+         *    immediately once Base green beacon locks (zero reliance on optical-flow odom!).
+         *  - 20m cross-arena: hand off after wp[0] if optical flow is degraded/absent OR
+         *    once on the final Base-sector leg (eliminates long-distance odom drift!). */
+        int green_corridor = ap->eskf.green_locked && ap->eskf.green_streak >= 3 &&
+                             now_ms <= ap->eskf.last_green_ms + 450 &&
+                             ap->eskf.green_ray_w[0] > 0.35f;
+        int clear_for_green = (ap->wp_idx >= 1 && ap->cfg.profile != AP_PROFILE_CROSS_ARENA_20M) ||
+                              (ap->wp_idx >= 1 && !ap->eskf.flow_valid) ||
+                              (ap->wp_idx + 1 >= ap->cfg.waypoint_count && (dist_xy < 3.2f || ap->eskf.green_area_px >= 600.0f));
+        if (green_corridor && clear_for_green) {
+            ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                 ap->eskf.green_yaw_rad * RAD2DEG);
+            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "green_beacon_handoff");
+            redispatch = 1;
+            break;
+        }
 
         /* Smooth cruise velocity toward waypoint, gracefully capped under heavy 1S sag
          * so high-R_int packs never collapse into the 55 W terminal voltage knee. */
@@ -745,22 +800,43 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float vx_des = spd_des * ux;
         float vy_des = spd_des * uy;
 
-        /* Altitude tracking + hard anti-collision AGL floor protection */
+        /* Altitude tracking + hard anti-collision AGL floor protection.
+         * When ToF is absent, avoid open-loop rocket climbs above the camera's -6.5 deg
+         * bottom FOV edge (which would hide the Base green beacon below the image!). */
         float z_cmd = wp->z_arena_m;
         if (ap->eskf.tof_valid && ap->eskf.h_agl_m < ap->cfg.min_clearance_agl_m) {
             float lift_needed = (ap->cfg.min_clearance_agl_m - ap->eskf.h_agl_m) + 0.18f;
             z_cmd = fmaxf(z_cmd, ap->eskf.z_arena_m + lift_needed);
         }
-        float vz_des = clipf(2.2f * (z_cmd - ap->eskf.z_arena_m), -0.95f, 1.15f);
+        float vz_des, az;
+        if (!ap->eskf.tof_valid && ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 450) {
+            /* Keep green beacon safely inside camera vertical FOV during ToF-less corridor transit */
+            float e_rwz = ap->eskf.green_ray_w[2] - 0.010f;
+            vz_des = clipf(4.8f * e_rwz, -0.55f, 0.55f);
+            az = clipf(3.2f * (vz_des - ap->eskf.x[5]) + 6.0f * ap->eskf.green_elev_rate, -2.8f, 3.2f);
+        } else if (!ap->eskf.tof_valid) {
+            vz_des = clipf(1.6f * (z_cmd - ap->eskf.z_arena_m), -0.55f, 0.55f);
+            az = clipf(3.0f * (vz_des - ap->eskf.x[5]), -2.8f, 3.0f);
+        } else {
+            vz_des = clipf(2.2f * (z_cmd - ap->eskf.z_arena_m), -0.95f, 1.15f);
+            az = clipf(3.8f * (vz_des - ap->eskf.x[5]), -3.5f, 6.0f);
+        }
 
         float ax = clipf(2.6f * (vx_des - ap->eskf.x[3]), -4.2f, 4.2f);
         float ay = clipf(2.6f * (vy_des - ap->eskf.x[4]), -4.2f, 4.2f);
-        float az = clipf(3.8f * (vz_des - ap->eskf.x[5]), -3.5f, 6.0f);
 
-        /* Keep nose generally facing forward/track so camera sees base early */
-        float track_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(uy, ux) * RAD2DEG);
-        float yaw_off = clipf(wrap_deg(track_yaw_deg - ap->eskf.launch_yaw_cw_deg), -32.0f, 32.0f);
-        float des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg + yaw_off);
+        /* Keep nose facing Base/launch heading while strafing around obstacles so camera
+         * NEVER turns the Base green beacon out of FOV during wp[0] side-step! */
+        float des_yaw = ap->eskf.launch_yaw_cw_deg;
+        if (green_corridor) {
+            float g_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - ap->eskf.green_yaw_rad * RAD2DEG);
+            float g_off = clipf(wrap_deg(g_yaw - ap->eskf.launch_yaw_cw_deg), -35.0f, 35.0f);
+            des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg + g_off);
+        } else if (ap->wp_idx >= 1) {
+            float track_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(uy, ux) * RAD2DEG);
+            float yaw_off = clipf(wrap_deg(track_yaw_deg - ap->eskf.launch_yaw_cw_deg), -16.0f, 16.0f);
+            des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg + yaw_off);
+        }
 
         compute_lift_first_action(ap, msp, now_ms, ax, ay, az, des_yaw, 0.36f, 3.0f, 2.0f, dt_s, out);
         break;
@@ -788,28 +864,125 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             float spd = clipf(1.25f * rem, 0.45f, fminf(2.20f, ap->cfg.cruise_speed_m_s * 0.85f));
             float vx_des = spd * ux;
             float vy_des = spd * uy;
-            float vz_des = clipf(2.2f * (ap->eskf.x[2] - rel_z_standoff), -0.80f, 0.90f);
+            /* In far range (> 4.2 m) or noisy 2-pt point-pair mode, track smooth arena altitude
+             * (or green-beacon horizon elevation when ToF is absent) instead of noisy far x[2]! */
+            float vz_des;
+            float az;
+            if ((r_xy > 4.2f || ap->eskf.last_vis_kind != VISION_LAMP_PAIR) &&
+                !ap->eskf.tof_valid && ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 500) {
+                float r_ref = 0.024f + 0.022f * clipf((ap->eskf.green_area_px - 60.0f) / 300.0f, 0.0f, 1.0f);
+                float e_rwz = ap->eskf.green_ray_w[2] - r_ref;
+                vz_des = clipf(5.5f * e_rwz, -0.65f, 0.75f);
+                az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + 8.5f * ap->eskf.green_elev_rate + ap->hover_az_trim, -3.0f, 5.2f);
+            } else {
+                float z_err_fn = (r_xy > 4.2f || ap->eskf.last_vis_kind != VISION_LAMP_PAIR)
+                                     ? (z_aim - ap->eskf.z_arena_m)
+                                     : (ap->eskf.x[2] - rel_z_standoff);
+                vz_des = clipf(2.2f * z_err_fn, -0.80f, 0.90f);
+                if (ap->eskf.z_arena_m < 0.45f && vz_des < 0.0f) vz_des = 0.0f;
+                az = clipf(3.8f * (vz_des - ap->eskf.x[5]) + ap->hover_az_trim, -3.2f, 5.5f);
+            }
             float ax = clipf(2.5f * (vx_des - ap->eskf.x[3]), -3.6f, 3.6f);
             float ay = clipf(2.5f * (vy_des - ap->eskf.x[4]), -3.6f, 3.6f);
-            float az = clipf(3.8f * (vz_des - ap->eskf.x[5]), -3.2f, 5.5f);
             compute_lift_first_action(ap, msp, now_ms, ax, ay, az, bear_yaw_deg, 0.32f, 2.8f, 2.0f, dt_s, out);
+        } else if (ap->funnel_backoff_s <= 0.0f &&
+                   ap->eskf.green_locked && ap->eskf.green_streak >= 2 &&
+                   now_ms <= ap->eskf.last_green_ms + 550 &&
+                   ap->eskf.green_ray_w[0] > 0.25f) {
+            /* Scale-free Base Green Beacon Homing (works from 20+ m WITH or WITHOUT MTF02P!):
+             *  - Before first impact anchor (!target_anchored): fly smoothly along green sightline
+             *    with PN lateral damping + zero-ToF elevation PD until 4-pt armor resolves.
+             *  - After first impact anchor (target_anchored == 1): we are already right next to
+             *    the Base — NEVER charge blindly forward on an edge-clipped green blob (which would
+             *    ram the Base chassis!); only back off / yaw-align to reacquire 4-pt armor! */
+            float t_s = (float)elapsed_ms * 0.001f;
+            float green_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                           ap->eskf.green_yaw_rad * RAD2DEG);
+            ap->funnel_center_yaw_deg = green_yaw_deg;
+            float gx = cosf(ap->eskf.green_yaw_rad);
+            float gy = sinf(ap->eskf.green_yaw_rad);
+            float lx = -gy, ly = gx;
+            float spd_home = 0.0f;
+            float yaw_weave = 0.0f;
+            if (ap->eskf.target_anchored) {
+                spd_home = (ap->eskf.green_area_px > 900.0f) ? -0.55f : 0.0f;
+                yaw_weave = 20.0f * sinf(2.4f * t_s);
+            } else if (ap->eskf.green_area_px > 3200.0f) {
+                spd_home = -0.65f;
+                yaw_weave = 22.0f * sinf(2.4f * t_s);
+            } else if (ap->eskf.green_area_px < 900.0f) {
+                float slow = clipf(1.0f - (ap->eskf.green_area_px - 260.0f) / 700.0f, 0.35f, 1.0f);
+                float v_cap = fminf(2.05f, ap->cfg.cruise_speed_m_s * 0.80f);
+                spd_home = v_cap * slow;
+                float weave_scale = (ap->battery_filtered_v < 2.82f) ? 0.45f : 1.0f;
+                yaw_weave = weave_scale * (7.0f + 13.0f * (1.0f - slow)) * sinf(2.0f * t_s);
+            } else {
+                spd_home = 0.0f;
+                yaw_weave = 26.0f * sinf(2.4f * t_s);
+            }
+            float vx_des = spd_home * gx;
+            float vy_des = spd_home * gy;
+            /* Scale-free PN lateral damping: green_yaw_rate = -v_perp / D -> +K*rate opposes v_perp */
+            float a_perp_pn = clipf(3.2f * ap->eskf.green_yaw_rate_rad_s, -1.8f, 1.8f);
+            float ax = clipf(2.4f * (vx_des - ap->eskf.x[3]) + a_perp_pn * lx, -3.2f, 3.2f);
+            float ay = clipf(2.4f * (vy_des - ap->eskf.x[4]) + a_perp_pn * ly, -3.2f, 3.2f);
+
+            float az;
+            if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
+                float vz_des = clipf(2.2f * (z_aim - ap->eskf.z_arena_m), -0.80f, 0.90f);
+                /* Hard AGL clearance protection over central obstacles/plinths when ToF valid */
+                if (ap->eskf.h_agl_m < ap->cfg.min_clearance_agl_m) {
+                    float lift_v = clipf(2.2f * (ap->cfg.min_clearance_agl_m - ap->eskf.h_agl_m + 0.15f), 0.1f, 0.9f);
+                    vz_des = fmaxf(vz_des, lift_v);
+                }
+                az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + ap->hover_az_trim, -3.0f, 5.2f);
+            } else {
+                /* Zero-ToF scale-free horizon elevation homing (Z_green ~ Z_armor + 0.10..0.20 m):
+                 * Target r_w_z = +0.022 (far) -> +0.047 (near) holds drone ~10..25 cm below green
+                 * beacon = squarely at Base armor height across the entire 20 m -> 2 m approach! */
+                float r_ref = 0.022f + 0.025f * clipf((ap->eskf.green_area_px - 60.0f) / 300.0f, 0.0f, 1.0f);
+                float e_rwz = ap->eskf.green_ray_w[2] - r_ref;
+                float vz_des = clipf(5.8f * e_rwz, -0.65f, 0.75f);
+                if (dt_s > 0.0f && dt_s <= 0.1f) {
+                    float cand = clipf(ap->hover_az_trim + 1.8f * e_rwz * dt_s, -2.2f, 2.6f);
+                    if ((3.6f * (vz_des - ap->eskf.x[5]) + cand <= 4.8f || e_rwz < 0.0f) &&
+                        (3.6f * (vz_des - ap->eskf.x[5]) + cand >= -2.8f || e_rwz > 0.0f)) {
+                        ap->hover_az_trim = cand;
+                    }
+                }
+                az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + 8.5f * ap->eskf.green_elev_rate + ap->hover_az_trim,
+                           -3.0f, 5.2f);
+            }
+            compute_lift_first_action(ap, msp, now_ms, ax, ay, az,
+                                      wrap_deg(green_yaw_deg + yaw_weave), 0.36f, 2.2f, 1.8f, dt_s, out);
         } else {
-            /* Wide-angle yaw scan: +-32 deg ahead for first 2.2 s, then continuous 360 deg
+            /* Wide-angle yaw scan: +-32 deg ahead for first 2.4 s, then continuous 360 deg
              * sweep (72 deg/s) so any lateral/longitudinal drift is guaranteed to find the Base! */
             float t_s = (float)elapsed_ms * 0.001f;
+            float vx_des = 0.0f, vy_des = 0.0f;
             float des_yaw;
-            if (t_s <= 2.2f) {
+            if (ap->funnel_backoff_s > 0.0f) {
+                ap->funnel_backoff_s = fmaxf(0.0f, ap->funnel_backoff_s - dt_s);
+                float cy_f = cosf(-wrap_deg(ap->funnel_center_yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD);
+                float sy_f = sinf(-wrap_deg(ap->funnel_center_yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD);
+                vx_des = -0.60f * cy_f;
+                vy_des = -0.60f * sy_f;
+                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 20.0f * sinf(2.6f * t_s));
+            } else if (t_s <= 2.4f) {
                 des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 32.0f * sinf(2.1f * t_s));
             } else {
-                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 72.0f * (t_s - 2.2f));
+                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 72.0f * (t_s - 2.4f));
             }
-            /* Hold station cleanly while scanning (never blindly fly past the Base!) */
-            float vx_des = 0.0f, vy_des = 0.0f;
-            float vz_des = clipf(2.2f * (z_aim - ap->eskf.z_arena_m), -0.80f, 0.90f);
+            /* When ToF is absent and no visual anchor is visible during yaw scan, hold
+             * neutral vertical velocity (vz_des = 0) instead of chasing open-loop drifted
+             * z_arena_m into the ceiling or floor! */
+            float vz_des = ap->eskf.tof_valid
+                               ? clipf(2.2f * (z_aim - ap->eskf.z_arena_m), -0.80f, 0.90f)
+                               : 0.0f;
             float ax = clipf(2.2f * (vx_des - ap->eskf.x[3]), -2.0f, 2.0f);
             float ay = clipf(2.2f * (vy_des - ap->eskf.x[4]), -2.0f, 2.0f);
-            float az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + ap->hover_az_trim, -3.0f, 5.0f);
-            compute_lift_first_action(ap, msp, now_ms, ax, ay, az, des_yaw, 0.44f, 1.8f, 1.6f, dt_s, out);
+            float az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + ap->hover_az_trim, -2.8f, 4.2f);
+            compute_lift_first_action(ap, msp, now_ms, ax, ay, az, des_yaw, 0.36f, 1.8f, 1.6f, dt_s, out);
         }
         break;
     }
@@ -818,7 +991,15 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         /* If visual lock is lost for > 1.6 s and not anchored, drop back to funnel scan
          * centered toward launch/Base heading (never backwards at 180 deg!). */
         if (!ap->eskf.target_locked || (!ap->eskf.target_anchored && now_ms > ap->eskf.last_vis_ms + 1600)) {
-            ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
+            float r_last = hypotf(ap->eskf.x[0], ap->eskf.x[1]);
+            if (ap->eskf.target_locked && r_last < 1.35f) {
+                ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                     atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
+                ap->funnel_backoff_s = 1.15f;
+            } else {
+                ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
+                ap->funnel_backoff_s = 0.0f;
+            }
             set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "standoff_lost_target");
             redispatch = 1;
             break;
@@ -826,6 +1007,21 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
         float r_fwd, lat_left, rel_z, v_fwd, v_left, v_z;
         target_eskf_rel_in_attack_frame(&ap->eskf, &r_fwd, &lat_left, &rel_z, &v_fwd, &v_left, &v_z);
+
+        /* Green-beacon distractor self-escape (zero effect when Base has no green light!):
+         * If we already saw the Base green beacon earlier in this flight, and we are stalled
+         * in standoff >= 1.35 m from an unanchored armor for > 2.2 s with ZERO green beacon
+         * anywhere in the FOV, we locked onto a mid-field ground robot distractor! */
+        if (ap->eskf.green_ever_seen && !ap->eskf.target_anchored &&
+            elapsed_ms >= 2200 && r_fwd >= 1.35f && now_ms > ap->eskf.last_green_ms + 2200) {
+            ap->eskf.target_locked = 0;
+            ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                 ap->eskf.green_yaw_rad * RAD2DEG);
+            ap->funnel_backoff_s = 0.0f;
+            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "green_distractor_escape");
+            redispatch = 1;
+            break;
+        }
         float sig_fwd, sig_lat, sig_z;
         target_eskf_uncertainties(&ap->eskf, &sig_fwd, &sig_lat, &sig_z);
         (void)sig_fwd;
@@ -840,7 +1036,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         /* Unified real-flight-proven standoff gains (verified on Level 2 & Level 3 real flights:
          * 1.5 cm lateral P50, 2.0 cm vertical P50, 4/4 Level 3 bullseyes, zero 2.5 s / 5 Hz oscillation,
          * while crisp enough for <= 4.2 s Level 4/5 continuous piston re-strike cycles). */
-        float vf_des = clipf(1.05f * e_fwd, -0.95f, 0.95f);
+        float vf_cap = (e_fwd > 1.20f) ? 1.15f : 0.95f;
+        float vf_des = clipf(1.05f * e_fwd, -0.95f, vf_cap);
         float vl_des = clipf(1.05f * e_left, -0.85f, 0.85f);
         float vz_des = clipf(2.20f * e_z, -0.60f, 0.65f);
         float vz_err = vz_des - v_z;
@@ -852,7 +1049,10 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 ap->hover_az_trim = cand;
             }
         }
-        float af_atk = clipf(2.40f * (vf_des - v_fwd), -2.20f, 2.20f);
+        /* Stronger forward braking when entering standoff hot (prevents overshooting
+         * past d_standoff into the < 0.45 m armor blind zone); calm +-2.2 m/s^2 once settled. */
+        float af_min = (e_fwd < 0.45f && v_fwd > 0.65f) ? -3.80f : -2.20f;
+        float af_atk = clipf(2.40f * (vf_des - v_fwd), af_min, 2.20f);
         float al_atk = clipf(2.40f * (vl_des - v_left), -2.20f, 2.20f);
         float az_L = clipf(4.60f * vz_err + ap->hover_az_trim, -3.5f, 5.2f);
 
@@ -890,7 +1090,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                           (r_fwd >= fmaxf(0.60f, ap->d_standoff_m - 0.25f) &&
                            r_fwd <= ap->d_standoff_m + 0.55f) &&
                           (fabsf(lat_left) < 0.055f) && (fabsf(rel_z - rel_z_standoff) < 0.050f) &&
-                          (fabsf(v_left) < 0.18f) && (v_z > -0.08f && v_z < 0.15f);
+                          (fabsf(v_fwd) < 0.38f) && (fabsf(v_left) < 0.18f) && (v_z > -0.08f && v_z < 0.15f);
 
         if (ap->cfg.flight_test_level == AP_TEST_LEVEL2_STANDOFF) {
             ap->reason = (ap->commit_ready_s >= 0.08f || fallback_ok)
@@ -1146,12 +1346,14 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->retreat_traveled_m += fmaxf(0.0f, -v_fwd) * dt_s;
 
         /* Bounded crisp retreat away from Base face.
-         * Climb-first floor guard: if near floor (h < 0.45 m, where optical flow is saturated),
-         * ZERO backward command and climb straight up first — prevents backward runaway! */
+         * Climb-first floor guard: only trigger on actual low AGL (when ToF valid) or low
+         * estimated altitude (when ToF absent) so ToF dropout NEVER freezes retreat! */
         float e_fwd = r_fwd - ap->retreat_target_m; /* negative while closer than standoff */
         float v_ret_max = clipf(ap->cfg.retreat_speed_m_s, 0.8f, 1.35f);
         float vf_des, vl_des;
-        if (ap->eskf.h_agl_m < 0.45f) {
+        int near_floor_guard = (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.45f) ||
+                               (!ap->eskf.tof_valid && ap->eskf.z_arena_m < 0.35f);
+        if (near_floor_guard) {
             vf_des = 0.0f;
             vl_des = 0.0f;
         } else {
@@ -1160,10 +1362,20 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                          : clipf(1.60f * e_fwd, -v_ret_max, 0.20f);
             vl_des = (elapsed_ms < 300) ? 0.0f : clipf(1.40f * lat_left, -0.75f, 0.75f);
         }
-        float z_err = ap->retreat_seen_fresh
-                          ? (rel_z - rel_z_standoff)
-                          : ((ap->cfg.aim_altitude_m >= 0.30f ? (ap->cfg.aim_altitude_m - 0.05f) : ap->eskf.z_arena_m) - ap->eskf.z_arena_m);
-        float vz_des = clipf(2.4f * z_err, -0.80f, 1.00f);
+        float vz_des;
+        if (ap->retreat_seen_fresh) {
+            vz_des = clipf(2.4f * (rel_z - rel_z_standoff), -0.80f, 1.00f);
+        } else if (!ap->eskf.tof_valid && ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 450) {
+            float e_rwz = ap->eskf.green_ray_w[2] - 0.055f;
+            vz_des = clipf(5.0f * e_rwz, -0.65f, 0.80f);
+        } else if (!ap->eskf.tof_valid) {
+            /* Without ToF, fresh armor, or green beacon during post-impact retreat, hold
+             * neutral vertical velocity instead of chasing open-loop drifted z_arena_m! */
+            vz_des = 0.0f;
+        } else {
+            float z_err = (ap->cfg.aim_altitude_m >= 0.30f ? (ap->cfg.aim_altitude_m - 0.05f) : ap->eskf.z_arena_m) - ap->eskf.z_arena_m;
+            vz_des = clipf(2.4f * z_err, -0.80f, 1.00f);
+        }
 
         float af_atk = clipf(2.6f * (vf_des - v_fwd), -2.4f, 2.4f);
         float al_atk = clipf(2.6f * (vl_des - v_left), -2.4f, 2.4f);
@@ -1174,16 +1386,19 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float ax_L = af_atk * ax_u + al_atk * lx_u;
         float ay_L = af_atk * ay_u + al_atk * ly_u;
 
-        /* Keep nose pointed directly at anchored armor; gentle scan if not yet re-acquired after 0.60 s */
+        /* Keep nose pointed directly at anchored armor (or Base green beacon) while capping
+         * retreat tilt to ~13.8 deg so armor + green beacon stay inside the +14 deg camera VFOV! */
         float attack_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(ay_u, ax_u) * RAD2DEG);
         float des_yaw = attack_yaw_deg;
         if (ap->retreat_seen_fresh && now_ms <= ap->eskf.last_vis_ms + 300) {
             des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
+        } else if (ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 400) {
+            des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - ap->eskf.green_yaw_rad * RAD2DEG);
         } else if (elapsed_ms >= 600) {
             des_yaw = wrap_deg(attack_yaw_deg + 28.0f * sinf(2.4f * (float)(elapsed_ms - 600) * 0.001f));
         }
 
-        compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, 0.34f, 2.0f, 1.8f, dt_s, out);
+        compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, 0.30f, 2.0f, 1.8f, dt_s, out);
 
         int dist_ok = (r_fwd >= ap->retreat_target_m - 0.14f) ||
                       (ap->retreat_traveled_m >= ap->retreat_target_m - 0.10f);
@@ -1208,6 +1423,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 set_state(ap, AP_STANDOFF_ALIGN, now_ms, "retreat_timeout_align");
             } else {
                 ap->funnel_center_yaw_deg = attack_yaw_deg;
+                ap->funnel_backoff_s = (r_fwd < ap->d_standoff_m - 0.15f) ? 0.85f : 0.0f;
                 set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "retreat_research");
             }
         }
@@ -1268,7 +1484,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float ax = clipf(-2.5f * ap->eskf.x[3], -2.0f, 2.0f);
         float ay = clipf(-2.5f * ap->eskf.x[4], -2.0f, 2.0f);
         compute_lift_first_action(ap, msp, now_ms, ax, ay, az, msp->yaw_deg, 0.22f, 2.0f, 1.5f, dt_s, out);
-        int near_ground = (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.08f) || elapsed_ms >= 7000;
+        int near_ground = (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.08f) ||
+                          (!ap->eskf.tof_valid && elapsed_ms >= 2200 && msp->mission_supported &&
+                           fabsf((msp->mission_accel_g[2] - ap->eskf.acc_bias_g[2]) - 1.0f) < 0.12f &&
+                           gyro_norm < 0.35f) ||
+                          elapsed_ms >= 7000;
         if (near_ground && fabsf(ap->eskf.x[5]) < 0.25f) {
             if (!ap->touchdown_since_ms) ap->touchdown_since_ms = now_ms;
             if (now_ms - ap->touchdown_since_ms >= 350) {

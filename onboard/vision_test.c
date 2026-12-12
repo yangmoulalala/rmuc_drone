@@ -245,5 +245,45 @@ int main(int argc, char **argv)
                ok_r ? "PASS" : "FAIL", d.valid);
         rc |= !ok_r;
     }
+
+    /* Base green guide beacon tests:
+     *  1) Bright white ceiling light (Y=255, U=128, V=128 -> gsat=0) MUST be rejected.
+     *  2) Un-AWB'd indoor greenish wall (Y=200, U=96, V=92 -> gsat=68) MUST be rejected.
+     *  3) Distant 20 m 2x2 px pure emissive green LED (Y=195, U=62, V=58 -> gsat=136) MUST lock!
+     *  4) Close-range bloomed green LED + bright white distractor MUST pick green beacon. */
+    {
+        VisionConfig cfg;
+        VisionDetection d;
+        vision_default_config(&cfg);
+
+        fill_nv12(30, 128, 128);
+        colour_rect(140, 80, 175, 115, 255, 128, 128); /* bright white ceiling lamp */
+        colour_rect(40, 40, 90, 90, 200, 96, 92);      /* un-AWB'd greenish indoor wall */
+        colour_rect(180, 140, 220, 175, 125, 78, 44);  /* unlit dark-green painted arena panel */
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_w = !d.green_valid;
+        printf("white+wall+green paint rej   %s (green_valid=%d)\n",
+               ok_w ? "PASS" : "FAIL", d.green_valid);
+        rc |= !ok_w;
+
+        fill_nv12(30, 128, 128);
+        colour_rect(40, 40, 80, 70, 255, 128, 128);    /* bright white ceiling lamp */
+        colour_rect(200, 100, 201, 101, 200, 62, 58);  /* single 2x2 cell 20 m green LED */
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_far = d.green_valid && fabsf(d.green_cx - 200.5f) < 2.0f && fabsf(d.green_cy - 100.5f) < 2.0f;
+        printf("distant 2x2 green LED lock   %s (valid=%d cx=%.1f cy=%.1f area=%d)\n",
+               ok_far ? "PASS" : "FAIL", d.green_valid, d.green_cx, d.green_cy, d.green_area);
+        rc |= !ok_far;
+
+        fill_nv12(30, 128, 128);
+        colour_rect(40, 40, 80, 70, 255, 128, 128);    /* bright white ceiling lamp */
+        colour_rect(152, 92, 167, 107, 140, 72, 66);   /* green halo */
+        colour_rect(156, 96, 163, 103, 245, 96, 86);   /* bright mint core */
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_near = d.green_valid && fabsf(d.green_cx - 159.5f) < 2.5f && fabsf(d.green_cy - 99.5f) < 2.5f;
+        printf("close bloomed green LED lock %s (valid=%d cx=%.1f cy=%.1f area=%d)\n",
+               ok_near ? "PASS" : "FAIL", d.green_valid, d.green_cx, d.green_cy, d.green_area);
+        rc |= !ok_near;
+    }
     return rc;
 }

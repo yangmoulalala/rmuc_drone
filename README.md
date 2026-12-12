@@ -1,6 +1,6 @@
 # Drone：视觉引导无人机
 
-当前源码已完成统一飞控重构（Phase 0–3 代码合龙）：`--mission` / 3D 仿真 `autopilot` 模式 100% 共享同一套 C 核心 [autopilot_core.c](onboard/autopilot_core.c) + 9 态目标相对像素空间 ESKF [target_eskf.c](onboard/target_eskf.c)，支持 20 m 全场自主跨场、自适应 `d_standoff(strike_speed_m_s)` 调速撞击、75° 撞击改平与活塞复撞；[mission_control.c](onboard/mission_control.c) 与 `s55_hold` 定点模式保留用于兼容回归（[定点状态](onboard/POSITION_HOLD.md)，数据在 `work/position-hold-current/`）。实施路线与阶段进展见 [docs/plan-unified-rearchitecture.md](docs/plan-unified-rearchitecture.md)。
+当前源码已完成统一飞控重构（Phase 0–3 代码合龙）及弱 MTF02P + 基地绿灯视觉归航增强：`--mission` / 3D 仿真 `autopilot` 模式 100% 共享同一套 C 核心 [autopilot_core.c](onboard/autopilot_core.c) + 9 态目标相对像素空间 ESKF [target_eskf.c](onboard/target_eskf.c)，支持 20 m 全场自主跨场、自适应 `d_standoff(strike_speed_m_s)` 调速撞击、75° 撞击改平与活塞复撞，并在保留 MTF02P 作为软辅助传感器的同时支持光流/ToF 失效降级与基地绿灯无尺度归航；[mission_control.c](onboard/mission_control.c) 与 `s55_hold` 定点模式保留用于兼容回归（[定点状态](onboard/POSITION_HOLD.md)，数据在 `work/position-hold-current/`）。实施路线与阶段进展见 [docs/plan-unified-rearchitecture.md](docs/plan-unified-rearchitecture.md)。
 
 三个控制方案分别为主分支时序DAgger、非对称PPO和视觉惯性控制，代码/记录按方案分目录，共享仿真、时序网络和机载工具。当前`codex/visual-inertial-control`已包含`codex/asymmetric-ppo-research`的历史；main分支保存已部署s55基线方案，未提交飞控修改保留，清理结果尚未提交。
 
@@ -26,7 +26,7 @@ drone/
 ├── sim/                 动力学、相机、专家、代价和执行器
 ├── onboard/             RV1103机载C、服务、当前部署模型与回归样本
 ├── cfg/                 当前硬件、部署与研究候选身份
-├── tools/               统一 WebUI（webui.py / webui.html / sim_backend.py / real_backend.py）与独立预览（live_preview.py）
+├── tools/               统一 WebUI、相机预览、传感器模块任务测试与离线诊断
 ├── docs/                当前契约、仿真、标定与视觉文档
 ├── firmware/betaflight/ BF固件补丁与构建入口
 ├── refer/               参考资料与场地 STEP 模型

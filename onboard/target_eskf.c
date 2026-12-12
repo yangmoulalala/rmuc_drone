@@ -156,9 +156,25 @@ static void clamp_state_bounds(TargetEskf *e)
     e->k_hat_filtered = e->x[8];
 }
 
+#define ESKF_CAM_MAGIC 0xC4A0E5AFu
+
 void target_eskf_init(TargetEskf *e, float launch_yaw_cw_deg, float z_launch_m,
                       float aim_altitude_m)
 {
+    int keep_cam = (e->cam_magic == ESKF_CAM_MAGIC &&
+                    isfinite(e->cam_fx) && e->cam_fx > 50.0f &&
+                    isfinite(e->cam_fy) && e->cam_fy > 50.0f);
+    float saved_fx = CAMERA_FX, saved_fy = CAMERA_FY;
+    float saved_bw = CAMERA_TARGET_WIDTH_M, saved_ll = CAMERA_LAMP_LENGTH_M;
+    if (keep_cam) {
+        saved_fx = e->cam_fx;
+        saved_fy = e->cam_fy;
+        saved_bw = (isfinite(e->board_width_m) && e->board_width_m > 0.02f)
+                       ? e->board_width_m : CAMERA_TARGET_WIDTH_M;
+        saved_ll = (isfinite(e->lamp_length_m) && e->lamp_length_m > 0.01f)
+                       ? e->lamp_length_m : CAMERA_LAMP_LENGTH_M;
+    }
+
     memset(e, 0, sizeof(*e));
     e->initialized = 1;
     e->launch_yaw_cw_deg = wrap_deg(launch_yaw_cw_deg);
@@ -178,10 +194,11 @@ void target_eskf_init(TargetEskf *e, float launch_yaw_cw_deg, float z_launch_m,
     e->P[6][6] = 0.25f; e->P[7][7] = 0.25f;
     e->P[8][8] = 0.008f;
 
-    e->cam_fx = CAMERA_FX;
-    e->cam_fy = CAMERA_FY;
-    e->board_width_m = CAMERA_TARGET_WIDTH_M;
-    e->lamp_length_m = CAMERA_LAMP_LENGTH_M;
+    e->cam_fx = saved_fx;
+    e->cam_fy = saved_fy;
+    e->board_width_m = saved_bw;
+    e->lamp_length_m = saved_ll;
+    if (keep_cam) e->cam_magic = ESKF_CAM_MAGIC;
 }
 
 void target_eskf_set_camera(TargetEskf *e, float fx, float fy,
@@ -192,6 +209,7 @@ void target_eskf_set_camera(TargetEskf *e, float fx, float fy,
     if (isfinite(fy) && fy > 50.0f) e->cam_fy = fy;
     if (isfinite(board_width_m) && board_width_m > 0.02f) e->board_width_m = board_width_m;
     if (isfinite(lamp_length_m) && lamp_length_m > 0.01f) e->lamp_length_m = lamp_length_m;
+    e->cam_magic = ESKF_CAM_MAGIC;
 }
 
 int target_eskf_preflight_sample(TargetEskf *e, const float gyro_rad_s[3],
@@ -353,6 +371,34 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
     build_R_wb(msp->roll_deg, msp->pitch_deg, rel_yaw_rad, R_wb);
     float cos_tilt = R_wb[8]; /* R_wb[2][2] */
 
+    /* Preflight static 0x2F31 accelerometer bias learning (removes IMU mount tilt & bias
+     * so weak horizontal rotor-drag velocity and ToF-less vertical accel remain unbiased). */
+    if (!airborne && !e->acc_calib_done && msp->mission_supported &&
+        now_ms <= msp->last_mission_ms + 120) {
+        float gnorm = sqrtf(msp->rates_rad_s[0] * msp->rates_rad_s[0] +
+                            msp->rates_rad_s[1] * msp->rates_rad_s[1] +
+                            msp->rates_rad_s[2] * msp->rates_rad_s[2]);
+        if (isfinite(gnorm) && gnorm < 0.08f && cos_tilt > 0.85f) {
+            float ex = msp->mission_accel_g[0] - R_wb[6];
+            float ey = msp->mission_accel_g[1] - R_wb[7];
+            float ez = msp->mission_accel_g[2] - R_wb[8];
+            if (isfinite(ex) && isfinite(ey) && isfinite(ez) &&
+                fabsf(ex) < 0.35f && fabsf(ey) < 0.35f && fabsf(ez) < 0.35f) {
+                e->acc_bias_sum[0] += ex;
+                e->acc_bias_sum[1] += ey;
+                e->acc_bias_sum[2] += ez;
+                ++e->acc_calib_samples;
+                if (e->acc_calib_samples >= 10) {
+                    float inv_n = 1.0f / (float)e->acc_calib_samples;
+                    for (int i = 0; i < 3; ++i)
+                        e->acc_bias_g[i] = clipf(e->acc_bias_sum[i] * inv_n, -0.25f, 0.25f);
+                }
+            }
+        }
+    } else if (airborne && e->acc_calib_samples >= 10) {
+        e->acc_calib_done = 1;
+    }
+
     /* ---- 1. Dynamics Prediction (9-state ESKF + cross-arena ego odometry) ---- */
     const float mass = HARDWARE_MASS_KG;
     const float v_horiz = hypotf(e->x[3], e->x[4]);
@@ -393,6 +439,18 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
         a_ego[0] = a_tilt_x + e->x[6] - c1_h * e->x[3];
         a_ego[1] = a_tilt_y + e->x[7] - c1_h * e->x[4];
         a_ego[2] = a_t_mag * R_wb[8] - G_ACC - c1_z * e->x[5];
+        /* When ToF is absent/degraded, blend bias-corrected 0x2F31 strapdown vertical
+         * specific force into a_ego[2] so takeoff climb and altitude propagation stay
+         * unbiased even under initial k_hat or battery sag mismatch! */
+        if (!e->tof_valid && msp->mission_supported && now_ms <= msp->last_mission_ms + 120 &&
+            cos_tilt > 0.70f && msp->mission_impact_peak_g < 2.20f) {
+            float fx_b = (msp->mission_accel_g[0] - e->acc_bias_g[0]) * G_ACC;
+            float fy_b = (msp->mission_accel_g[1] - e->acc_bias_g[1]) * G_ACC;
+            float fz_b = (msp->mission_accel_g[2] - e->acc_bias_g[2]) * G_ACC;
+            float az_imu = clipf(R_wb[6] * fx_b + R_wb[7] * fy_b + R_wb[8] * fz_b - G_ACC,
+                                 -6.0f, 8.0f);
+            a_ego[2] = 0.80f * az_imu + 0.20f * a_ego[2];
+        }
     } else {
         a_ego[0] = -3.0f * e->x[3];
         a_ego[1] = -3.0f * e->x[4];
@@ -512,11 +570,25 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 e->terrain_z_m = clipf(e->terrain_z_m - raw_jump, 0.0f, 2.20f);
                 ++e->terrain_step_count;
             } else {
-                /* Continuous surface: fuse height + vertical velocity cleanly */
-                if (e->terrain_z_m > 0.0f &&
+                /* Continuous surface: fuse height + vertical velocity cleanly.
+                 * NEVER decay terrain_z_m while target_locked over the Base plinth,
+                 * or terminal ballistic strike will think it dropped 13 cm and pull up! */
+                if (e->terrain_z_m > 0.0f && !e->target_locked &&
                     ((e->terrain_z_m < 0.18f && raw_h > 0.35f) ||
-                     (!e->target_locked && e->terrain_z_m < 0.45f && raw_h > 0.65f))) {
+                     (e->terrain_z_m < 0.55f && raw_h > 0.45f && fabsf(raw_jump) < 0.06f))) {
                     e->terrain_z_m *= 0.94f;
+                }
+                /* If 4-point armor PnP is locked at > 2.2 m (far from Base plinth) with known
+                 * nominal armor altitude, gently bleed off residual launch-pad terrain_z_m bias. */
+                if (e->terrain_z_m > 0.04f && e->aim_altitude_m >= 0.30f && raw_h > 0.25f &&
+                    e->target_locked && e->last_vis_kind == VISION_LAMP_PAIR &&
+                    e->last_vis_range_m > 2.20f &&
+                    e->vis_updates >= 4 && now_ms <= e->last_vis_ms + 300) {
+                    float z_pnp = clipf(e->aim_altitude_m - e->x[2], 0.15f, 3.60f);
+                    float terr_pnp = clipf(z_pnp - raw_h, 0.0f, 2.20f);
+                    if (terr_pnp < e->terrain_z_m - 0.06f) {
+                        e->terrain_z_m += 0.12f * (terr_pnp - e->terrain_z_m);
+                    }
                 }
                 float z_meas = raw_h + e->terrain_z_m;
                 float z_err = z_meas - e->z_arena_m;
@@ -538,9 +610,50 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
         e->tof_valid = 0;
     }
 
-    /* ---- 3. X/Y Calibrated Optical Flow Fusion ---- */
+    /* ---- 2B. Weak-ToF Fallback Height Maintenance (NEVER freeze h_agl_m at 0.033 m!) ---- */
+    if (!e->tof_valid && airborne) {
+        int tight_armor = e->target_locked && e->last_vis_kind == VISION_LAMP_PAIR &&
+                          e->vis_updates >= 3 && now_ms <= e->last_vis_ms + 300;
+        if (tight_armor && e->aim_altitude_m >= 0.30f) {
+            /* 4-point armor PnP provides exact +-1.5 cm relative altitude with zero ToF! */
+            float z_pnp = clipf(e->aim_altitude_m - e->x[2], 0.05f, 3.60f);
+            e->z_arena_m += 0.45f * (z_pnp - e->z_arena_m);
+            e->vz_m_s = e->x[5];
+        } else if (e->green_locked && e->green_streak >= 2 &&
+                   now_ms <= e->last_green_ms + 500 && e->aim_altitude_m >= 0.30f) {
+            /* Base green beacon sits ~10-20 cm above armor (Z_green ~ aim_altitude + 0.15 m).
+             * Gently pull z_arena_m toward elevation-consistent band to prevent unbounded
+             * open-loop Z drift while autopilot uses pure scale-free r_w_z elevation PD. */
+            float z_green_nom = e->aim_altitude_m + 0.15f;
+            float d_soft = clipf(5.5f / sqrtf(fmaxf(1.0f, e->green_area_px) / 25.0f), 1.8f, 14.0f);
+            float z_grn_est = clipf(z_green_nom - d_soft * e->green_ray_w[2], 0.18f, 3.40f);
+            e->z_arena_m += 0.05f * (z_grn_est - e->z_arena_m);
+            /* Sync vz gently with ESKF vertical velocity */
+            e->vz_m_s = 0.70f * e->vz_m_s + 0.30f * e->x[5];
+        } else {
+            /* Pure inertial climb/hold without ToF or visual height anchor: damp vz gently
+             * so small uncompensated accel bias never runs away into ceiling or floor. */
+            e->x[5] *= fmaxf(0.80f, 1.0f - 0.65f * dt_s);
+            e->vz_m_s = e->x[5];
+        }
+        e->ego_pos[2] = e->z_arena_m;
+        /* Off elevated launch pad (e.g. Pad 2 at 1.67 m), terrain_z_m cannot stay pinned at
+         * launch pad elevation once ToF is absent, otherwise h_agl_m clamps to 0.033 m and
+         * freezes hover_az_trim & k_hat learning whenever z_arena_m < z_launch_m! */
+        if (e->terrain_z_m > 0.10f &&
+            (e->z_arena_m < e->terrain_z_m - 0.05f ||
+             hypotf(e->ego_pos[0], e->ego_pos[1]) > 0.85f)) {
+            e->terrain_z_m = 0.0f;
+        }
+        e->h_agl_m = fmaxf(0.033f, e->z_arena_m - e->terrain_z_m);
+    }
+
+    /* ---- 3. Soft X/Y Calibrated Optical Flow Fusion (optional helper, never hard-required) ----
+     * Decoupled from hard tof_valid gating: uses ToF AGL when healthy, or soft z_arena_m
+     * height fallback with inflated variance during brief ToF dropouts. */
     if (mtf && mtf->valid && mtf->received_ms != e->last_flow_ms &&
-        cos_tilt > 0.65f && e->tof_valid && e->h_agl_m >= 0.07f) {
+        cos_tilt > 0.65f &&
+        ((e->tof_valid && e->h_agl_m >= 0.07f) || (!e->tof_valid && airborne && e->z_arena_m >= 0.18f))) {
         e->last_flow_ms = mtf->received_ms;
         e->last_flow_quality = mtf->flow_quality;
         if (mtf->flow_quality >= 38) {
@@ -548,20 +661,13 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float gx_gy[2];
             integrate_delayed_gyro_xy(msp, mtf, delay_ms, e->gyro_bias, gx_gy);
 
-            /* MTF02P alignment -> body frame angular flow rates (matches position_hold / strike_estimator):
-             * In body FLU, forward motion produces negative flow_y (pitch-like) and left motion produces +flow_x. */
             float fx_b, fy_b;
             apply_mtf_alignment(mtf_alignment, mtf_rotation_deg,
                                 mtf->flow_rate_x_rad_s, mtf->flow_rate_y_rad_s,
                                 &fx_b, &fy_b);
-            /* Note: in sim & MTF02P CW270_FLIP convention (verified in rmuc2027_sim.py:938-939):
-             * raw_fx = v_left / h + wx, raw_fy = -v_fwd / h + wy (in MTF sensor frame before alignment).
-             * In sim, mtf_R_bm is identity (+0.57 deg yaw) and full_sim_bridge passes flow_rx, flow_ry
-             * already rotated to body-aligned rate convention or raw alignment=8. Check sign below:
-             * When mtf_alignment == 0: fx_b = flow_rate_x, fy_b = flow_rate_y ->
-             *   v_left = (fx_b - wx) * h, v_fwd = -(fy_b - wy) * h.
-             * Wait: in full_sim_bridge.c:450 & position_hold.c, let's match exact convention! */
-            float h_surf = fmaxf(0.08f, e->h_agl_m);
+            float h_surf = e->tof_valid
+                               ? fmaxf(0.08f, e->h_agl_m)
+                               : clipf(e->z_arena_m - e->terrain_z_m, 0.20f, 3.00f);
             float v_fwd_b = -(fy_b - gx_gy[1]) * h_surf;
             float v_left_b = (fx_b - gx_gy[0]) * h_surf;
 
@@ -571,9 +677,6 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float vy_meas = sy * v_fwd_b + cy * v_left_b;
 
             float q_norm = clipf((float)(mtf->flow_quality - 35) / 80.0f, 0.0f, 1.0f);
-            /* Smooth optical-flow velocity (60..115 ms LPF) & trapezoidal ego_pos
-             * integration (ported from flight-proven position_hold.c): completely
-             * immune to Betaflight AHRS drift and single-count quantization jitter. */
             if (e->flow_vel_valid && mtf->received_ms > e->last_flow_integ_ms &&
                 mtf->received_ms - e->last_flow_integ_ms <= 120) {
                 float fdt = (float)(mtf->received_ms - e->last_flow_integ_ms) * 0.001f;
@@ -594,15 +697,15 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             }
             e->last_flow_integ_ms = mtf->received_ms;
 
-            /* Realistic single-frame MTF02P noise (~0.16..0.30 m/s matching 1-count
-             * quantization ~0.21-0.28 m/s at 0.9 m height) prevents ba oscillation. */
-            float sigma_v = 0.30f - 0.14f * q_norm;
+            /* Softened optical-flow noise with tighter Huber/hard gating so flow assists
+             * hover/corridor cleanly without ever overpowering 4-point armor PnP. */
+            float sigma_v = (0.34f - 0.14f * q_norm) + (e->tof_valid ? 0.0f : 0.22f);
             float r_var = sigma_v * sigma_v;
 
             float Hx[ESKF_DIM] = {0}; Hx[3] = 1.0f;
             float Hy[ESKF_DIM] = {0}; Hy[4] = 1.0f;
-            eskf_scalar_update(e, Hx, vx_meas - e->x[3], r_var, 3.5f, 8.0f, 1);
-            eskf_scalar_update(e, Hy, vy_meas - e->x[4], r_var, 3.5f, 8.0f, 1);
+            eskf_scalar_update(e, Hx, vx_meas - e->x[3], r_var, 3.0f, 6.5f, 1);
+            eskf_scalar_update(e, Hy, vy_meas - e->x[4], r_var, 3.0f, 6.5f, 1);
             e->flow_valid = 1;
         } else {
             e->flow_valid = 0;
@@ -611,6 +714,51 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
     } else if (now_ms > e->last_flow_ms + 200) {
         e->flow_valid = 0;
         e->flow_vel_valid = 0;
+    }
+
+    /* ---- 3B. Weak Horizontal Rotor-Drag Velocity Cue from 0x2F31 (Zero-Flow Safety Net) ----
+     * Quadrotor body horizontal specific force obeys f_h ~ -c_drag * v_h.
+     * CRITICAL OBSERVABILITY GUARD: when optical flow AND 4-pt armor are BOTH absent,
+     * b_a (x[6..7]) is unobservable — coupling H[6]=1 with H[3]=-c_drag creates a 1D
+     * null space (v, b_a=c_drag*v) that causes positive-feedback runaway! Therefore:
+     *  - When !flow_valid && !tight_armor: observe velocity directly (H[3]=1, H[6]=0)
+     *    and decay unobservable b_a gently toward 0 so tilt bias can NEVER wind up!
+     *  - When flow_valid || tight_armor: keep gentle high-sigma residual only. */
+    {
+        int tight_armor = e->target_locked && e->last_vis_kind == VISION_LAMP_PAIR &&
+                          e->vis_updates >= 5 && now_ms <= e->last_vis_ms + 250;
+        if (!e->flow_valid && !tight_armor && armed && airborne) {
+            float ba_decay = fmaxf(0.85f, 1.0f - 0.60f * dt_s);
+            e->x[6] *= ba_decay;
+            e->x[7] *= ba_decay;
+        }
+        if (armed && airborne && msp->mission_supported && now_ms <= msp->last_mission_ms + 120 &&
+            cos_tilt > 0.72f && msp->mission_impact_peak_g < 2.40f &&
+            fabsf(msp->rates_rad_s[0]) < 2.2f && fabsf(msp->rates_rad_s[1]) < 2.2f) {
+            float fx_b = (msp->mission_accel_g[0] - e->acc_bias_g[0]) * G_ACC;
+            float fy_b = (msp->mission_accel_g[1] - e->acc_bias_g[1]) * G_ACC;
+            float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
+            float f_wx = cy * fx_b - sy * fy_b;
+            float f_wy = sy * fx_b + cy * fy_b;
+            const float c_drag_obs = 0.78f;
+            if (!e->flow_valid && !tight_armor) {
+                float vx_drag = clipf(-f_wx / c_drag_obs, -4.0f, 4.0f);
+                float vy_drag = clipf(-f_wy / c_drag_obs, -4.0f, 4.0f);
+                float r_v = 0.85f * 0.85f;
+                float Hx[ESKF_DIM] = {0}; Hx[3] = 1.0f;
+                float Hy[ESKF_DIM] = {0}; Hy[4] = 1.0f;
+                eskf_scalar_update(e, Hx, vx_drag - e->x[3], r_v, 2.5f, 6.0f, 1);
+                eskf_scalar_update(e, Hy, vy_drag - e->x[4], r_v, 2.5f, 6.0f, 1);
+            } else {
+                float res_fx = clipf(f_wx - (-c_drag_obs * e->x[3] + e->x[6]), -4.0f, 4.0f);
+                float res_fy = clipf(f_wy - (-c_drag_obs * e->x[4] + e->x[7]), -4.0f, 4.0f);
+                float r_f = 3.20f * 3.20f;
+                float Hfx[ESKF_DIM] = {0}; Hfx[3] = -c_drag_obs; Hfx[6] = 1.0f;
+                float Hfy[ESKF_DIM] = {0}; Hfy[4] = -c_drag_obs; Hfy[7] = 1.0f;
+                eskf_scalar_update(e, Hfx, res_fx, r_f, 2.5f, 6.0f, 1);
+                eskf_scalar_update(e, Hfy, res_fy, r_f, 2.5f, 6.0f, 1);
+            }
+        }
     }
 
     /* Update body-frame velocity cache */
@@ -630,7 +778,7 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
         fabsf(msp->rates_rad_s[0]) < 1.5f && fabsf(msp->rates_rad_s[1]) < 1.5f) {
         float vz_b = R_wb[2] * e->x[3] + R_wb[5] * e->x[4] + R_wb[8] * e->x[5];
         float drag_zb = -c1_z * vz_b;
-        float fz_meas = msp->mission_accel_g[2] * G_ACC - drag_zb;
+        float fz_meas = (msp->mission_accel_g[2] - e->acc_bias_g[2]) * G_ACC - drag_zb;
         float fz_pred = e->x[8] * (T_use / mass);
         float res = clipf(fz_meas - fz_pred, -3.5f, 3.5f);
         float Hk[ESKF_DIM] = {0};
@@ -645,14 +793,59 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
 int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                               const MspClient *msp, const TargetMeasurement *meas)
 {
-    if (!e || !msp || !meas || !meas->valid ||
-        (meas->kind != VISION_LAMP_PAIR && meas->kind != VISION_POINT_PAIR))
-        return 0;
+    if (!e || !msp || !meas) return 0;
 
     float rel_yaw_rad = -wrap_deg(msp->yaw_deg - e->launch_yaw_cw_deg) * DEG2RAD;
     float R_wb[9], R_cb[9];
     build_R_wb(msp->roll_deg, msp->pitch_deg, rel_yaw_rad, R_wb);
     build_R_cb(R_wb, R_cb);
+
+    /* Update Base green guide beacon bearing & filtered optical rates (works 20+ m away!) */
+    int green_this_frame = 0;
+    float green_ray_w_now[3] = {1.0f, 0.0f, 0.0f};
+    if (meas->green_valid && isfinite(meas->green_norm[0]) && isfinite(meas->green_norm[1])) {
+        float gc[3] = {meas->green_norm[0], meas->green_norm[1], 1.0f};
+        float glen = sqrtf(gc[0] * gc[0] + gc[1] * gc[1] + 1.0f);
+        gc[0] /= glen; gc[1] /= glen; gc[2] /= glen;
+        float gb[3];
+        cam_to_body_vec(gc, gb);
+        for (int i = 0; i < 3; ++i)
+            green_ray_w_now[i] = R_wb[i * 3 + 0] * gb[0] + R_wb[i * 3 + 1] * gb[1] + R_wb[i * 3 + 2] * gb[2];
+        green_this_frame = 1;
+        /* Only latch enemy-Base green homing when in forward hemisphere (or already anchored) */
+        if (green_ray_w_now[0] > 0.20f || e->target_anchored) {
+            float new_yaw = atan2f(green_ray_w_now[1], green_ray_w_now[0]);
+            float new_elev = asinf(clipf(green_ray_w_now[2], -0.99f, 0.99f));
+            if (e->green_locked && now_ms > e->last_green_ms && now_ms <= e->last_green_ms + 500) {
+                float dt_g = (float)(now_ms - e->last_green_ms) * 0.001f;
+                if (dt_g >= 0.008f && dt_g <= 0.25f) {
+                    float raw_dyaw = clipf(wrap_rad(new_yaw - e->green_yaw_rad) / dt_g, -2.5f, 2.5f);
+                    float raw_drz = clipf((green_ray_w_now[2] - e->green_ray_w[2]) / dt_g, -2.5f, 2.5f);
+                    float alpha = dt_g / (0.12f + dt_g);
+                    e->green_yaw_rate_rad_s += alpha * (raw_dyaw - e->green_yaw_rate_rad_s);
+                    e->green_elev_rate += alpha * (raw_drz - e->green_elev_rate);
+                }
+                ++e->green_streak;
+            } else {
+                e->green_streak = 1;
+                e->green_yaw_rate_rad_s = 0.0f;
+                e->green_elev_rate = 0.0f;
+            }
+            e->green_locked = 1;
+            e->green_ever_seen = 1;
+            e->green_ray_w[0] = green_ray_w_now[0];
+            e->green_ray_w[1] = green_ray_w_now[1];
+            e->green_ray_w[2] = green_ray_w_now[2];
+            e->green_yaw_rad = new_yaw;
+            e->green_elev_rad = new_elev;
+            e->green_area_px = meas->green_area_px;
+            e->last_green_ms = now_ms;
+        }
+    }
+
+    if (!meas->valid ||
+        (meas->kind != VISION_LAMP_PAIR && meas->kind != VISION_POINT_PAIR))
+        return 0;
 
     /* Camera origin offset in body & camera frames */
     const float t_bc[3] = {CAMERA_OFFSET_X_M, 0.0f, CAMERA_OFFSET_Z_M};
@@ -682,13 +875,63 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
             r_for_gate = r_cur;
     }
 
-    /* Ground robot armor & ceiling glare height gate (Section 4.3).
-     * Rejects Z_proj < 0.68 m (ground robot armor at Z=0.30..0.42 m) or Z_proj > 2.0 m
+    /* ToF-Free Primary Distractor Gate via Base Green Guide Beacon:
+     * The Base green light sits within ~1.0 m of target armor and ~10-20 cm higher (offset not fixed).
+     *  - 3D cone gate: reject armor > 1.45 m AND > 11 deg off green ray.
+     *  - Exact zero-ToF vertical consistency identity:
+     *      dz_est = r_a * (green_ray_w[2] - ray_w[2]) = (Z_g - Z_a) - (r_g - r_a) * green_ray_w[2]
+     *    With Z_g - Z_a in [0.10, 0.20] m and |r_g - r_a| <= 1.0 m, true Base armor ALWAYS satisfies
+     *    dz_est in [-0.22 - 1.05*|green_ray_w[2]|, +0.38 + 1.05*|green_ray_w[2]|], whereas mid-field
+     *    ground robots (Z=0.37 m) produce dz_est ~ +0.60..+0.85 m and are rejected with ZERO ToF! */
+    if (green_this_frame && r_geom > 1.05f) {
+        float cos_ag = clipf(ray_w[0] * green_ray_w_now[0] +
+                             ray_w[1] * green_ray_w_now[1] +
+                             ray_w[2] * green_ray_w_now[2], -1.0f, 1.0f);
+        float sin_ag = sqrtf(fmaxf(0.0f, 1.0f - cos_ag * cos_ag));
+        float r_check = fminf(r_geom, r_for_gate);
+        float d_perp_m = r_check * sin_ag;
+        if (d_perp_m > 1.45f && sin_ag > 0.19f) {
+            ++e->vis_rejects;
+            return 0;
+        }
+        if (r_check >= 1.40f) {
+            float dz_est = r_check * (green_ray_w_now[2] - ray_w[2]);
+            float par_margin = 1.05f * fabsf(green_ray_w_now[2]);
+            if (dz_est > 0.38f + par_margin || dz_est < -0.22f - par_margin) {
+                ++e->vis_rejects;
+                return 0;
+            }
+        }
+    } else if (!green_this_frame && !e->target_locked && e->green_locked &&
+               e->green_streak >= 2 && now_ms <= e->last_green_ms + 1200 && r_geom > 1.50f) {
+        float cos_ag = clipf(ray_w[0] * e->green_ray_w[0] +
+                             ray_w[1] * e->green_ray_w[1] +
+                             ray_w[2] * e->green_ray_w[2], -1.0f, 1.0f);
+        float sin_ag = sqrtf(fmaxf(0.0f, 1.0f - cos_ag * cos_ag));
+        float d_perp_m = r_geom * sin_ag;
+        if (d_perp_m > 1.85f && sin_ag > 0.42f) {
+            ++e->vis_rejects;
+            return 0;
+        }
+        if (now_ms <= e->last_green_ms + 800 && r_geom >= 1.80f) {
+            float dz_est = r_geom * (e->green_ray_w[2] - ray_w[2]);
+            float par_margin = 1.10f * fabsf(e->green_ray_w[2]);
+            if (dz_est > 0.46f + par_margin || dz_est < -0.28f - par_margin) {
+                ++e->vis_rejects;
+                return 0;
+            }
+        }
+    }
+
+    /* Ground robot armor & ceiling glare height gate (works with ToF OR green-anchored Z!).
+     * Rejects Z_proj < 0.64..0.68 m (ground robot armor at Z=0.30..0.42 m) or Z_proj > 2.05 m
      * when outside close terminal range (> 0.85 m) and nominal armor height is configured. */
-    if (e->aim_altitude_m >= 0.30f && r_for_gate > 0.85f && e->tof_initialized) {
+    if (e->aim_altitude_m >= 0.30f && r_for_gate > 0.85f && (e->tof_initialized || e->green_ever_seen)) {
         float z_proj = e->z_arena_m + t_bc_w[2] + ray_w[2] * r_for_gate;
-        float z_lo = fmaxf(0.68f, e->aim_altitude_m - 0.36f);
-        float z_hi = fminf(2.05f, e->aim_altitude_m + 0.78f);
+        float z_lo = e->tof_initialized ? fmaxf(0.68f, e->aim_altitude_m - 0.36f)
+                                        : fmaxf(0.60f, e->aim_altitude_m - 0.44f);
+        float z_hi = e->tof_initialized ? fminf(2.05f, e->aim_altitude_m + 0.78f)
+                                        : fminf(2.20f, e->aim_altitude_m + 0.92f);
         if (z_proj < z_lo || z_proj > z_hi) {
             ++e->vis_rejects;
             return 0;
@@ -736,11 +979,17 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
         return 1;
     }
 
-    /* Update armor normal smoothly from horizontal sightline before first impact anchor */
-    if (!e->target_anchored && e->vis_updates < 12) {
-        float bear_n = atan2f(-e->x[1], -e->x[0]);
-        float d_ang = wrap_rad(bear_n - e->armor_yaw_rad);
-        e->armor_yaw_rad = wrap_rad(e->armor_yaw_rad + 0.15f * d_ang);
+    /* Update armor normal smoothly from horizontal sightline before first impact anchor:
+     * continue gentle alignment while far (> 1.35 m) so oblique far-range entries never
+     * permanently freeze armor_yaw_rad 20 deg off the true Base face! */
+    if (!e->target_anchored) {
+        float r_xy_cur = hypotf(e->x[0], e->x[1]);
+        if (e->vis_updates < 12 || r_xy_cur > 1.35f) {
+            float bear_n = atan2f(-e->x[1], -e->x[0]);
+            float d_ang = wrap_rad(bear_n - e->armor_yaw_rad);
+            float alpha_yaw = (e->vis_updates < 12) ? 0.15f : 0.04f;
+            e->armor_yaw_rad = wrap_rad(e->armor_yaw_rad + alpha_yaw * d_ang);
+        }
     }
 
     /* Build armor-frame basis in Launch-Local FLU:
@@ -835,6 +1084,16 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
     float fx = cosf(attack_yaw_rad), fy = sinf(attack_yaw_rad);
     e->x[0] = 0.12f * fx;
     e->x[1] = 0.12f * fy;
+    if (!e->tof_valid) {
+        /* Post-impact bounce impulse is unobservable without ToF; clear any corrupted
+         * vertical velocity spike and gently anchor height to the armor we just struck. */
+        e->vz_m_s = 0.0f;
+        e->x[5] *= 0.20f;
+        if (e->aim_altitude_m >= 0.30f) {
+            e->z_arena_m = 0.40f * e->z_arena_m + 0.60f * e->aim_altitude_m;
+            e->ego_pos[2] = e->z_arena_m;
+        }
+    }
     if (e->aim_altitude_m >= 0.30f) {
         e->x[2] = clipf(e->aim_altitude_m - e->z_arena_m, -0.35f, 0.35f);
     }

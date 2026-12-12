@@ -101,6 +101,12 @@ class FullSimVisionOut(ctypes.Structure):
         ("center_norm", ctypes.c_float * 2),
         ("sep_px", ctypes.c_float),
         ("sigma_px", ctypes.c_float),
+        ("green_valid", ctypes.c_int),
+        ("green_norm", ctypes.c_float * 2),
+        ("green_px", ctypes.c_float * 2),
+        ("green_box", ctypes.c_float * 4),
+        ("green_area_px", ctypes.c_float),
+        ("armor_box", ctypes.c_float * 4),
     ]
 
 
@@ -381,6 +387,9 @@ class RMUC2027SimConfig:
     impact_fwd_decel_g: float = 1.00
     max_turtle_attempts: int = 3
     target_color: str = "red"
+    enable_green_beacon: bool = True       # Base green guide light (~10-20 cm above armor, within ~1 m, moving)
+    disable_mtf_flow: bool = False         # Fault-injection: disable MTF02P optical flow
+    disable_mtf_tof: bool = False          # Fault-injection: disable MTF02P ToF rangefinder
     human_arm: bool = True
     human_override: bool = True
     pilot_waypoints: list[tuple[float, float, float]] = field(default_factory=list)
@@ -525,9 +534,43 @@ class RMUC2027Session:
             else sc_cam.get("target_height_m", 0.125)
         )
 
+        # Sample randomized, slowly moving Base green guide beacon offsets:
+        # ~10-20 cm above Base armor, within ~1 m horizontal radius, unfixed/moving + randomized size/brightness!
+        self._green_anchor_plus = np.array(self.world.meta["bases"]["plus_x"]["front_upper_armor"]["center"], dtype=np.float64)
+        self._green_anchor_minus = np.array(self.world.meta["bases"]["minus_x"]["front_upper_armor"]["center"], dtype=np.float64)
+        def _sample_green_motion(sign_x: float):
+            dy0 = float(self.rng.uniform(-0.55, 0.55))
+            dz0 = float(self.rng.uniform(0.10, 0.20))
+            if abs(dy0) < 0.20:
+                dz0 = max(dz0, 0.145)
+            dx0 = -sign_x * float(self.rng.uniform(-0.08, 0.18))
+            off = np.array([dx0, dy0, dz0], dtype=np.float64)
+            amp = np.array([0.0, float(self.rng.uniform(0.10, 0.24)), float(self.rng.uniform(0.015, 0.035))], dtype=np.float64)
+            freq = float(self.rng.uniform(0.35, 0.85))
+            phase = float(self.rng.uniform(0.0, 2.0 * math.pi))
+            if hw.randomized:
+                sx = float(self.rng.uniform(0.032, 0.085))
+                sy = float(self.rng.uniform(0.032, 0.085))
+                sz = float(self.rng.uniform(0.032, 0.085))
+                hsz = (sx, sy, sz)
+            else:
+                hsz = (0.055, 0.055, 0.055)
+            return off, amp, freq, phase, hsz
+        self._green_plus_cfg = _sample_green_motion(1.0)
+        self._green_minus_cfg = _sample_green_motion(-1.0)
+        if hw.randomized:
+            self._green_rgb = (
+                float(self.rng.uniform(0.02, 0.18)),
+                float(self.rng.uniform(0.76, 1.00)),
+                float(self.rng.uniform(0.04, 0.22)),
+            )
+        else:
+            self._green_rgb = (0.10, 1.0, 0.15)
+
         # Apply sampled camera physical mounting + exposure + enemy red base side to GPU OpenGL renderer!
         if self.world.renderer is not None:
             self.world.renderer.add_vertical_boards = bool(self.cfg.add_vertical_boards)
+            self.world.renderer.enable_green_beacon = bool(self.cfg.enable_green_beacon)
             self.world.renderer.enable_distractor_lights = (
                 bool(self.cfg.enable_distractor_lights)
                 if self.cfg.enable_distractor_lights is not None
@@ -927,6 +970,21 @@ class RMUC2027Session:
 
         # 2. GPU SC3336 Camera Rendering -> REAL compiled C vision_detect_nv12() -> Pipeline Delay Queue
         if not self.camera_stalled and self.world.renderer is not None:
+            if self.cfg.enable_green_beacon:
+                def _eval_green(anchor, gcfg):
+                    off, amp, freq, phase, _ = gcfg
+                    delta = off + amp * np.array([0.0, math.sin(freq * self.t_s + phase), math.cos(0.7 * freq * self.t_s + phase)])
+                    norm = float(np.linalg.norm(delta))
+                    if norm > 0.94:
+                        delta = delta * (0.94 / norm)
+                    return anchor + delta
+                self.world.renderer.set_green_beacon_positions(
+                    _eval_green(self._green_anchor_plus, self._green_plus_cfg),
+                    _eval_green(self._green_anchor_minus, self._green_minus_cfg),
+                    plus_half_size=self._green_plus_cfg[4],
+                    minus_half_size=self._green_minus_cfg[4],
+                    rgb=self._green_rgb,
+                )
             w_norm = float(np.linalg.norm(self.w))
             blur_px = 3.2 if w_norm > 4.0 else (1.8 if w_norm > hw.cam_motion_blur_thresh else 0.0)
             rgb, nv12 = self.world.renderer.render_rgb_and_nv12(
@@ -1081,8 +1139,14 @@ class RMUC2027Session:
             float(w_meas[0]), float(w_meas[1]), float(w_meas[2]),
             float(self.acc_pt1_g[0]), float(self.acc_pt1_g[1]), float(self.acc_pt1_g[2]),
             float(self.impact_peak_g), float(self.fwd_decel_peak_g), float(self.v_reported),
-            range_new, range_mm, range_q,
-            flow_new, flow_rx, flow_ry, flow_q, flow_dt_ms,
+            0 if self.cfg.disable_mtf_tof else range_new,
+            0 if self.cfg.disable_mtf_tof else range_mm,
+            0 if self.cfg.disable_mtf_tof else range_q,
+            0 if self.cfg.disable_mtf_flow else flow_new,
+            0.0 if self.cfg.disable_mtf_flow else flow_rx,
+            0.0 if self.cfg.disable_mtf_flow else flow_ry,
+            0 if self.cfg.disable_mtf_flow else flow_q,
+            flow_dt_ms,
             vis_new_frame, 1 if self.camera_stalled else 0,
             ctypes.byref(self.last_vis),
             ctypes.byref(out),
@@ -1475,7 +1539,12 @@ class RMUC2027Session:
                 "lamp_px": round(float(vis.lamp_length_px), 1),
                 "uv": [round(float(vis.uv[0]), 3), round(float(vis.uv[1]), 3)],
                 "range_m": round(float(vis.range_m), 2),
+                "green_valid": bool(vis.green_valid),
+                "green_px": [round(float(vis.green_px[0]), 1), round(float(vis.green_px[1]), 1)],
+                "green_area_px": round(float(vis.green_area_px), 1),
             },
+            "mtf_flow_disabled": bool(self.cfg.disable_mtf_flow),
+            "mtf_tof_disabled": bool(self.cfg.disable_mtf_tof),
             "pilot_waypoints_remaining": len(self.pilot_waypoints) - self.pilot_wp_idx if self.pilot_waypoints else 0,
             "base_hits": self.base_hits[-10:],
             "base_miss_hits": self.base_miss_hits[-10:],
@@ -1496,21 +1565,26 @@ class RMUC2027Session:
         vis = self.last_vis
         if self.camera_stalled:
             cv2.putText(bgr, "CAMERA STALLED (FAULT)", (140, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 60, 255), 2)
-        elif vis.valid:
-            if vis.lamp_pair == 1:
-                for li in range(2):
-                    pts = np.array(
-                        [[vis.lamp_quads[li * 8 + k * 2], vis.lamp_quads[li * 8 + k * 2 + 1]] for k in range(4)],
-                        dtype=np.int32,
-                    )
-                    cv2.polylines(bgr, [pts], True, (255, 255, 0), 2)
-                bpts = np.array([[vis.board_quad[k * 2], vis.board_quad[k * 2 + 1]] for k in range(4)], dtype=np.int32)
-                cv2.polylines(bgr, [bpts], True, (0, 0, 255), 2)
-            elif vis.lamp_pair == 2:
-                for li in range(2):
-                    cv2.circle(bgr, (int(round(vis.lamp_centers[li * 2])), int(round(vis.lamp_centers[li * 2 + 1]))), 5, (255, 255, 0), 2)
-            cv2.circle(bgr, (int(round(vis.cx)), int(round(vis.cy))), 6, (0, 255, 80), 2)
-            cv2.drawMarker(bgr, (int(round(vis.cx)), int(round(vis.cy))), (0, 255, 80), cv2.MARKER_CROSS, 14, 1)
+        else:
+            if vis.green_valid:
+                gx0, gy0, gx1, gy1 = (int(round(vis.green_box[i])) for i in range(4))
+                cv2.rectangle(bgr, (gx0, gy0), (gx1, gy1), (40, 255, 80), 2)
+                cv2.drawMarker(bgr, (int(round(vis.green_px[0])), int(round(vis.green_px[1]))), (40, 255, 80), cv2.MARKER_DIAMOND, 10, 2)
+            if vis.valid:
+                if vis.lamp_pair == 1:
+                    for li in range(2):
+                        pts = np.array(
+                            [[vis.lamp_quads[li * 8 + k * 2], vis.lamp_quads[li * 8 + k * 2 + 1]] for k in range(4)],
+                            dtype=np.int32,
+                        )
+                        cv2.polylines(bgr, [pts], True, (255, 255, 0), 2)
+                    bpts = np.array([[vis.board_quad[k * 2], vis.board_quad[k * 2 + 1]] for k in range(4)], dtype=np.int32)
+                    cv2.polylines(bgr, [bpts], True, (0, 0, 255), 2)
+                elif vis.lamp_pair == 2:
+                    for li in range(2):
+                        cv2.circle(bgr, (int(round(vis.lamp_centers[li * 2])), int(round(vis.lamp_centers[li * 2 + 1]))), 5, (255, 255, 0), 2)
+                cv2.circle(bgr, (int(round(vis.cx)), int(round(vis.cy))), 6, (0, 255, 80), 2)
+                cv2.drawMarker(bgr, (int(round(vis.cx)), int(round(vis.cy))), (0, 255, 80), cv2.MARKER_CROSS, 14, 1)
 
         st = self.last_out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(self.last_out.state, f"S{self.last_out.state}")
         pair_tag = {0: "NO_TARGET", 1: "LAMP_PAIR", 2: "POINT_PAIR"}.get(int(vis.lamp_pair), "?")

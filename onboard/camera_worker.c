@@ -80,7 +80,7 @@ int camera_worker_read(CameraWorker *w,unsigned previous,uint8_t *image,CameraRe
     if(rc)return -1;
     if(w->error) {errno=w->error_errno;rc=-1;}
     else if(w->result.number && w->result.number!=previous) {
-        if(image)memcpy(image,w->latest,w->bytes);
+        if(image && !w->result.skip_preview_nv12)memcpy(image,w->latest,w->bytes);
         *result=w->result;rc=1;
     } else rc=0;
     pthread_mutex_unlock(&w->mutex);

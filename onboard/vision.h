@@ -36,6 +36,12 @@ typedef struct {
     int lamp_boxes[8];
     float lamp_quads[16];
     float board_quad[8];
+    /* Base green guide beacon (within ~1 m of target armor, ~10-20 cm higher, offset not fixed) */
+    int green_valid;
+    int green_x0, green_y0, green_x1, green_y1;
+    int green_area;
+    float green_cx, green_cy;
+    float green_score;
 } VisionDetection;
 
 typedef struct {
@@ -71,6 +77,13 @@ typedef struct {
     float   sep_px;          /* Left-right lamp separation (px) */
     float   sigma_px;        /* Dynamic measurement pixel std (scales with blur/mode) */
     float   score;           /* Geometric confidence score */
+    /* Base green guide beacon (independent of red/blue armor lock) */
+    uint8_t green_valid;
+    float   green_norm[2];   /* Undistorted normalized camera ray (x/z, y/z) */
+    float   green_px[2];     /* Raw image centroid (cx, cy) */
+    float   green_box[4];    /* [x0, y0, x1, y1] in image pixels */
+    float   green_area_px;   /* Area in image pixels */
+    float   armor_box[4];    /* Armor [x0, y0, x1, y1] in image pixels */
 } TargetMeasurement;
 
 void vision_default_config(VisionConfig *cfg);

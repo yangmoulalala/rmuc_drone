@@ -277,6 +277,109 @@ static void test_khat_vibration_and_saturation_immunity(void)
     puts("test_khat_vibration_and_saturation_immunity PASS");
 }
 
+static void test_cam_magic_and_weak_mtf_green_resilience(void)
+{
+    /* 1. Calibrated camera intrinsics MUST survive target_eskf_init() on re-arming */
+    TargetEskf e;
+    memset(&e, 0, sizeof(e));
+    target_eskf_set_camera(&e, 849.32f, 565.76f, 0.135f, 0.056f);
+    target_eskf_init(&e, 15.0f, 0.033f, 1.06f);
+    assert(fabsf(e.cam_fx - 849.32f) < 1e-2f);
+    assert(fabsf(e.cam_fy - 565.76f) < 1e-2f);
+
+    /* 2. Complete MTF02P dropout (BOTH ToF=OFF and Flow=OFF):
+     *    - h_agl_m MUST NOT stay frozen at 0.033 m during airborne flight.
+     *    - 0x2F31 horizontal rotor-drag cue MUST bound velocity without optical flow.
+     *    - Base green beacon MUST track world ray & rates and reject distant ground robots.
+     *    - 4-point armor PnP MUST anchor z_arena_m accurately with zero ToF. */
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.mission_supported = 1;
+    msp.yaw_deg = 15.0f;
+
+    /* Preflight static accel bias calibration (0.04 g X mount bias) */
+    for (int k = 0; k < 25; ++k) {
+        uint64_t ms = (uint64_t)(k * 14);
+        msp.last_mission_ms = ms;
+        msp.mission_accel_g[0] = 0.04f;
+        msp.mission_accel_g[1] = -0.02f;
+        msp.mission_accel_g[2] = 1.00f;
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.0142857f, &msp, NULL, 0, 0.0f, 0, 0);
+    }
+    assert(fabsf(e.acc_bias_g[0] - 0.04f) < 0.005f);
+    assert(fabsf(e.acc_bias_g[1] + 0.02f) < 0.005f);
+
+    /* Airborne climb & cruise at v_fwd = +1.5 m/s with ZERO MTF02P (mtf == NULL) */
+    const float c_drag = 0.76f;
+    const float v_true_fwd = 1.50f;
+    e.z_arena_m = 0.90f;
+    for (int k = 25; k < 140; ++k) {
+        uint64_t ms = (uint64_t)(k * 14);
+        msp.last_mission_ms = ms;
+        /* Steady forward flight at +1.5 m/s: tilt pitch balances drag, body accel = -c_drag*v + bias */
+        msp.pitch_deg = atan2f(c_drag * v_true_fwd, 9.81f) * 57.29578f;
+        msp.mission_accel_g[0] = (-c_drag * v_true_fwd) / 9.81f + 0.04f;
+        msp.mission_accel_g[1] = -0.02f;
+        msp.mission_accel_g[2] = 1.00f / cosf(msp.pitch_deg * 0.0174533f);
+        target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f / cosf(msp.pitch_deg * 0.0174533f), 0.0142857f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.0142857f, &msp, NULL, 0, 0.0f, 1, 1);
+    }
+    assert(e.h_agl_m > 0.50f);
+    assert(e.x[3] > 1.05f && e.x[3] < 1.95f);
+
+    /* Feed Base green beacon (at 4.0 m ahead, +0.30 m above drone = Z=1.20 m) + ground robot distractor */
+    msp.pitch_deg = 0.0f;
+    TargetMeasurement g_only = {0};
+    g_only.green_valid = 1;
+    /* Forward +X = 4.0 m, dZ = +0.30 m in body frame -> camera coords */
+    {
+        float bx = 4.0f - CAMERA_OFFSET_X_M, by = 0.0f, bz = 0.30f - CAMERA_OFFSET_Z_M;
+        float xc = -by;
+        float yc = CAMERA_TILT_SIN * bx - CAMERA_TILT_COS * bz;
+        float zc = CAMERA_TILT_COS * bx + CAMERA_TILT_SIN * bz;
+        g_only.green_norm[0] = xc / zc;
+        g_only.green_norm[1] = yc / zc;
+        g_only.green_area_px = 64.0f;
+    }
+    for (int k = 0; k < 4; ++k) {
+        target_eskf_update_vision(&e, 2100 + (uint64_t)(k * 14), &msp, &g_only);
+    }
+    assert(e.green_locked == 1 && e.green_streak >= 4);
+    assert(e.green_ray_w[2] > 0.05f && e.green_ray_w[2] < 0.12f);
+
+    /* Ground robot distractor 2.0 m to the left & below (Z = 0.35 m) MUST be rejected with ZERO ToF! */
+    TargetMeasurement distractor;
+    build_synthetic_measurement(4.0f, 2.0f, -0.55f, VISION_LAMP_PAIR, &distractor);
+    distractor.green_valid = 1;
+    distractor.green_norm[0] = g_only.green_norm[0];
+    distractor.green_norm[1] = g_only.green_norm[1];
+    assert(target_eskf_update_vision(&e, 2180, &msp, &distractor) == 0);
+    assert(e.vis_rejects >= 1);
+
+    /* Real Base armor near green beacon (p_rel_z = +0.16 m -> drone at Z=0.90 m) MUST lock & anchor z_arena_m! */
+    TargetMeasurement base_armor;
+    build_synthetic_measurement(3.0f, 0.05f, 0.16f, VISION_LAMP_PAIR, &base_armor);
+    base_armor.green_valid = 1;
+    base_armor.green_norm[0] = g_only.green_norm[0];
+    base_armor.green_norm[1] = g_only.green_norm[1];
+    e.z_arena_m = 1.40f; /* Deliberately corrupt open-loop z_arena_m by +50 cm */
+    for (int k = 0; k < 12; ++k) {
+        uint64_t ms = 2200 + (uint64_t)(k * 14);
+        msp.last_mission_ms = ms;
+        msp.mission_accel_g[0] = 0.04f;
+        msp.mission_accel_g[1] = -0.02f;
+        msp.mission_accel_g[2] = 1.00f;
+        target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.0142857f, &msp, NULL, 0, 0.0f, 1, 1);
+        assert(target_eskf_update_vision(&e, ms, &msp, &base_armor) == 1);
+    }
+    /* 4-pt PnP MUST pull z_arena_m back to 1.06 - 0.16 = 0.90 m with zero ToF! */
+    assert(fabsf(e.z_arena_m - 0.90f) < 0.05f);
+    printf("test_cam_magic_and_weak_mtf_green_resilience PASS (v_fwd=%.2f z_pnp=%.3f)\n",
+           e.x[3], e.z_arena_m);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -285,5 +388,6 @@ int main(void)
     test_timing_budget();
     test_flow_gyro_window_integration();
     test_khat_vibration_and_saturation_immunity();
+    test_cam_magic_and_weak_mtf_green_resilience();
     return 0;
 }

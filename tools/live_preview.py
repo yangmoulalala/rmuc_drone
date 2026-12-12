@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""View the running policy's shared camera and same-frame diagnostics over MJPEG."""
+"""Serve camera frames and preview diagnostics for command-line clients."""
 
 import argparse
 import io
@@ -162,6 +162,16 @@ def make_jpeg(frame, meta):
                     a,b,c,d = meta["lamp_boxes"][k:k+4]
                     draw.rectangle(box(a,b,c,d),
                                    outline=(80,220,255),width=1)
+    # Green base guide beacon overlay (when emitted in DEBUG1 JSON)
+    dbg_pre = meta.get('debug') or {}
+    grn = dbg_pre.get('grn')
+    if isinstance(grn, list) and len(grn) >= 8 and grn[0]:
+        gx0, gy0, gx1, gy1 = box(grn[4], grn[5], grn[6], grn[7])
+        gcx, gcy = point(grn[1], grn[2])
+        draw.rectangle((gx0, gy0, gx1, gy1), outline=(40, 255, 110), width=2)
+        draw.line((gcx - 8, gcy, gcx + 8, gcy), fill=(40, 255, 110), width=2)
+        draw.line((gcx, gcy - 8, gcx, gcy + 8), fill=(40, 255, 110), width=2)
+        draw.text((gx0, max(2, gy0 - 14)), f"GREEN a={int(grn[3])}", fill=(80, 255, 130))
     label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
              f"area {meta['area']}  fill {meta['fill']:.2f}\n"
              + (f"LED pair  {meta['lamp_length']:.1f}px  56mm reference"
@@ -280,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/status":
+        if self.path in ("/", "/status"):
             with self.state.condition:
                 debug = (self.state.meta or {}).get('debug', {})
             body = json.dumps({"frames": self.state.sequence,
@@ -302,25 +312,6 @@ class Handler(BaseHTTPRequestHandler):
             body = self.state.jpeg
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if self.path == "/":
-            body = (b"<!doctype html><meta charset=utf-8><title>RV1103 preview</title>"
-                    b"<style>body{margin:0;background:#202124;color:#ddd;font:14px sans-serif}"
-                    b"img{display:block;width:min(960px,100vw);height:auto;margin:auto}</style>"
-                    b"<p><button id='rotate' onclick=\"fetch('/rotate',{method:'POST'})\">Rotate 180&deg;</button> "
-                    b"<span id='status'>Connecting camera...</span></p><img id='video' src='/mjpeg'>"
-                    b"<script>setInterval(async()=>{try{let s=await(await fetch('/status')).json();"
-                    b"let stale=s.age>1||!s.running;"
-                    b"document.getElementById('video').style.opacity=stale?'0.45':'1';"
-                    b"document.getElementById('status').style.color=stale?'#ff7777':'#ddd';"
-                    b"document.getElementById('status').textContent=(stale?'STALE | ':'')+(s.error||"
-                    b"('Frames: '+s.frames+' | Last frame: '+s.age+'s ago | View rotation: '+s.display_rotation_deg+'deg | '+(s.debug.mode||'shadow')+' | '+(s.debug.control_state||'')));"
-                    b"}catch(e){}},1000);</script>")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -481,7 +472,7 @@ def main():
     parser.add_argument('--full-resolution', action='store_true',
                         help='transfer full 800x424 in viewer mode (higher board/SSH load); shadow is always full size')
     parser.add_argument('--rotation', type=int, choices=(0, 180), default=0,
-                        help='initial display rotation only (default: 0; webpage button toggles 180 degrees)')
+                        help='initial display rotation only (default: 0)')
     args = parser.parse_args()
     if args.every < 1 or args.every > 1000:
         parser.error("--every must be between 1 and 1000")
@@ -536,7 +527,7 @@ def main():
         if state.jpeg is None:
             raise RuntimeError(first_frame_failure(client, stdout.channel, args.mode, state.error))
         for label, url in addresses:
-            print(f"Preview ({label}): {url}", flush=True)
+            print(f"Diagnostics ({label}): {url}status", flush=True)
         print("First frame received. " + ("Viewer only: policy continues when this window closes."
               if args.mode == 'viewer' else "Shadow preview: Ctrl-C restores previous policy state."), flush=True)
         server.timeout = 0.5

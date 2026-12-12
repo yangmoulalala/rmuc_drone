@@ -121,6 +121,7 @@ typedef struct {
     unsigned wp_idx;
     float funnel_center_yaw_deg;
     float funnel_advance_m;
+    float funnel_backoff_s;
     float takeoff_target_z_m;
     float d_standoff_m;
     float v_strike_eff_m_s;

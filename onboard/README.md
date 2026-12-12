@@ -7,14 +7,14 @@
 | 功能 | 源码入口 |
 |---|---|
 | 控制主循环与真机薄 HAL | `drone_shadow.c` |
-| 统一自主飞控核心（真机 & 3D 仿真 100% 共享） | `autopilot_core.c/.h`、`target_eskf.c/.h` |
+| 统一自主飞控核心（真机 & 3D 仿真 100% 共享，支持弱 MTF02P 降级与基地绿灯归航） | `autopilot_core.c/.h`、`target_eskf.c/.h` |
 | 历史旧任务控制器（保留兼容回归） | `mission_control.c/.h`、`strike_estimator.c/.h` |
 | 相对位置、高度与航向保持 | `position_hold.c/.h`、`vertical_estimator.c/.h` |
-| MTF02P接收与后台采样（支持独立 X/Y 尺度与 26.5 ms 延迟） | `mtf02.c/.h`、`mtf_link.c/.h` |
+| MTF02P接收与后台采样（软辅助：支持光流/ToF 失效优雅降级与 26.5 ms 延迟） | `mtf02.c/.h`、`mtf_link.c/.h` |
 | 100 Hz飞控快照与串口线程（UART4 默认 921600，全模式常驻 `0x2F31`） | `msp.c/.h`、`fc_link.c/.h` |
 | 输出准入、交还保护与安全层（800×424 边界 + 75° 撞击改平） | `control_guard.c/.h`、`flight_safety.c/.h` |
 | 推力/角速度映射（统一 2.05 N @ 3.5 V）、视觉策略 | `flight_control.c/.h`、`thrust_map.h`、`flight_policy.c/.h`、`policy_runtime.c/.h` |
-| 后台相机采集与 NEON 单遍 RAW10 稀疏检测 | `camera_worker.c/.h`、`raw10.c/.h`、`vision.c/.h` |
+| 后台相机采集与 NEON 单遍 RAW10/NV12 稀疏检测（红/蓝灯条 + 基地绿灯） | `camera_worker.c/.h`、`raw10.c/.h`、`vision.c/.h` |
 | 相机授权、4 端点去畸变 `TargetMeasurement` 和时序权重 | `camera_model.c/.h`、`obs.c/.h`、`temporal_obs.c/.h`、`policy.h` |
 | 遥测持久记录与并行预览 | `flight_recorder.c/.h`、`viewer_ipc.c/.h`、`viewer_stream.c` |
 
@@ -54,13 +54,12 @@ SC3336默认800×424 RAW10 75.00 FPS（2×横向/3×纵向抽样，99.1%纵向�
 在WSL项目目录操作：
 
 ```sh
-python3 tools/board_ssh.py /oem/drone/status_policy.sh
-python3 tools/live_preview.py --port 8765 --every 4
+.venv/bin/python -m tools.webui --port 8770
 ```
 
-默认Viewer共享画面，浏览器访问`http://127.0.0.1:8765/`。独占shadow预览使用`--mode shadow`，退出后自动恢复原服务。
+浏览器打开 `http://127.0.0.1:8770/`，在「真机连接与预览」选择 Viewer 或 Shadow。相机和光流标定位于视频下方的「模块任务测试」。
 
-部署入口为`python3 tools/deploy_onboard.py`（自动备份回滚与哈希核对）；`fc_setup`用于独占串口检查或台架联调。
+`fc_setup`用于独占串口检查或台架联调。
 
 ## 构建与验证
 

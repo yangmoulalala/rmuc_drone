@@ -11,6 +11,7 @@ typedef struct {
     uint64_t timestamp_us;
     int timestamp_monotonic;
     unsigned sequence, dropped, number;
+    int skip_preview_nv12;
     float conversion_ms, detection_ms, processing_ms;
 } CameraResult;
 

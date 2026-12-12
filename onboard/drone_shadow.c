@@ -327,6 +327,7 @@ static int produce_camera(void *context,uint8_t *image,CameraResult *result)
                                     ? image : NULL;
         rc=vision_detect_raw10_into(data,bytes,cap->stride,VISION_WIDTH,VISION_HEIGHT,
                                     ctx->config,preview_nv12,&result->detection);
+        result->skip_preview_nv12 = (preview_nv12 == NULL || rc != 0);
         converted=monotonic_us();
         ++ctx->frame_counter;
         int released=capture_release(cap,index);
@@ -337,6 +338,7 @@ static int produce_camera(void *context,uint8_t *image,CameraResult *result)
         if(released<0)return -1;
         converted=monotonic_us();
         if(vision_detect_nv12(image,VISION_WIDTH,VISION_HEIGHT,ctx->config,&result->detection)<0)return -1;
+        result->skip_preview_nv12 = 0;
     }
     uint64_t end=monotonic_us();
     result->timestamp_us=cap->timestamp_us;result->timestamp_monotonic=cap->timestamp_monotonic;
@@ -866,6 +868,18 @@ int main(int argc, char **argv)
             fprintf(stderr,"invalid camera model; do not mix --camera-model with --fx/--fy/--cx/--cy\n");return 2;
         }
         camera_model_loaded=1;
+        target_eskf_set_camera(&ap_core.eskf, camera_model.fx, camera_model.fy,
+                               opt.target_width_m, opt.lamp_length_m);
+    } else {
+        memset(&camera_model, 0, sizeof(camera_model));
+        camera_model.width = VISION_WIDTH;
+        camera_model.height = VISION_HEIGHT;
+        camera_model.fx = opt.fx;
+        camera_model.fy = opt.fy;
+        camera_model.cx = opt.cx;
+        camera_model.cy = opt.cy;
+        target_eskf_set_camera(&ap_core.eskf, camera_model.fx, camera_model.fy,
+                               opt.target_width_m, opt.lamp_length_m);
     }
     raw10_init();
     signal(SIGINT, on_signal);
@@ -1036,12 +1050,13 @@ int main(int argc, char **argv)
             if(!control_clock_wait(&control_clock,fmaxf(opt.rc_hz,opt.policy_hz),&running))break;
             frame_started_us=monotonic_us();
             data=converted_frame;
-            /* Skip the 460 KB pixel memcpy on frames that neither viewer nor stream
-             * nor invalid-frame dump will read; detection already ran on camera thread. */
-            copied_pixels=(viewer.shared && (viewer_rx_count%(unsigned)opt.viewer_every==0)) ||
+            /* Always pass data buffer when preview/stream/dump is enabled; camera_worker_read
+             * only copies the 508 KB NV12 frame on frames where produce_camera actually converted it! */
+            copied_pixels=(viewer.shared != NULL) ||
                           opt.stream_every>0 || (opt.dump_invalid_path && !dumped_invalid);
             rc=camera_worker_read(&camera_worker,camera_result.number,
                                   copied_pixels?data:NULL,&camera_result);
+            copied_pixels = copied_pixels && !camera_result.skip_preview_nv12;
             int was_faulted=camera_fault_latched;
             new_frame=camera_progress(&camera_fault_latched,rc,monotonic_us(),&last_camera_result_us);
             if(camera_fault_latched && !was_faulted)
@@ -1242,12 +1257,22 @@ int main(int argc, char **argv)
                         monotonic_us() > camera_result.timestamp_us + 120000);
                     TargetMeasurement tmeas;
                     memset(&tmeas, 0, sizeof(tmeas));
-                    if (new_frame && cap_fresh && detection.valid && camera_geometry_valid) {
+                    if (new_frame && cap_fresh &&
+                        ((detection.valid && camera_geometry_valid) || detection.green_valid)) {
                         float gn = sqrtf(msp.rates_rad_s[0] * msp.rates_rad_s[0] +
                                          msp.rates_rad_s[1] * msp.rates_rad_s[1] +
                                          msp.rates_rad_s[2] * msp.rates_rad_s[2]);
+                        float row_y = detection.valid ? detection.cy :
+                                      (detection.green_valid ? detection.green_cy : 0.5f * (float)VISION_HEIGHT);
                         double t_exp_ms = (have_capture && camera_result.timestamp_monotonic)
-                                              ? ((double)camera_result.timestamp_us * 0.001)
+                                              ? (opt.raw10
+                                                     ? flight_camera_exposure_midpoint_ms(
+                                                           camera_result.timestamp_us,
+                                                           row_y, VISION_HEIGHT,
+                                                           CAMERA_RAW10_ROW_PERIOD_US,
+                                                           CAMERA_RAW10_EXPOSURE_LINES,
+                                                           (double)mission_now_ms)
+                                                     : ((double)camera_result.timestamp_us * 0.001))
                                               : (double)mission_now_ms;
                         camera_build_target_measurement(&camera_model, &detection,
                                                         opt.lamp_length_m, opt.target_width_m,
@@ -1265,7 +1290,7 @@ int main(int argc, char **argv)
                     ap_in.mtf_rotation_deg = opt.mtf_rotation_deg;
                     ap_in.msp = &msp;
                     ap_in.mtf = have_mtf ? &mtf_sample : NULL;
-                    ap_in.vision = tmeas.valid ? &tmeas : NULL;
+                    ap_in.vision = (tmeas.valid || tmeas.green_valid) ? &tmeas : NULL;
                     if (autopilot_core_step(&ap_core, mission_now_ms, &ap_in, &ap_out) == 0 &&
                         ap_out.rc_valid) {
                         if (have_link) fc_link_set_mission_mode(&link, 1, ap_out.fc_mode);
@@ -1732,8 +1757,8 @@ int main(int argc, char **argv)
         if(new_frame)frame_number=have_capture?camera_result.number:frame_number+1;
         if(now>started)fps=1000.0f*frame_number/(now-started);
 
-        if (new_frame && viewer.shared && copied_pixels && viewer_rx_count%(unsigned)opt.viewer_every==0) {
-            char debug[2048];
+        if (new_frame && viewer.shared && copied_pixels) {
+            char debug[2304];
             int length=snprintf(debug,sizeof(debug),
                 "{\"mode\":\"%s\",\"policy_id\":\"%s\",\"t_ms\":%llu,\"fps\":%.2f,"
                 "\"control_state\":\"%s\",\"output_enabled\":%d,\"geometry_valid\":%d,"
@@ -1749,7 +1774,8 @@ int main(int argc, char **argv)
                 "\"safety_limited\":%d,\"loss_latched\":%d,\"snapshot_active\":%d,\"snapshot_count\":%u,"
                 "\"mtf_open\":%d,\"mtf_valid\":%d,\"mtf_age_ms\":%llu,\"mtf_distance_m\":%.3f,"
                 "\"mtf_flow\":[%d,%d],\"mtf_quality\":%u,\"position_hold\":[%d,%d,%.2f,%.2f,%.2f,%.2f],"
-                "\"hold_z\":[%.2f,%.2f,%.2f],\"hold_reason\":\"%s\"}",
+                "\"hold_z\":[%.2f,%.2f,%.2f],\"hold_reason\":\"%s\","
+                "\"grn\":[%d,%.1f,%.1f,%d,%d,%d,%d,%d]}",
                 output_name,policy_identity(),(unsigned long long)(now-started),fps,control_state,
                 output_enabled,camera_geometry_valid,rc_output_active,handoff.released,
                 msp_mode_active(&msp,0),msp_mode_active(&msp,50),
@@ -1770,7 +1796,9 @@ int main(int argc, char **argv)
                 mtf_sample.flow_quality,position_hold_command,position_hold_failed,position_hold.position_north_m,
                 position_hold.position_east_m,position_hold.velocity_north_m_s,position_hold.velocity_east_m_s,
                 position_hold.height_target_m,position_hold.height_m,position_hold.vertical_speed_m_s,
-                position_hold.reason?position_hold.reason:"none");
+                position_hold.reason?position_hold.reason:"none",
+                detection.green_valid,detection.green_cx,detection.green_cy,detection.green_area,
+                detection.green_x0,detection.green_y0,detection.green_x1,detection.green_y1);
             if(length>0 && length<(int)sizeof(debug))viewer_publish(&viewer,data,frame_number,&detection,debug);
         }
         if (new_frame) ++viewer_rx_count;
@@ -1855,6 +1883,7 @@ int main(int argc, char **argv)
                     "\"ba\":[%.2f,%.2f],\"k_hat\":%.3f,\"dso\":%.2f,\"cap\":%d,"
                     "\"sig\":[%.3f,%.3f],\"imp_g\":%.2f,\"fwd_g\":%.2f,\"v_imp\":%.2f,"
                     "\"hits\":%u,\"miss\":%u,\"turt\":%u,\"test_lvl\":%u,\"vis\":[%d,%.3f,%.3f,%.2f],"
+                    "\"grn\":[%d,%.0f,%.0f],"
                     "\"rc\":[%u,%u,%u,%u],\"out\":%d}\n",
                     boot_id,(long)getpid(),(unsigned long long)(now-started),
                     autopilot_state_name(ap_core.state),
@@ -1880,6 +1909,7 @@ int main(int argc, char **argv)
                     ap_core.impact_count,ap_core.miss_count,ap_core.total_turtle_flips,
                     (unsigned)ap_core.cfg.flight_test_level,
                     detection.valid,aligned_uv[0],aligned_uv[1],z_est,
+                    detection.green_valid,detection.green_cx,detection.green_cy,
                     rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],rc_output_active);
                 if (length>0 && length<(int)sizeof(record)) {
                     flight_recorder_submit(&recorder,record);
@@ -2173,7 +2203,8 @@ int main(int argc, char **argv)
                             "mission_hits=%u\nmission_misses=%u\nmission_turtles=%u\n"
                             "mission_height_m=%.3f\nmission_battery_filtered_v=%.3f\n"
                             "d_standoff_m=%.3f\nspeed_capped_by_tw=%d\nk_hat=%.3f\n"
-                            "sigma_lat_m=%.4f\nsigma_z_m=%.4f\nflight_test_level=%s\n",
+                            "sigma_lat_m=%.4f\nsigma_z_m=%.4f\nflight_test_level=%s\n"
+                            "green_valid=%d\ngreen_px=%.1f,%.1f\ngreen_area=%d\n",
                             autopilot_state_name(ap_core.state),
                             ap_core.reason ? ap_core.reason : "none",
                             (unsigned)ap_out.fc_mode, (unsigned)msp.mission_fc_flags,
@@ -2183,7 +2214,8 @@ int main(int argc, char **argv)
                             ap_core.eskf.z_arena_m, ap_core.battery_filtered_v,
                             ap_out.d_standoff_m, ap_out.speed_capped_by_tw, ap_out.k_hat,
                             ap_out.sigma_lat_m, ap_out.sigma_z_m,
-                            autopilot_flight_test_level_name(ap_core.cfg.flight_test_level));
+                            autopilot_flight_test_level_name(ap_core.cfg.flight_test_level),
+                            detection.green_valid, detection.green_cx, detection.green_cy, detection.green_area);
                 }
                 fprintf(health,"hold_diag_hz=%.1f\nflight_log_path=%s\nflight_log_bytes=%u\n"
                         "position_hold_flow_delay_ms=%u\nposition_hold_flow_pair_rejected=%u\n"
