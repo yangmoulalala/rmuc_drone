@@ -835,6 +835,51 @@ static void test_anchored_lost_vision_research_and_calm_retreat(void)
     assert(autopilot_core_step(&ap, 4300, &in, &out) == 0);
     assert(ap.state == AP_LONG_RANGE_FUNNEL);
 
+    /* 2. Flight-0029 Strike #22 over-the-top high-miss regression:
+     *    In AP_TERMINAL_BALLISTIC at v_fwd = 2.1 m/s, rel_z = -0.02 m (2 cm high), vz = +0.08 m/s,
+     *    the controller MUST actively push DOWN (thrust < 0.94*mg, zero phantom +0.20*v_h^2 upward
+     *    feedforward) AND MUST NOT command an aggressive -14 deg nose-up flare (pitch rate >= -0.25)! */
+    {
+        AutopilotCore ap2;
+        autopilot_core_reset(&ap2, &cfg);
+        assert(autopilot_core_step(&ap2, 1000, &in, &out) == 0);
+        ap2.state = AP_TERMINAL_BALLISTIC;
+        ap2.state_entered_ms = 2000;
+        ap2.ballistic_fwd_speed_m_s = 1.45f;
+        ap2.ballistic_hold_yaw_deg = 0.0f;
+        ap2.eskf.calib_done = 1;
+        ap2.eskf.target_locked = 1;
+        ap2.eskf.target_anchored = 1;
+        ap2.eskf.last_vis_ms = 2000;
+        ap2.eskf.last_tof_ms = 2000;
+        ap2.eskf.delayed_thrust_n = mg;
+        ap2.eskf.thrust_q_count = 0;
+        ap2.last_step_ms = 2006;
+        ap2.eskf.armor_yaw_rad = 3.14159265f;
+        ap2.eskf.x[9] = 3.14159265f;
+        ap2.eskf.x[0] = 0.25f;
+        ap2.eskf.x[1] = 0.0f;
+        ap2.eskf.x[2] = -0.02f; /* 2 cm ABOVE armor center */
+        ap2.eskf.x[3] = 2.10f;  /* overshot speed */
+        ap2.eskf.x[5] = 0.08f;  /* still climbing */
+        ap2.eskf.vz_m_s = 0.08f;
+        ap2.eskf.z_arena_m = 1.10f;
+        ap2.eskf.h_agl_m = 1.10f;
+        ap2.eskf.prev_raw_tof_m = 1.098f;
+        ap2.eskf.has_prev_raw_tof = 1;
+        ap2.eskf.tof_initialized = 1;
+        ap2.eskf.tof_valid = 1;
+        ap2.eskf.flow_valid = 1;
+        msp.pitch_deg = -4.5f;
+        mtf.distance_mm = 1105; /* climbing consistent with +0.08 m/s */
+        mtf.flow_rate_y_rad_s = -2.10f / 1.10f;
+        mtf.range_received_ms = 2020;
+        mtf.received_ms = 2020;
+        assert(autopilot_core_step(&ap2, 2020, &in, &out) == 0);
+        assert(out.thrust_n < 0.94f * mg); /* actively pushes DOWN instead of climbing! */
+        assert(out.action[2] > -0.15f);    /* already at -4.5 deg nose-up: MUST NOT flare to -14 deg! */
+    }
+
     puts("test_anchored_lost_vision_research_and_calm_retreat PASS");
 }
 

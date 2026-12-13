@@ -1278,34 +1278,32 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
         /* Decoupled strike guidance:
          *  - Forward speed tracks user-configured v_strike_eff_m_s cleanly with speed-scaled
-         *    accel cap (prevents 1.2 m/s strike from slamming +19 deg pitch & overshooting to 2.1 m/s!)
+         *    accel cap and 70 ms pitch-to-velocity lead (matches real optical-flow & pitch lag
+         *    so a 1.45 m/s strike levels near target speed instead of overshooting to 2.2 m/s!).
          *  - Lateral accel depends ONLY on ESKF lat_left & v_left (ZERO yaw-lag coupling!)
-         *  - Vertical accel drives rel_z -> -0.015 m with ducted-whoop translational lift-loss
-         *    feedforward + continuous vertical trim adaptation so forward flight never droops under armor! */
+         *  - Vertical accel drives rel_z -> 0.00 m (dead center) with ZERO phantom upward
+         *    v_h^2 feedforward (real whoops gain translational lift in forward flight; closed-loop
+         *    vz PD + hover_az_trim handles both real lift gain and simulated droop cleanly). */
         float tgo = r_fwd / fmaxf(0.90f, ap->v_strike_eff_m_s);
         float v_cmd_fwd = ap->v_strike_eff_m_s + 0.02f;
-        /* 45 ms pitch-to-velocity inertial lead compensates real optical-flow & pitch-leveling lag
-         * so a 1.45 m/s strike levels out near target speed instead of rocketing to 2.33 m/s! */
         float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
-        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.045f;
+        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.070f;
         float max_af = clipf(1.9f * ap->v_strike_eff_m_s, 2.3f, 5.2f);
-        float af_atk = clipf(4.6f * (v_cmd_fwd - v_fwd_pred), -3.6f, max_af);
+        float af_atk = clipf(4.6f * (v_cmd_fwd - v_fwd_pred), -2.4f, max_af);
         float vl_cmd = clipf(lat_left / fmaxf(0.24f, tgo) + 1.8f * lat_left, -1.2f, 1.2f);
         float al_atk = clipf(4.8f * (vl_cmd - v_left), -4.5f, 4.5f);
-        float z_goal = rel_z + 0.010f;
-        float vz_cmd = clipf(z_goal / fmaxf(0.26f, tgo) + 1.8f * z_goal, -0.80f, 0.95f);
+        float z_goal = rel_z;
+        float vz_cmd = clipf(z_goal / fmaxf(0.26f, tgo) + 1.8f * z_goal, -0.85f, 0.90f);
         float vz_err = vz_cmd - v_z;
-        float v_h_sq = v_fwd * v_fwd + v_left * v_left;
-        float az_aero_ff = clipf(0.20f * v_h_sq, 0.0f, 1.2f);
         if (ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
-            float cand = clipf(ap->hover_az_trim + 2.8f * vz_err * dt_s, -2.2f, 3.8f);
-            float p_term = 5.6f * vz_err + az_aero_ff;
+            float cand = clipf(ap->hover_az_trim + 2.0f * vz_err * dt_s, -2.2f, 2.8f);
+            float p_term = 5.6f * vz_err;
             if ((p_term + cand <= 7.0f || vz_err < 0.0f) &&
-                (p_term + cand >= -3.2f || vz_err > 0.0f)) {
+                (p_term + cand >= -3.8f || vz_err > 0.0f)) {
                 ap->hover_az_trim = cand;
             }
         }
-        float az_L = clipf(5.6f * vz_err + ap->hover_az_trim + az_aero_ff, -3.2f, 7.2f);
+        float az_L = clipf(5.6f * vz_err + ap->hover_az_trim, -3.8f, 7.0f);
 
         float ax_u = -cosf(ap->eskf.armor_yaw_rad), ay_u = -sinf(ap->eskf.armor_yaw_rad);
         float lx_u = -ay_u, ly_u = ax_u;
@@ -1361,26 +1359,25 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         }
 
         /* Pure inertial ESKF ballistic punch: immune to < 0.35 m visual dropouts/blur!
-         * Match AP_COMMIT_STRIKE vertical authority + duct lift-loss feedforward so throttle
-         * never dips on handoff and altitude tracks armor center cleanly through impact. */
+         *  - Cap negative braking accel at -0.85 m/s^2 (~-5 deg max nose-up) so a fast terminal
+         *    pass NEVER flares nose-up to -14 deg and balloons aerodynamically over the armor!
+         *  - Aim dead center (rel_z -> 0) with zero phantom upward v_h^2 feedforward. */
         float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
-        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.045f;
+        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.070f;
         float max_af = clipf(1.9f * ap->ballistic_fwd_speed_m_s, 2.3f, 5.2f);
-        float af_atk = clipf(4.6f * ((ap->ballistic_fwd_speed_m_s + 0.02f) - v_fwd_pred), -3.6f, max_af);
+        float af_atk = clipf(4.6f * ((ap->ballistic_fwd_speed_m_s + 0.02f) - v_fwd_pred), -0.85f, max_af);
         float al_atk = clipf(4.5f * (lat_left * 3.2f - v_left), -3.8f, 3.8f);
-        float vz_cmd = clipf((rel_z + 0.010f) * 3.6f, -0.80f, 0.95f);
+        float vz_cmd = clipf(rel_z * 3.6f, -0.85f, 0.90f);
         float vz_err = vz_cmd - v_z;
-        float v_h_sq = v_fwd * v_fwd + v_left * v_left;
-        float az_aero_ff = clipf(0.20f * v_h_sq, 0.0f, 1.2f);
         if (ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
-            float cand = clipf(ap->hover_az_trim + 2.8f * vz_err * dt_s, -2.2f, 3.8f);
-            float p_term = 5.6f * vz_err + az_aero_ff;
+            float cand = clipf(ap->hover_az_trim + 2.0f * vz_err * dt_s, -2.2f, 2.8f);
+            float p_term = 5.6f * vz_err;
             if ((p_term + cand <= 7.0f || vz_err < 0.0f) &&
-                (p_term + cand >= -3.2f || vz_err > 0.0f)) {
+                (p_term + cand >= -3.8f || vz_err > 0.0f)) {
                 ap->hover_az_trim = cand;
             }
         }
-        float az_L = clipf(5.6f * vz_err + ap->hover_az_trim + az_aero_ff, -3.0f, 7.2f);
+        float az_L = clipf(5.6f * vz_err + ap->hover_az_trim, -3.8f, 7.0f);
 
         float ax_u = -cosf(ap->eskf.armor_yaw_rad), ay_u = -sinf(ap->eskf.armor_yaw_rad);
         float lx_u = -ay_u, ly_u = ax_u;
