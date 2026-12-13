@@ -1,6 +1,6 @@
 # 项目协作约定
 
-先读 [README.md](README.md)、[机载说明](onboard/README.md) 和 [工具说明](tools/README.md)。
+先读 [README.md](README.md)、[机载说明](onboard/README.md)、[工具说明](tools/README.md) 和 [试飞 Bug 日记](docs/flight-bug-journal.md)。
 
 ## 机载硬件与统一架构
 
@@ -59,5 +59,12 @@
 如果经过检查确认无需更新文档，可以不修改文档，但应在最终报告中说明。
 
 核心要求：文档应当反映当前真实实现，而不是记录一个已经过时的设计。
+
+### Flight Bug Journal — 试飞 Bug 日记维护约定
+
+`docs/flight-bug-journal.md` 记录真机试飞过程中发现的经典 Bug、根因链、回归测试与设计红线：
+
+- 分析新的真机试飞异常前，必须先查阅 [docs/flight-bug-journal.md](docs/flight-bug-journal.md)，核对是否命中历史根因或违反既有设计红线。
+- 每次通过真机试飞日志定位并修复新 Bug 后，**必须同步在 [docs/flight-bug-journal.md](docs/flight-bug-journal.md) 按模板追加记录**（写清日期、日志来源、现象、根因、修改文件、回归测试与设计红线）。
 
 回答先说结论

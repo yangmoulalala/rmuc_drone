@@ -605,6 +605,96 @@ static void test_anchored_lost_vision_research_and_calm_retreat(void)
     puts("test_anchored_lost_vision_research_and_calm_retreat PASS");
 }
 
+static void test_impact_arrest_falling_lift_and_fast_green_cruise(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.25f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 850;
+    mtf.valid = 1; mtf.flow_quality = 90;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+    const float mg = HARDWARE_MASS_KG * 9.81f;
+
+    /* 1. Hit-9 regression: pitched-back -41 deg AWAY from Base while falling at vz=-0.75 m/s
+     *    MUST preserve arrest thrust >= 1.05*mg (never starve down to 0.75 N free-fall!). */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_IMPACT_ARREST;
+        ap.state_entered_ms = 2000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.z_arena_m = 0.85f;
+        ap.eskf.h_agl_m = 0.85f;
+        ap.eskf.tof_initialized = 1;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.last_tof_ms = 2180;
+        ap.eskf.prev_raw_tof_m = 0.86f;
+        ap.eskf.has_prev_raw_tof = 1;
+        ap.eskf.vz_m_s = -0.75f;
+        ap.eskf.x[5] = -0.75f;
+        msp.roll_deg = -15.0f;
+        msp.pitch_deg = -41.0f; /* nose-up away from Base (into_base < 0) */
+        msp.last_mission_ms = 2200;
+        mtf.range_received_ms = 2200;
+        mtf.received_ms = 2200;
+        assert(autopilot_core_step(&ap, 2200, &in, &out) == 0);
+        assert(out.thrust_n >= 1.05f * mg);
+    }
+
+    /* 2. Far-range green homing cruises smoothly with zero far-range yaw_weave wagging
+     *    and commands forward pitch above 2.05 m/s old cap when cruise_speed_m_s = 2.60. */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        cfg.cruise_speed_m_s = 2.60f;
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_LONG_RANGE_FUNNEL;
+        ap.state_entered_ms = 2000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.green_locked = 1;
+        ap.eskf.green_streak = 10;
+        ap.eskf.last_green_ms = 2785;
+        ap.eskf.green_ray_w[0] = 1.0f;
+        ap.eskf.green_ray_w[1] = 0.0f;
+        ap.eskf.green_ray_w[2] = 0.02f;
+        ap.eskf.green_yaw_rad = 0.0f;
+        ap.eskf.green_area_px = 280.0f;
+        ap.eskf.z_arena_m = 1.05f;
+        ap.eskf.h_agl_m = 1.05f;
+        ap.eskf.tof_initialized = 1;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.x[3] = 2.05f; /* already at old 2.05 m/s cap -> must STILL pitch forward toward 2.60! */
+        msp.roll_deg = 0.0f;
+        msp.pitch_deg = 0.0f;
+        msp.yaw_deg = 0.0f;
+        msp.last_mission_ms = 2785; /* sin(1.8 * 0.785) ~ 1.0 -> would have wagged yaw under old code */
+        mtf.distance_mm = 1050;
+        mtf.range_received_ms = 2785;
+        mtf.received_ms = 2785;
+        mtf.flow_rate_y_rad_s = -2.05f / 1.05f;
+        assert(autopilot_core_step(&ap, 2785, &in, &out) == 0);
+        assert(out.action[2] > 0.04f);        /* accelerates beyond old 2.05 m/s cap */
+        assert(fabsf(out.action[3]) < 0.02f); /* zero far-range yaw weave */
+    }
+
+    puts("test_impact_arrest_falling_lift_and_fast_green_cruise PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -613,5 +703,6 @@ int main(void)
     test_escape_arrest_and_retreat_handoff();
     test_real_flight_impact_damping_and_speed_lead();
     test_anchored_lost_vision_research_and_calm_retreat();
+    test_impact_arrest_falling_lift_and_fast_green_cruise();
     return 0;
 }

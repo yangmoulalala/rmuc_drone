@@ -59,6 +59,8 @@ typedef struct {
     uint64_t last_tof_ms;
     int tof_valid;
     unsigned terrain_step_count;
+    unsigned terrain_ascent_streak;
+    float terrain_ascent_accum_m;
 
     /* Cross-arena ego position in Launch-Local FLU */
     float ego_pos[3];
@@ -96,9 +98,12 @@ typedef struct {
     float green_ray_w[3];       /* Unit sightline in Launch-Local FLU */
     float green_yaw_rad;        /* Launch-Local FLU bearing angle atan2(ry, rx) */
     float green_elev_rad;       /* Launch-Local elevation angle asin(rz) */
-    float green_yaw_rate_rad_s; /* 120 ms LPF bearing rate for scale-free PN lateral damping */
-    float green_elev_rate;      /* 120 ms LPF dr_w_z/dt for scale-free elevation vertical damping */
+    float green_yaw_rate_rad_s; /* 140 ms LPF bearing rate for scale-free PN lateral damping */
+    float green_elev_rate;      /* 140 ms LPF dr_w_z/dt for scale-free elevation vertical damping */
     float green_area_px;
+    float green_cand_ray_w[3];  /* Pending competing green cluster for multi-frame continuity switch */
+    unsigned green_cand_streak;
+    uint64_t green_cand_ms;
 
     /* 45 ms delayed thrust & ~35 ms delayed horizontal tilt FIFOs for causal prediction */
     EskfThrustSlot thrust_q[ESKF_CMD_QUEUE_LEN];

@@ -910,6 +910,226 @@ static void test_orthogonal_4pt_roll_tilt_and_altitude_anchor(void)
            err_roll * 1000.0f, e_far.x[0], e_near.x[0], e_alt.x[2]);
 }
 
+static void test_post_impact_descent_no_terrain_ratchet_and_low_agl_recovery(void)
+{
+    /* 1. Reproduce real Hit-4 runaway terrain ratchet (drone-flight.jsonl t=64.42..65.81s):
+     *    414 ms after impact, dynamics over-predict thrust (T=1.20 N -> positive predicted vz),
+     *    while the real drone is descending at -0.90 m/s (ToF drops 18 mm/20ms from 0.85 -> 0.31 m).
+     *    terrain_z_m MUST NOT ratchet upward; z_arena_m and vz_m_s MUST track the real descent! */
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 0.033f, 1.05f);
+    e.calib_done = 1;
+    e.z_arena_m = 0.86f;
+    e.h_agl_m = 0.85f;
+    e.terrain_z_m = 0.01f;
+    e.prev_raw_tof_m = 0.85f;
+    e.has_prev_raw_tof = 1;
+    e.tof_initialized = 1;
+    e.tof_valid = 1;
+    e.last_tof_ms = 64815;
+    e.last_ms = 64815;
+    e.last_impact_ms = 64421;
+    e.target_locked = 1;
+    e.target_anchored = 1;
+    e.x[0] = 0.30f; e.x[1] = 0.0f; e.x[2] = 0.19f;
+    e.x[3] = -0.60f; e.x[4] = 0.40f; e.x[5] = 0.05f;
+    e.vz_m_s = 0.05f;
+    e.ego_pos[0] = 21.5f;
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.roll_deg = 4.0f;
+    msp.pitch_deg = -10.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1;
+    mtf.range_quality = 100;
+
+    float true_h = 0.85f;
+    for (int k = 1; k <= 30; ++k) {
+        uint64_t ms = 64815 + (uint64_t)(k * 20);
+        true_h -= 0.018f; /* -0.90 m/s real descent */
+        mtf.distance_mm = (int32_t)lroundf((true_h / (cosf(4.0f * 0.0174533f) * cosf(-10.0f * 0.0174533f))) * 1000.0f);
+        mtf.range_received_ms = ms;
+        /* Over-optimistic model thrust (> mg) that previously drove vz > 0 and triggered the ratchet */
+        target_eskf_push_thrust(&e, 1.18f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e.terrain_z_m < 0.05f);
+    assert(fabsf(e.z_arena_m - true_h) < 0.12f);
+    assert(e.vz_m_s < -0.45f);
+
+    /* 2. Low-AGL terrain desync recovery: if airborne off-pad with raw_h=0.04 m and corrupted
+     *    terrain_z_m=1.07 m, terrain_z_m MUST decay rapidly instead of deadlocking on the floor! */
+    TargetEskf e_low;
+    target_eskf_init(&e_low, 0.0f, 0.033f, 1.05f);
+    e_low.calib_done = 1;
+    e_low.z_arena_m = 1.11f;
+    e_low.h_agl_m = 0.04f;
+    e_low.terrain_z_m = 1.07f;
+    e_low.prev_raw_tof_m = 0.04f;
+    e_low.has_prev_raw_tof = 1;
+    e_low.tof_initialized = 1;
+    e_low.tof_valid = 1;
+    e_low.last_tof_ms = 66000;
+    e_low.ego_pos[0] = 21.0f;
+    msp.roll_deg = 0.0f;
+    msp.pitch_deg = 0.0f;
+    mtf.distance_mm = 40;
+    for (int k = 1; k <= 25; ++k) {
+        uint64_t ms = 66000 + (uint64_t)(k * 20);
+        mtf.range_received_ms = ms;
+        target_eskf_push_thrust(&e_low, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e_low, ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e_low.terrain_z_m < 0.02f);
+    assert(e_low.z_arena_m < 0.12f);
+
+    /* 3. Elevated launch pad (Pad 2 at 1.672 m) liftoff at raw_h=0.10 m on pad MUST preserve terrain_z_m! */
+    TargetEskf e_pad;
+    target_eskf_init(&e_pad, 0.0f, 1.672f, 1.06f);
+    e_pad.calib_done = 1;
+    e_pad.z_arena_m = 1.772f;
+    e_pad.h_agl_m = 0.10f;
+    e_pad.terrain_z_m = 1.672f;
+    e_pad.prev_raw_tof_m = 0.10f;
+    e_pad.has_prev_raw_tof = 1;
+    e_pad.tof_initialized = 1;
+    e_pad.tof_valid = 1;
+    e_pad.last_tof_ms = 1000;
+    mtf.distance_mm = 100;
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t ms = 1000 + (uint64_t)(k * 20);
+        mtf.range_received_ms = ms;
+        target_eskf_push_thrust(&e_pad, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e_pad, ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e_pad.terrain_z_m > 1.60f);
+
+    printf("test_post_impact_descent_no_terrain_ratchet_and_low_agl_recovery PASS "
+           "(tz=%.3f z=%.3f vz=%.2f low_tz=%.3f pad_tz=%.3f)\n",
+           e.terrain_z_m, e.z_arena_m, e.vz_m_s, e_low.terrain_z_m, e_pad.terrain_z_m);
+}
+
+static void test_green_continuity_and_tof_step_off_vz_safety(void)
+{
+    /* 1. Competing green beacon ping-pong immunity (Bug #006):
+     *    Lock onto a straight-ahead green beacon, then inject intermittent +14 deg and -20 deg
+     *    outlier spikes (mimicking 100..586 px jumps in drone-flight.jsonl t=49..55s).
+     *    green_yaw_rad MUST remain locked near 0 and green_yaw_rate_rad_s MUST stay quiet (< 0.15 rad/s)!
+     *    Then feed 6 consistent frames at +15 deg -> MUST cleanly switch with zero rate spike! */
+    TargetEskf eg;
+    target_eskf_init(&eg, 0.0f, 0.033f, 1.05f);
+    eg.calib_done = 1;
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+
+    TargetMeasurement mg_main = {0};
+    mg_main.green_valid = 1;
+    mg_main.green_norm[0] = 0.0f;
+    mg_main.green_norm[1] = 0.0f;
+    mg_main.green_area_px = 180.0f;
+
+    TargetMeasurement mg_spike = mg_main;
+    mg_spike.green_norm[0] = 0.28f; /* ~15.6 deg right jump */
+
+    uint64_t ms = 1000;
+    for (int k = 0; k < 5; ++k) {
+        ms += 14;
+        target_eskf_update_vision(&eg, ms, &msp, &mg_main);
+    }
+    assert(eg.green_locked == 1);
+    assert(fabsf(eg.green_yaw_rad) < 0.03f);
+
+    /* Alternate main + 1..2 frame outlier spikes */
+    for (int k = 0; k < 20; ++k) {
+        ms += 14;
+        const TargetMeasurement *m = (k % 3 == 1) ? &mg_spike : &mg_main;
+        target_eskf_update_vision(&eg, ms, &msp, m);
+        assert(fabsf(eg.green_yaw_rad) < 0.05f);
+        assert(fabsf(eg.green_yaw_rate_rad_s) < 0.15f);
+    }
+
+    /* Now persist new cluster for 6 frames -> must switch cleanly without a rate spike */
+    for (int k = 0; k < 6; ++k) {
+        ms += 14;
+        target_eskf_update_vision(&eg, ms, &msp, &mg_spike);
+    }
+    assert(eg.green_yaw_rad < -0.18f); /* camera +X is body right = -Y FLU -> negative yaw */
+    assert(fabsf(eg.green_yaw_rate_rad_s) < 0.10f);
+
+    /* 2. Hit 9 / Hit 10 ToF plinth step-off while descending (Bug #007):
+     *    Drone falls over target stand at roll=20.1 deg (tof 729 -> 294 -> 301 -> 335 mm,
+     *    raw_h=0.276 < 0.28 m pulling z_arena_m down), then steps back over open floor while
+     *    STILL descending at -2.0 m/s (tof 569 -> 520 -> 479 -> 440 -> 403 -> 364 -> 323 mm).
+     *    vz_m_s MUST stay strictly negative (< -0.50 m/s) — NEVER pump to +0.93/+1.83 m/s! */
+    TargetEskf ef;
+    target_eskf_init(&ef, 0.0f, 0.033f, 1.05f);
+    ef.calib_done = 1;
+    ef.z_arena_m = 0.70f;
+    ef.h_agl_m = 0.70f;
+    ef.terrain_z_m = 0.0f;
+    ef.prev_raw_tof_m = 0.70f;
+    ef.has_prev_raw_tof = 1;
+    ef.tof_initialized = 1;
+    ef.tof_valid = 1;
+    ef.last_tof_ms = 93430;
+    ef.last_ms = 93430;
+    ef.last_impact_ms = 92945;
+    ef.target_locked = 1;
+    ef.target_anchored = 1;
+    ef.vz_m_s = -1.55f;
+    ef.x[5] = -1.55f;
+    ef.ego_pos[0] = 18.4f;
+    msp.roll_deg = 20.1f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1;
+    mtf.range_quality = 100;
+    const int32_t seq_mm[] = {294, 301, 335, 569, 520, 479, 440, 403, 364, 323};
+    uint64_t t_ms = 93430;
+    float max_vz_after_step = -10.0f;
+    for (int i = 0; i < (int)(sizeof(seq_mm) / sizeof(seq_mm[0])); ++i) {
+        t_ms += 20;
+        if (i >= 3) msp.roll_deg = 10.0f;
+        mtf.distance_mm = seq_mm[i];
+        mtf.range_received_ms = t_ms;
+        target_eskf_push_thrust(&ef, 1.55f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&ef, t_ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+        if (i >= 3 && ef.vz_m_s > max_vz_after_step) max_vz_after_step = ef.vz_m_s;
+    }
+    assert(max_vz_after_step < -0.50f);
+    assert(ef.vz_m_s < -0.80f);
+    assert(fabsf(ef.z_arena_m - 0.318f) < 0.05f);
+
+    /* 3. Continuous-fusion sign-consistency guard: z_arena_m starts 0.30 m below raw_h
+     *    while raw ToF descends at -1.5 m/s -> vz_m_s MUST NOT flip positive! */
+    TargetEskf ec = ef;
+    msp.roll_deg = 0.0f;
+    ec.z_arena_m = 0.25f;
+    ec.terrain_z_m = 0.0f;
+    ec.prev_raw_tof_m = 0.58f;
+    ec.vz_m_s = -1.20f;
+    ec.x[5] = -1.20f;
+    ec.last_tof_ms = 95000;
+    ec.last_ms = 95000;
+    for (int k = 1; k <= 6; ++k) {
+        uint64_t ms_k = 95000 + (uint64_t)(k * 20);
+        mtf.distance_mm = 580 - k * 30; /* -1.5 m/s real descent */
+        mtf.range_received_ms = ms_k;
+        target_eskf_push_thrust(&ec, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&ec, ms_k, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+        assert(ec.vz_m_s < -0.80f);
+    }
+    assert(fabsf(ec.z_arena_m - 0.400f) < 0.06f);
+
+    printf("test_green_continuity_and_tof_step_off_vz_safety PASS "
+           "(gyaw=%.3f grate=%.3f max_vz=%.2f end_vz=%.2f z=%.3f cont_vz=%.2f)\n",
+           eg.green_yaw_rad, eg.green_yaw_rate_rad_s, max_vz_after_step, ef.vz_m_s, ef.z_arena_m, ec.vz_m_s);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -923,5 +1143,7 @@ int main(void)
     test_ahrs_bias_learning_and_close_yaw_relaxation();
     test_10state_armor_yaw_multi_hit_drift_and_bloom_immunity();
     test_orthogonal_4pt_roll_tilt_and_altitude_anchor();
+    test_post_impact_descent_no_terrain_ratchet_and_low_agl_recovery();
+    test_green_continuity_and_tof_step_off_vz_safety();
     return 0;
 }

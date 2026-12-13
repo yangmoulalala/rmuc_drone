@@ -11,7 +11,7 @@
 | `cfg/` | 硬件几何、仿真配置与真机/仿真统一运行参数（`runtime-params.json`） | [配置说明](cfg/README.md) |
 | `sim/` | RMUC 2027 STEP 场馆 BVH、GPU 畸变相机渲染与 3D 闭环仿真 | [仿真说明](docs/rmuc2027-sim.md) |
 | `tools/` | 统一 WebUI（真机操作台 + 3D 仿真 + 统一参数）、压测套件与日志回放 | [工具说明](tools/README.md) |
-| `docs/` | 硬件标定、视觉检测与 3D 仿真专题文档 | [标定](docs/hardware-calibration.md) · [视觉](docs/vision.md) |
+| `docs/` | 硬件标定、视觉检测、3D 仿真专题文档与真机试飞 Bug 日记 | [标定](docs/hardware-calibration.md) · [视觉](docs/vision.md) · [试飞 Bug 日记](docs/flight-bug-journal.md) |
 | `refer/` / `work/` | 场地 STEP 模型与数据手册（`refer/`）；本地日志、标定归档与构建缓存（`work/`，Git 忽略） | — |
 
 协作与工程约束见 [AGENTS.md](AGENTS.md)，后续待办见 [TODO](TODO)。

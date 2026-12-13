@@ -325,9 +325,14 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
      * position_hold.c). In strike/ballistic/retreat, use realistic real-whoop drag (0.12 / 0.20)
      * so 1.45 m/s strikes do NOT overshoot to 2.4 m/s (3x kinetic energy -> violent bounce/flip). */
     const int strike_regime = (ap->state == AP_COMMIT_STRIKE || ap->state == AP_TERMINAL_BALLISTIC);
-    const float c1_h_ff = hover_regime ? 0.0f
-                          : (strike_regime ? 0.12f
-                             : ((ap->state == AP_RETREAT_RESET) ? 0.20f : 0.80f));
+    const int funnel_cruise = (ap->state == AP_LONG_RANGE_FUNNEL &&
+                               !ap->eskf.target_anchored &&
+                               (ap->eskf.green_locked || ap->eskf.target_locked) &&
+                               ap->battery_filtered_v >= 2.95f);
+    const float c1_h_ff = funnel_cruise ? 0.20f
+                          : (hover_regime ? 0.0f
+                             : (strike_regime ? 0.12f
+                                : ((ap->state == AP_RETREAT_RESET) ? 0.20f : 0.80f)));
     const float c1_z_ff = 0.80f;
     float rel_yaw_rad = -wrap_deg(msp->yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD;
     float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
@@ -854,7 +859,10 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             float ux = (r_xy > 1e-3f) ? (ap->eskf.x[0] / r_xy) : 1.0f;
             float uy = (r_xy > 1e-3f) ? (ap->eskf.x[1] / r_xy) : 0.0f;
             float rem = fmaxf(0.0f, r_xy - ap->d_standoff_m);
-            float spd = clipf(1.25f * rem, 0.45f, fminf(2.20f, ap->cfg.cruise_speed_m_s * 0.85f));
+            float v_vis_cap = (ap->battery_filtered_v >= 2.95f)
+                                  ? clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f)
+                                  : fminf(2.05f, ap->cfg.cruise_speed_m_s * 0.80f);
+            float spd = clipf(1.25f * rem, 0.45f, v_vis_cap);
             float vx_des = spd * ux;
             float vy_des = spd * uy;
             /* In far range (> 4.2 m) or noisy 2-pt point-pair mode, track smooth arena altitude
@@ -903,12 +911,27 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             } else if (ap->eskf.green_area_px > 3200.0f) {
                 spd_home = -0.65f;
                 yaw_weave = 22.0f * sinf(2.4f * t_s);
-            } else if (ap->eskf.green_area_px < 900.0f) {
-                float slow = clipf(1.0f - (ap->eskf.green_area_px - 260.0f) / 700.0f, 0.35f, 1.0f);
-                float v_cap = fminf(2.05f, ap->cfg.cruise_speed_m_s * 0.80f);
+            } else if (ap->eskf.green_area_px < 950.0f) {
+                float slow = clipf(1.0f - (ap->eskf.green_area_px - 360.0f) / 650.0f, 0.35f, 1.0f);
+                float v_cap = clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f);
+                /* Voltage-aware cruise cap: fly at full cruise speed on healthy 1S packs (>= 3.05 V),
+                 * while gracefully backing off under heavy 1S sag (< 3.00 V) so forward tilt never
+                 * pushes a high-R_int cell into the 2.60 V thrust-starvation knee! */
+                if (ap->battery_filtered_v < 3.00f) {
+                    float sag_frac = clipf((3.00f - ap->battery_filtered_v) / 0.35f, 0.0f, 1.0f);
+                    v_cap = fminf(v_cap, 2.15f - 0.65f * sag_frac);
+                }
+                if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f &&
+                    ap->eskf.z_arena_m < z_aim - 0.14f && ap->battery_filtered_v < 2.82f) {
+                    v_cap = fminf(v_cap, 1.05f);
+                }
                 spd_home = v_cap * slow;
+                /* Keep nose smoothly locked on the filtered green ray at far range (zero
+                 * constant +-7 deg wagging); only weave gently once closer (area > 300 px)
+                 * so a side-offset Base green beacon sweeps the armor cleanly into FOV. */
                 float weave_scale = (ap->battery_filtered_v < 2.82f) ? 0.45f : 1.0f;
-                yaw_weave = weave_scale * (7.0f + 13.0f * (1.0f - slow)) * sinf(2.0f * t_s);
+                float close_frac = clipf((ap->eskf.green_area_px - 300.0f) / 400.0f, 0.0f, 1.0f);
+                yaw_weave = weave_scale * 16.0f * close_frac * sinf(2.0f * t_s);
             } else {
                 spd_home = 0.0f;
                 yaw_weave = 26.0f * sinf(2.4f * t_s);
@@ -1063,7 +1086,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         /* Stronger forward braking when entering standoff hot (prevents overshooting
          * past d_standoff into the < 0.45 m armor blind zone), and symmetric stronger
          * positive braking when arriving with residual backward retreat speed! */
-        float af_min = (e_fwd < 0.45f && v_fwd > 0.65f) ? -3.80f : -2.20f;
+        float af_min = (e_fwd < 0.75f && v_fwd > 0.85f) || (e_fwd < 0.45f && v_fwd > 0.65f)
+                           ? -3.80f : -2.20f;
         float af_max = (e_fwd > -0.35f && v_fwd < -0.50f) ? 3.20f : 2.20f;
         float af_atk = clipf(2.40f * (vf_des - v_fwd), af_min, af_max);
         /* Keep post-impact lateral drift tightly inside the +-0.50 m safe corridor */
@@ -1403,9 +1427,16 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
              * severe tilt/into-Base danger): prevents 1.7 N horizontal flings WITHOUT starving
              * roll/pitch motor authority or dropping into 0.37 N free-fall! */
             float f_danger_cap = (0.72f - 0.14f * d_tilt) * mg / k_hat;
-            if ((v_z < -0.80f && cos_tilt >= 0.55f) ||
-                (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.42f && cos_tilt >= 0.72f && into_base < 0.25f)) {
-                f_danger_cap = fmaxf(f_danger_cap, 0.90f * mg / k_hat);
+            if (v_z < -0.45f && cos_tilt >= 0.50f && into_base < 0.45f) {
+                /* Actively falling while upright enough to generate real vertical lift and not
+                 * pointing straight into the Base: protect vertical arrest authority instead of
+                 * starving thrust into a -5 m/s^2 free-fall! */
+                float fall_frac = clipf((-v_z - 0.45f) / 0.85f, 0.0f, 1.0f);
+                float fall_floor = (0.98f + 0.34f * fall_frac) * mg / k_hat;
+                f_danger_cap = fmaxf(f_danger_cap, fall_floor);
+            }
+            if (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.50f && cos_tilt >= 0.62f && into_base < 0.30f) {
+                f_danger_cap = fmaxf(f_danger_cap, 1.25f * mg / k_hat);
             }
             float f_safe = f_vert + danger * (fminf(f_vert, f_danger_cap) - f_vert);
             f_cmd = clipf(f_safe, 0.52f * mg, 0.88f * f_max_ar);

@@ -601,47 +601,97 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float slope_err = raw_jump - exp_tof_delta; /* >0: ground sloped down; <0: ground sloped up */
             float pred_agl = e->z_arena_m - e->terrain_z_m;
             float innov = raw_h - pred_agl;
-            /* 1) Hard terrain cliff (pad edge, tower, Base plinth step): |raw_jump| > 0.11 m.
-             * 2) Free-flight steep Base skirt/chamfer (> 220 ms after impact, |slope_err| > 0.018 m
-             *    in 20 ms = > 4.5 g impossible unmodeled jump!): ALWAYS absorb into terrain_z_m so
-             *    the 0.02..0.11 m gap NEVER injects a +0.80 m phantom climb and drops the drone!
-             * 3) Shallow sloped Base skirt (0.008..0.018 m/tick): absorb only when horizontal
-             *    speed v_h can physically traverse the slope (<= 1.45 * v_h * tof_dt + 0.004 m),
-             *    preserving immediate detection of vertical upward impact bounces (< 220 ms)! */
-            float slope_raw_thr = e->target_anchored ? 0.004f : 0.020f;
-            float slope_err_thr = e->target_anchored ? 0.008f : 0.025f;
+            /* Asymmetric terrain-step / slope classification (prevents runaway upward terrain ratchet!):
+             *  - Terrain DESCENT (raw_jump > 0, terrain_z_m -> 0): self-bounded at 0, so fine Base-skirt
+             *    thresholds (4 mm / 8 mm) and steep free-flight drop absorption remain safe.
+             *  - Terrain ASCENT (raw_jump < 0, terrain_z_m growing): UNBOUNDED positive-feedback risk if
+             *    a real post-impact descent outpaces model vz! Therefore ascent MUST satisfy strict
+             *    physical guards:
+             *      1) Never absorb ascent when already low (raw_h < 0.28 m), or above physical plinth
+             *         ceiling (0.72 m off elevated launch pad).
+             *      2) Require steep genuine ramp (> 32 mm raw drop & > 35 mm slope_err in ~20 ms),
+             *         level free flight (cos_tilt >= 0.90, not already descending, > 1.2 s post-impact),
+             *         and bounded episode accumulation (<= 0.65 m, <= 14 consecutive ticks). */
+            int off_launch_pad = (e->z_launch_m < 0.20f) ||
+                                 (hypotf(e->ego_pos[0], e->ego_pos[1]) > 1.20f);
+            float terrain_ascent_cap = off_launch_pad ? 0.72f : fmaxf(e->z_launch_m, 0.72f);
+            float slope_raw_thr_down = e->target_anchored ? 0.004f : 0.020f;
+            float slope_err_thr_down = e->target_anchored ? 0.008f : 0.025f;
             float max_slope_dz = 1.45f * v_horiz * tof_dt + 0.004f;
             int post_impact_impulse = (e->last_impact_ms != 0 && now_ms >= e->last_impact_ms &&
                                        now_ms <= e->last_impact_ms + 220);
-            int steep_freeflight_step = e->target_anchored && !post_impact_impulse &&
-                                        fabsf(slope_err) > 0.018f && fabsf(raw_jump) > 0.012f;
-            int slope_kinematically_ok = (!e->target_anchored) || steep_freeflight_step ||
-                                         (fabsf(raw_jump) <= max_slope_dz);
-            if (e->has_prev_raw_tof && fabsf(raw_jump) > 0.11f) {
-                e->terrain_z_m = clipf(e->terrain_z_m - raw_jump, 0.0f, 2.20f);
+            int post_impact_recovery = (e->last_impact_ms != 0 && now_ms >= e->last_impact_ms &&
+                                        now_ms <= e->last_impact_ms + 1200);
+            int steep_freeflight_descent = e->target_anchored && !post_impact_impulse &&
+                                           slope_err > 0.018f && raw_jump > 0.012f;
+            int descent_kinematically_ok = (!e->target_anchored) || steep_freeflight_descent ||
+                                           (raw_jump <= max_slope_dz);
+            int hard_cliff_down = e->has_prev_raw_tof && (raw_jump > 0.11f ||
+                                  (fabsf(innov) > 0.35f && raw_jump > 0.07f));
+            int hard_cliff_up = e->has_prev_raw_tof && raw_h >= 0.28f &&
+                                e->terrain_z_m < terrain_ascent_cap - 0.02f &&
+                                (raw_jump < -0.11f || (fabsf(innov) > 0.35f && raw_jump < -0.07f));
+            int slope_ascent_ok = e->has_prev_raw_tof && !post_impact_recovery &&
+                                  raw_h >= 0.28f && cos_tilt >= 0.90f && e->vz_m_s > -0.25f &&
+                                  e->terrain_z_m < terrain_ascent_cap - 0.02f &&
+                                  e->terrain_ascent_streak < 14 &&
+                                  e->terrain_ascent_accum_m < 0.65f &&
+                                  raw_jump < -0.032f && slope_err < -0.035f;
+
+            if (hard_cliff_down) {
+                float old_tz = e->terrain_z_m;
+                float new_tz = clipf(old_tz - raw_jump, 0.0f, 2.20f);
+                float absorbed = old_tz - new_tz;
+                float unabsorbed = raw_jump - absorbed;
+                e->terrain_z_m = new_tz;
+                if (unabsorbed > 0.05f && new_tz <= 0.01f) {
+                    /* ToF stepped off an untracked low obstacle (e.g. target plinth/stand
+                     * during post-impact recovery) back over open floor: realign z_arena_m
+                     * directly to raw_h WITHOUT injecting a phantom upward vz_m_s spike! */
+                    e->z_arena_m = fmaxf(0.02f, raw_h + new_tz);
+                    e->ego_pos[2] = e->z_arena_m;
+                }
+                e->terrain_ascent_streak = 0;
+                e->terrain_ascent_accum_m = 0.0f;
                 ++e->terrain_step_count;
-            } else if (fabsf(innov) > 0.35f && e->has_prev_raw_tof && fabsf(raw_jump) > 0.07f) {
-                e->terrain_z_m = clipf(e->terrain_z_m - raw_jump, 0.0f, 2.20f);
+            } else if (hard_cliff_up) {
+                float next_tz = clipf(e->terrain_z_m - raw_jump, 0.0f, terrain_ascent_cap);
+                e->terrain_ascent_accum_m += fmaxf(0.0f, next_tz - e->terrain_z_m);
+                e->terrain_z_m = next_tz;
+                ++e->terrain_ascent_streak;
                 ++e->terrain_step_count;
-            } else if (e->has_prev_raw_tof && slope_kinematically_ok && e->terrain_z_m > 0.02f &&
-                       raw_jump > slope_raw_thr && slope_err > slope_err_thr) {
+            } else if (e->has_prev_raw_tof && descent_kinematically_ok && e->terrain_z_m > 0.02f &&
+                       raw_jump > slope_raw_thr_down && slope_err > slope_err_thr_down) {
                 e->terrain_z_m = clipf(e->terrain_z_m - slope_err, 0.0f, 2.20f);
-            } else if (e->has_prev_raw_tof && slope_kinematically_ok &&
-                       raw_jump < -slope_raw_thr && slope_err < -slope_err_thr) {
-                e->terrain_z_m = clipf(e->terrain_z_m - slope_err, 0.0f, 2.20f);
+                e->terrain_ascent_streak = 0;
+                e->terrain_ascent_accum_m = 0.0f;
+            } else if (slope_ascent_ok) {
+                float next_tz = clipf(e->terrain_z_m - slope_err, 0.0f, terrain_ascent_cap);
+                e->terrain_ascent_accum_m += fmaxf(0.0f, next_tz - e->terrain_z_m);
+                e->terrain_z_m = next_tz;
+                ++e->terrain_ascent_streak;
             } else {
+                e->terrain_ascent_streak = 0;
+                e->terrain_ascent_accum_m = 0.0f;
                 /* Continuous surface: fuse height + vertical velocity cleanly.
-                 * Decay residual terrain_z_m when over flat arena floor (either unlocked OR
-                 * backed past the 0.72 m Base plinth), and reconcile immediately with 4-pt PnP! */
+                 *  1) Low-AGL desync recovery: if airborne off launch pad and dangerously close to
+                 *     the floor (raw_h < 0.24 m), NEVER stay deadlocked on a stale elevated
+                 *     terrain_z_m — decay it rapidly so the altitude loop climbs away immediately!
+                 *  2) Normal flat-floor decay when backed past the 0.72 m Base plinth or unlocked.
+                 *  3) Reconcile with 4-pt PnP when over a real raised Base plinth. */
                 float r_anchor = e->target_anchored ? hypotf(e->x[0], e->x[1]) : 0.0f;
-                if (e->terrain_z_m > 0.0f && e->target_anchored && r_anchor > 0.72f &&
-                    raw_h > 0.45f && fabsf(raw_jump) < 0.06f) {
+                if (airborne && off_launch_pad && e->terrain_z_m > 0.0f && raw_h < 0.24f) {
+                    e->terrain_z_m *= 0.70f;
+                    if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
+                } else if (e->terrain_z_m > 0.0f && e->target_anchored && r_anchor > 0.72f &&
+                           raw_h > 0.45f && fabsf(raw_jump) < 0.06f) {
                     e->terrain_z_m *= 0.85f;
                     if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
                 } else if (e->terrain_z_m > 0.0f && !e->target_locked &&
-                           ((e->terrain_z_m < 0.18f && raw_h > 0.35f) ||
-                            (e->terrain_z_m < 0.55f && raw_h > 0.45f && fabsf(raw_jump) < 0.06f))) {
-                    e->terrain_z_m *= 0.94f;
+                           ((off_launch_pad && fabsf(raw_jump) < 0.06f) ||
+                            (e->terrain_z_m < 0.18f && raw_h > 0.35f))) {
+                    e->terrain_z_m *= 0.92f;
+                    if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
                 }
                 /* Only reconcile terrain_z_m from 4-pt PnP when actually over a raised plinth/skirt
                  * (never invent fake terrain elevation over open floor or from a depth glitch!). */
@@ -659,8 +709,17 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 }
                 float z_meas = raw_h + e->terrain_z_m;
                 float z_err = z_meas - e->z_arena_m;
-                e->z_arena_m += 0.30f * z_err;
-                e->vz_m_s += (0.55f / fmaxf(0.015f, tof_dt)) * (0.28f * z_err);
+                float vz_raw = e->has_prev_raw_tof ? (raw_jump / fmaxf(0.015f, tof_dt)) : e->vz_m_s;
+                if (e->has_prev_raw_tof && z_err > 0.015f && vz_raw < -0.15f) {
+                    /* Position lags below ToF while raw ToF is actively decreasing (descending):
+                     * catch z_arena_m up quickly and track actual descent rate instead of pumping
+                     * a false positive climb velocity that would cut throttle near the floor! */
+                    e->z_arena_m += 0.55f * z_err;
+                    e->vz_m_s = 0.70f * e->vz_m_s + 0.30f * clipf(vz_raw, -4.0f, 0.0f);
+                } else {
+                    e->z_arena_m += 0.30f * z_err;
+                    e->vz_m_s += (0.55f / fmaxf(0.015f, tof_dt)) * (0.28f * z_err);
+                }
                 e->vz_m_s = clipf(e->vz_m_s, -4.0f, 4.0f);
                 e->ego_pos[2] = e->z_arena_m;
 
@@ -908,34 +967,104 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
         for (int i = 0; i < 3; ++i)
             green_ray_w_now[i] = R_wb[i * 3 + 0] * gb[0] + R_wb[i * 3 + 1] * gb[1] + R_wb[i * 3 + 2] * gb[2];
         green_this_frame = 1;
-        /* Only latch enemy-Base green homing when in forward hemisphere (or already anchored) */
+        /* Only latch enemy-Base green homing when in forward hemisphere (or already anchored).
+         * Apply 3D world-ray spatial continuity gating so competing background green lamps
+         * cannot cause +-10..45 deg single-frame ping-pong jumps in green_yaw_rad / PN rate! */
         if (green_ray_w_now[0] > 0.20f || e->target_anchored) {
-            float new_yaw = atan2f(green_ray_w_now[1], green_ray_w_now[0]);
-            float new_elev = asinf(clipf(green_ray_w_now[2], -0.99f, 0.99f));
-            if (e->green_locked && now_ms > e->last_green_ms && now_ms <= e->last_green_ms + 500) {
-                float dt_g = (float)(now_ms - e->last_green_ms) * 0.001f;
-                if (dt_g >= 0.008f && dt_g <= 0.25f) {
-                    float raw_dyaw = clipf(wrap_rad(new_yaw - e->green_yaw_rad) / dt_g, -2.5f, 2.5f);
-                    float raw_drz = clipf((green_ray_w_now[2] - e->green_ray_w[2]) / dt_g, -2.5f, 2.5f);
-                    float alpha = dt_g / (0.12f + dt_g);
-                    e->green_yaw_rate_rad_s += alpha * (raw_dyaw - e->green_yaw_rate_rad_s);
-                    e->green_elev_rate += alpha * (raw_drz - e->green_elev_rate);
+            int recent_lock = (e->green_locked && e->green_streak >= 2 &&
+                               now_ms > e->last_green_ms && now_ms <= e->last_green_ms + 380);
+            float dt_g = (e->green_locked && now_ms > e->last_green_ms)
+                             ? (float)(now_ms - e->last_green_ms) * 0.001f
+                             : 0.0142857f;
+            int accept_green = 1;
+            int switched_cluster = 0;
+            if (recent_lock) {
+                float cos_g = clipf(green_ray_w_now[0] * e->green_ray_w[0] +
+                                    green_ray_w_now[1] * e->green_ray_w[1] +
+                                    green_ray_w_now[2] * e->green_ray_w[2], -1.0f, 1.0f);
+                float max_ang = 0.14f + 0.50f * fminf(dt_g, 0.35f); /* ~8 deg @ 70 Hz */
+                if (cos_g < cosf(max_ang)) {
+                    /* Outlier / competing green source: require >= 6 consistent frames to switch */
+                    if (e->green_cand_streak > 0 && now_ms <= e->green_cand_ms + 250) {
+                        float cos_c = clipf(green_ray_w_now[0] * e->green_cand_ray_w[0] +
+                                            green_ray_w_now[1] * e->green_cand_ray_w[1] +
+                                            green_ray_w_now[2] * e->green_cand_ray_w[2], -1.0f, 1.0f);
+                        if (cos_c >= 0.990f) {
+                            ++e->green_cand_streak;
+                            float clen = 0.0f;
+                            for (int i = 0; i < 3; ++i) {
+                                e->green_cand_ray_w[i] = 0.70f * e->green_cand_ray_w[i] + 0.30f * green_ray_w_now[i];
+                                clen += e->green_cand_ray_w[i] * e->green_cand_ray_w[i];
+                            }
+                            if (clen > 1e-6f) {
+                                float inv = 1.0f / sqrtf(clen);
+                                for (int i = 0; i < 3; ++i) e->green_cand_ray_w[i] *= inv;
+                            }
+                        } else {
+                            e->green_cand_streak = 1;
+                            memcpy(e->green_cand_ray_w, green_ray_w_now, sizeof(green_ray_w_now));
+                        }
+                    } else {
+                        e->green_cand_streak = 1;
+                        memcpy(e->green_cand_ray_w, green_ray_w_now, sizeof(green_ray_w_now));
+                    }
+                    e->green_cand_ms = now_ms;
+                    if (e->green_cand_streak >= 6) {
+                        switched_cluster = 1;
+                        e->green_cand_streak = 0;
+                    } else {
+                        accept_green = 0;
+                        green_this_frame = 0;
+                    }
+                } else {
+                    e->green_cand_streak = 0;
                 }
-                ++e->green_streak;
             } else {
-                e->green_streak = 1;
-                e->green_yaw_rate_rad_s = 0.0f;
-                e->green_elev_rate = 0.0f;
+                e->green_cand_streak = 0;
             }
-            e->green_locked = 1;
-            e->green_ever_seen = 1;
-            e->green_ray_w[0] = green_ray_w_now[0];
-            e->green_ray_w[1] = green_ray_w_now[1];
-            e->green_ray_w[2] = green_ray_w_now[2];
-            e->green_yaw_rad = new_yaw;
-            e->green_elev_rad = new_elev;
-            e->green_area_px = meas->green_area_px;
-            e->last_green_ms = now_ms;
+
+            if (accept_green) {
+                if (e->green_locked && !switched_cluster &&
+                    now_ms > e->last_green_ms && now_ms <= e->last_green_ms + 500) {
+                    float prev_yaw = e->green_yaw_rad;
+                    float prev_rz = e->green_ray_w[2];
+                    float a_ray = (dt_g >= 0.005f && dt_g <= 0.25f) ? (dt_g / (0.045f + dt_g)) : 1.0f;
+                    float rlen2 = 0.0f;
+                    for (int i = 0; i < 3; ++i) {
+                        e->green_ray_w[i] += a_ray * (green_ray_w_now[i] - e->green_ray_w[i]);
+                        rlen2 += e->green_ray_w[i] * e->green_ray_w[i];
+                    }
+                    if (rlen2 > 1e-6f) {
+                        float inv = 1.0f / sqrtf(rlen2);
+                        for (int i = 0; i < 3; ++i) e->green_ray_w[i] *= inv;
+                    }
+                    float filt_yaw = atan2f(e->green_ray_w[1], e->green_ray_w[0]);
+                    float filt_elev = asinf(clipf(e->green_ray_w[2], -0.99f, 0.99f));
+                    if (dt_g >= 0.008f && dt_g <= 0.25f) {
+                        float raw_dyaw = clipf(wrap_rad(filt_yaw - prev_yaw) / dt_g, -2.0f, 2.0f);
+                        float raw_drz = clipf((e->green_ray_w[2] - prev_rz) / dt_g, -2.0f, 2.0f);
+                        float alpha = dt_g / (0.14f + dt_g);
+                        e->green_yaw_rate_rad_s += alpha * (raw_dyaw - e->green_yaw_rate_rad_s);
+                        e->green_elev_rate += alpha * (raw_drz - e->green_elev_rate);
+                    }
+                    float a_area = (dt_g >= 0.005f && dt_g <= 0.25f) ? (dt_g / (0.12f + dt_g)) : 1.0f;
+                    e->green_area_px += a_area * (meas->green_area_px - e->green_area_px);
+                    e->green_yaw_rad = filt_yaw;
+                    e->green_elev_rad = filt_elev;
+                    ++e->green_streak;
+                } else {
+                    e->green_streak = switched_cluster ? 2 : 1;
+                    e->green_yaw_rate_rad_s = 0.0f;
+                    e->green_elev_rate = 0.0f;
+                    memcpy(e->green_ray_w, green_ray_w_now, sizeof(green_ray_w_now));
+                    e->green_yaw_rad = atan2f(green_ray_w_now[1], green_ray_w_now[0]);
+                    e->green_elev_rad = asinf(clipf(green_ray_w_now[2], -0.99f, 0.99f));
+                    e->green_area_px = meas->green_area_px;
+                }
+                e->green_locked = 1;
+                e->green_ever_seen = 1;
+                e->last_green_ms = now_ms;
+            }
         }
     }
 
@@ -1463,6 +1592,8 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
     e->P[9][9] = fminf(0.25f, e->P[9][9] + 0.045f);
     e->x[9] = wrap_rad(e->armor_yaw_rad);
     e->last_impact_ms = e->last_ms;
+    e->terrain_ascent_streak = 0;
+    e->terrain_ascent_accum_m = 0.0f;
     e->target_locked = 1;
     e->target_anchored = 1;
     e->vis_streak = 0;
