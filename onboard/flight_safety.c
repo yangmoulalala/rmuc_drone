@@ -145,7 +145,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
         float desired=level_recovery?(i==0?3*g[1]-.3f*rates[0]:
                          i==1?-3*g[0]-.3f*rates[1]:-.4f*rates[2]):
                       impact_arrest?(i==0?4.8f*g[1]-.22f*rates[0]:
-                         i==1?-4.8f*g[0]-.22f*rates[1]:-.35f*rates[2]):
+                         i==1?-4.8f*g[0]-.22f*rates[1]:0.0f):
                       proposed[i+1]*FLIGHT_MAX_RATE_RAD_S;
         float max_rate = (mode==FLIGHT_SAFETY_VISION) ?
             (i==2 ? SAFETY_VISION_YAW_RATE_LIMIT : SAFETY_VISION_RATE_LIMIT) :
@@ -167,7 +167,7 @@ int flight_safety_apply(FlightSafety *s,uint64_t now,const float g[3],const floa
     if(mode!=FLIGHT_SAFETY_POSITION_HOLD && !continuous_strike && !impact_arrest && (no_visual_target || ramp<1))
         force=fmaxf(force,FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1));
     if(level_recovery)force=FLIGHT_MASS_KG*9.81f/clip(-g[2],.65f,1);
-    if(impact_arrest)force=clip(force,FLIGHT_MASS_KG*9.81f*0.65f,FLIGHT_MAX_THRUST_N*0.92f);
+    if(impact_arrest)force=clip(force,FLIGHT_MASS_KG*9.81f*0.40f,FLIGHT_MAX_THRUST_N*0.88f);
     if(!no_visual_target) {
         body_ray(uv,ray);
         if(pixels(ray,xy))return -1;

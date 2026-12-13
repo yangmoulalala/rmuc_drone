@@ -470,6 +470,204 @@ static void test_level3_commit_gate_and_strike_controls(void)
     puts("test_level3_commit_gate_and_strike_controls PASS");
 }
 
+static void test_escape_arrest_and_dual_restrike_styles(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.70f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1040;
+    mtf.valid = 1; mtf.flow_quality = 110;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+
+    /* 1. Dangerous high-tilt into-Base impact (+50 deg pitch toward Base + -10 rad/s yaw spin):
+     *    MUST cut thrust (no 1.72 N horizontal fling!), command 0 yaw rate (no mixer starvation),
+     *    and actively pitch nose-up away from Base with gyro-lead cross-coupling! */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_IMPACT_ARREST;
+        ap.state_entered_ms = 2000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f; /* Base at +X, escape toward -X */
+        ap.eskf.z_arena_m = 1.04f;
+        ap.eskf.h_agl_m = 1.04f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = 1;
+        msp.roll_deg = 0.0f;
+        msp.pitch_deg = 50.0f; /* pitched heavily INTO Base! */
+        msp.rates_rad_s[0] = 0.0f;
+        msp.rates_rad_s[1] = 2.0f;
+        msp.rates_rad_s[2] = -10.0f; /* violent CW yaw spin */
+        msp.last_mission_ms = 2020;
+        mtf.range_received_ms = 2020;
+        mtf.received_ms = 2020;
+        assert(autopilot_core_step(&ap, 2020, &in, &out) == 0);
+        assert(out.rc_valid == 1);
+        float mg = HARDWARE_MASS_KG * 9.81f;
+        assert(out.thrust_n < 0.75f * mg);      /* thrust cut prevents horizontal fling! */
+        assert(fabsf(out.action[3]) < 1e-6f);   /* zero yaw command protects 1S mixer! */
+        assert(out.action[2] < -0.25f);         /* strong pitch-back away from Base */
+        assert(fabsf(out.action[1]) > 0.05f);   /* gyro-lead precession anticipation active */
+    }
+
+    /* 2. Yaw-decoupled fast exit + residual yaw spin must NOT false-trigger secondary impact */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_IMPACT_ARREST;
+        ap.state_entered_ms = 2000;
+        ap.arrest_peak_tilt_rad = 0.25f;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.z_arena_m = 1.04f;
+        ap.eskf.h_agl_m = 1.04f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = 1;
+        msp.roll_deg = 2.0f;
+        msp.pitch_deg = -12.0f; /* already bounced away from Base! */
+        msp.rates_rad_s[0] = 0.2f;
+        msp.rates_rad_s[1] = 0.2f;
+        msp.rates_rad_s[2] = -7.5f; /* residual yaw spin still high */
+        msp.last_mission_ms = 2070;
+        mtf.range_received_ms = 2070;
+        mtf.received_ms = 2070;
+        assert(autopilot_core_step(&ap, 2070, &in, &out) == 0);
+        assert(ap.state == AP_RETREAT_RESET);
+        assert(ap.retreat_yaw_calm == 0);
+
+        /* At elapsed_ms=200 in RETREAT with residual wz=-6.0 and no shock/tilt: stay in RETREAT! */
+        msp.rates_rad_s[2] = -6.0f;
+        msp.last_mission_ms = 2270;
+        mtf.range_received_ms = 2270;
+        mtf.received_ms = 2270;
+        assert(autopilot_core_step(&ap, 2270, &in, &out) == 0);
+        assert(ap.state == AP_RETREAT_RESET);
+    }
+
+    /* 3. Two-phase retreat: pitch-forward visual catch & rear wall protection */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_RETREAT_RESET;
+        ap.state_entered_ms = 2000;
+        ap.retreat_target_m = 1.05f;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.z_arena_m = 1.04f;
+        ap.eskf.h_agl_m = 1.04f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = 1;
+        ap.eskf.x[0] = 0.72f; /* past r_brake_trigger (~0.63 m) */
+        ap.eskf.x[1] = 0.0f;
+        ap.eskf.x[2] = 0.01f;
+        ap.eskf.x[3] = -1.25f; /* moving backward rapidly */
+        ap.eskf.x[4] = 0.0f;
+        ap.eskf.x[5] = 0.0f;
+        msp.roll_deg = 0.0f;
+        msp.pitch_deg = -4.0f;
+        msp.rates_rad_s[0] = msp.rates_rad_s[1] = msp.rates_rad_s[2] = 0.0f;
+        ap.last_step_ms = 2286;
+        msp.last_mission_ms = 2300;
+        mtf.range_received_ms = 2300;
+        mtf.received_ms = 2300;
+        assert(autopilot_core_step(&ap, 2300, &in, &out) == 0);
+        assert(ap.retreat_braking_phase == 1);
+        assert(out.action[2] > 0.05f); /* positive pitch-forward braking tilts +14 deg camera onto armor! */
+    }
+
+    /* 4. Dual restrike styles: CONSERVATIVE -> STANDOFF_ALIGN, PENDULUM -> direct COMMIT_STRIKE,
+     *    and PENDULUM with weak MTF02P (!flow_valid) MUST auto-fallback to STANDOFF_ALIGN! */
+    for (int mode = 0; mode < 3; ++mode) {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        cfg.restrike_style = (mode == 0) ? AP_RESTRIKE_CONSERVATIVE : AP_RESTRIKE_PENDULUM;
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_RETREAT_RESET;
+        ap.state_entered_ms = 2000;
+        ap.retreat_target_m = ap.d_standoff_m;
+        ap.retreat_braking_phase = 1;
+        ap.retreat_seen_fresh = 1;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.last_vis_kind = VISION_LAMP_PAIR;
+        ap.eskf.vis_streak = 5;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.z_arena_m = 1.04f;
+        ap.eskf.h_agl_m = 1.04f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = (mode == 2) ? 0 : 1; /* mode 2 = weak MTF02P! */
+        msp.roll_deg = 0.0f;
+        msp.pitch_deg = 4.0f;
+        msp.rates_rad_s[0] = msp.rates_rad_s[1] = msp.rates_rad_s[2] = 0.0f;
+        Mtf02Sample mtf_local = mtf;
+        if (mode == 2) {
+            mtf_local.valid = 0;
+            mtf_local.flow_quality = 0;
+        }
+        in.mtf = &mtf_local;
+
+        for (int k = 0; k < 4; ++k) {
+            uint64_t ms = 2400 + (uint64_t)(k * 14);
+            ap.eskf.last_vis_ms = ms;
+            ap.eskf.x[0] = ap.d_standoff_m;
+            ap.eskf.x[1] = 0.0f;
+            ap.eskf.x[2] = 0.010f;
+            ap.eskf.x[3] = -0.10f;
+            ap.eskf.x[4] = 0.0f;
+            ap.eskf.x[5] = 0.0f;
+            memset(ap.eskf.P, 0, sizeof(ap.eskf.P));
+            ap.eskf.P[0][0] = 0.0002f;
+            ap.eskf.P[1][1] = 0.0002f;
+            ap.eskf.P[2][2] = 0.0002f;
+            if (mode == 2) {
+                ap.eskf.flow_valid = 0;
+                ap.eskf.last_flow_ms = 0;
+            }
+            msp.last_mission_ms = ms;
+            mtf_local.range_received_ms = ms;
+            mtf_local.received_ms = (mode == 2) ? 0 : ms;
+            assert(autopilot_core_step(&ap, ms, &in, &out) == 0);
+            if (ap.state != AP_RETREAT_RESET) break;
+        }
+        if (mode == 0) {
+            assert(ap.state == AP_STANDOFF_ALIGN && ap.pendulum_commits == 0);
+        } else if (mode == 1) {
+            assert(ap.state == AP_COMMIT_STRIKE && ap.pendulum_commits == 1);
+            assert(strcmp(ap.reason, "pendulum_turnaround_commit") == 0);
+        } else {
+            /* Weak MTF02P MUST auto-fallback to verified STANDOFF_ALIGN even in pendulum mode! */
+            assert(ap.state == AP_STANDOFF_ALIGN && ap.pendulum_commits == 0);
+        }
+    }
+
+    puts("test_escape_arrest_and_dual_restrike_styles PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -477,5 +675,6 @@ int main(void)
     test_phase4_flight_test_gates();
     test_level1_stability_and_horiz_floor();
     test_level3_commit_gate_and_strike_controls();
+    test_escape_arrest_and_dual_restrike_styles();
     return 0;
 }

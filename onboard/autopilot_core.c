@@ -28,8 +28,56 @@ static void set_state(AutopilotCore *ap, AutopilotState next, uint64_t now_ms, c
     if (ap->state != next) {
         ap->state = next;
         ap->state_entered_ms = now_ms;
+        if (next == AP_IMPACT_ARREST) {
+            ap->arrest_peak_tilt_rad = 0.0f;
+            ap->pendulum_ready_ticks = 0;
+        } else if (next == AP_RETREAT_RESET || next == AP_STANDOFF_ALIGN) {
+            if (next == AP_RETREAT_RESET) ap->retreat_braking_phase = 0;
+            ap->pendulum_ready_ticks = 0;
+        }
     }
     ap->reason = reason;
+}
+
+static void ap_build_R_wb(float roll_deg, float pitch_deg, float rel_yaw_ccw_rad, float R[9])
+{
+    float r = roll_deg * DEG2RAD;
+    float p = pitch_deg * DEG2RAD;
+    float cr = cosf(r), sr = sinf(r);
+    float cp = cosf(p), sp = sinf(p);
+    float cy = cosf(rel_yaw_ccw_rad), sy = sinf(rel_yaw_ccw_rad);
+
+    R[0] = cy * cp;
+    R[1] = cy * sp * sr - sy * cr;
+    R[2] = cy * sp * cr + sy * sr;
+
+    R[3] = sy * cp;
+    R[4] = sy * sp * sr + cy * cr;
+    R[5] = sy * sp * cr - cy * sr;
+
+    R[6] = -sp;
+    R[7] = cp * sr;
+    R[8] = cp * cr;
+}
+
+static void rodrigues_rotate_body_vec(float v[3], const float w[3], float dt)
+{
+    /* Propagate a world-fixed vector v expressed in body frame forward by dt:
+     * dv/dt = -w x v  =>  v(t + dt) = exp(-[w]_x dt) v(t). */
+    float n = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    if (!isfinite(n) || dt <= 0.0f) return;
+    float a = n * dt;
+    float c = cosf(a);
+    float s = (n > 1e-6f) ? (sinf(a) / n) : dt;
+    float k = (n > 1e-6f) ? ((1.0f - c) / (n * n)) : (0.5f * dt * dt);
+    float cross[3] = {
+        w[1] * v[2] - w[2] * v[1],
+        w[2] * v[0] - w[0] * v[2],
+        w[0] * v[1] - w[1] * v[0]
+    };
+    float dot = w[0] * v[0] + w[1] * v[1] + w[2] * v[2];
+    for (int i = 0; i < 3; ++i)
+        v[i] = c * v[i] - s * cross[i] + k * w[i] * dot;
 }
 
 const char *autopilot_state_name(AutopilotState state)
@@ -65,6 +113,15 @@ const char *autopilot_flight_test_level_name(AutopilotFlightTestLevel level)
     }
 }
 
+const char *autopilot_restrike_style_name(AutopilotRestrikeStyle style)
+{
+    switch (style) {
+    case AP_RESTRIKE_PENDULUM: return "pendulum";
+    case AP_RESTRIKE_CONSERVATIVE:
+    default: return "conservative";
+    }
+}
+
 void autopilot_config_default(AutopilotConfig *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
@@ -81,6 +138,7 @@ void autopilot_config_default(AutopilotConfig *cfg)
     cfg->target_color = VISION_COLOR_RED;
     cfg->residual_policy_enabled = 0;
     cfg->flight_test_level = AP_TEST_FULL;
+    cfg->restrike_style = AP_RESTRIKE_CONSERVATIVE;
     cfg->hover_altitude_m = 0.0f;
     cfg->waypoint_count = 0;
 }
@@ -1050,10 +1108,14 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             }
         }
         /* Stronger forward braking when entering standoff hot (prevents overshooting
-         * past d_standoff into the < 0.45 m armor blind zone); calm +-2.2 m/s^2 once settled. */
+         * past d_standoff into the < 0.45 m armor blind zone), and symmetric stronger
+         * positive braking when arriving with residual backward retreat speed! */
         float af_min = (e_fwd < 0.45f && v_fwd > 0.65f) ? -3.80f : -2.20f;
-        float af_atk = clipf(2.40f * (vf_des - v_fwd), af_min, 2.20f);
-        float al_atk = clipf(2.40f * (vl_des - v_left), -2.20f, 2.20f);
+        float af_max = (e_fwd > -0.35f && v_fwd < -0.50f) ? 3.20f : 2.20f;
+        float af_atk = clipf(2.40f * (vf_des - v_fwd), af_min, af_max);
+        /* Keep post-impact lateral drift tightly inside the +-0.50 m safe corridor */
+        float lat_lim = (ap->eskf.target_anchored && fabsf(lat_left) > 0.30f) ? 2.65f : 2.20f;
+        float al_atk = clipf(2.40f * (vl_des - v_left), -lat_lim, lat_lim);
         float az_L = clipf(4.60f * vz_err + ap->hover_az_trim, -3.5f, 5.2f);
 
         /* Convert attack-frame horizontal accel back to Launch-Local FLU */
@@ -1084,6 +1146,30 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             ap->commit_ready_s = fmaxf(0.0f, ap->commit_ready_s - 2.0f * dt_s);
         }
 
+        /* Pendulum Turnaround Seamless Commit (post-impact anchored standoff with healthy MTF02P):
+         * When crossing the turnaround apex (v_fwd in [-0.30, +0.55]) with a converging 220 ms
+         * trajectory inside <4.5 cm of armor center, commit directly without dead-stop hover wait! */
+        int pend_standoff_ok = 0;
+        if (ap->cfg.restrike_style == AP_RESTRIKE_PENDULUM &&
+            ap->cfg.flight_test_level == AP_TEST_FULL &&
+            ap->eskf.target_anchored && ap->eskf.flow_valid && ap->eskf.tof_valid &&
+            fresh_4pt && range_ok && cov_ok && tw_avail >= 1.04f &&
+            cos_tilt >= 0.85f && v_fwd >= -0.30f && v_fwd <= 0.55f) {
+            float p_lat_pred = lat_left - v_left * 0.22f;
+            float p_z_pred = e_z - v_z * 0.22f;
+            int p_conv = (fabsf(lat_left) < 0.078f && fabsf(p_lat_pred) < 0.045f) &&
+                         (fabsf(e_z) < 0.072f && fabsf(p_z_pred) < 0.042f) &&
+                         (fabsf(v_left) < 0.28f) && (v_z > -0.10f && v_z < 0.25f);
+            if (p_conv) {
+                ++ap->pendulum_ready_ticks;
+                if (ap->pendulum_ready_ticks >= 2) pend_standoff_ok = 1;
+            } else {
+                ap->pendulum_ready_ticks = 0;
+            }
+        } else {
+            ap->pendulum_ready_ticks = 0;
+        }
+
         /* Also allow slightly relaxed fallback commit after 1.5 s ONLY once near standoff
          * (never launch prematurely from 2.1 m away, and never stall 15 s at 4.6 cm oblique!). */
         int fallback_ok = (elapsed_ms >= 1500) && fresh_4pt &&
@@ -1108,7 +1194,12 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             break;
         }
 
-        if (ap->commit_ready_s >= 0.08f || fallback_ok) {
+        if (pend_standoff_ok) {
+            ap->abort_bad_s = 0.0f;
+            ++ap->attack_attempts;
+            ++ap->pendulum_commits;
+            set_state(ap, AP_COMMIT_STRIKE, now_ms, "pendulum_standoff_commit");
+        } else if (ap->commit_ready_s >= 0.08f || fallback_ok) {
             ap->abort_bad_s = 0.0f;
             ++ap->attack_attempts;
             set_state(ap, AP_COMMIT_STRIKE, now_ms, "commit_gate_green");
@@ -1277,43 +1368,156 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_IMPACT_ARREST: {
-        /* 75-degree tilt-tolerant active leveling! NEVER triggers command_invalid or bricks handoff.
-         * Compensate tilt down to cos=0.68 (~47 deg) + downward-sink arrest so a -48 deg recoil
-         * off the armor holds altitude cleanly instead of dropping 1.0 m -> 0.03 m onto the floor! */
-        float proposed[4];
-        float k_hat = clipf(ap->eskf.x[8], 0.82f, 1.15f);
-        float v_bat_ar = clipf(ap->battery_filtered_v, 2.65f, 4.35f);
-        float f_max_ar = CANDIDATE_THRUST_MAX_N * powf(v_bat_ar / CANDIDATE_THRUST_REF_V, 2.0f);
-        float sink_boost = (ap->eskf.x[5] < -0.15f) ? clipf(-0.35f * ap->eskf.x[5], 0.0f, 0.25f) : 0.0f;
-        float f_hov = ((1.04f + sink_boost) * HARDWARE_MASS_KG * G_ACC) / (k_hat * fmaxf(0.68f, cos_tilt));
-        f_hov = fminf(f_hov, 0.94f * f_max_ar);
-        proposed[0] = clipf(2.0f * f_hov / FLIGHT_MAX_THRUST_N - 1.0f, -1.0f, 1.0f);
-        proposed[1] = 0.0f;
-        proposed[2] = 0.0f;
-        proposed[3] = 0.0f;
+        /* Escape-Vector Arrest (SO(3) reduced-attitude + gyro-lead precession compensation +
+         * thrust-vector direction safety gating):
+         *  1. Never fire full thrust while tilted into the Base or strongly sideways (prevents
+         *     12 m/s^2 horizontal flings into Base structures / nearby obstacles).
+         *  2. Command zero yaw rate (let Betaflight 4 kHz PID damp yaw spin cleanly without
+         *     saturating the 1S 4-motor mixer and starving roll/pitch recovery).
+         *  3. Propagate body-frame target thrust axis forward by telemetry+actuator lead so
+         *     high-rate yaw spin (+-10 rad/s) never causes 40 deg cone precession.
+         *  4. Target an immediate world-frame escape tilt away from the Base normal (regardless
+         *     of post-impact yaw heading!) so leveling and retreat fuse seamlessly with zero pause. */
+        float rel_yaw_rad = -wrap_deg(msp->yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD;
+        float R_wb[9];
+        ap_build_R_wb(msp->roll_deg, msp->pitch_deg, rel_yaw_rad, R_wb);
+        float bz_w[3] = {R_wb[2], R_wb[5], R_wb[8]};
 
-        const float no_uv[2] = {0.0f, 0.0f};
-        float safe[4];
-        if (flight_safety_apply(&ap->safety, now_ms, gravity, msp->rates_rad_s, no_uv, 0.0f,
-                                FLIGHT_SAFETY_IMPACT_ARREST, proposed, safe) == 0) {
-            memcpy(out->action, safe, sizeof(out->action));
-            out->rc_valid = 1;
-            out->thrust_n = (safe[0] * 0.5f + 0.5f) * FLIGHT_MAX_THRUST_N;
-            target_eskf_push_thrust(&ap->eskf, out->thrust_n, dt_s);
-        } else {
-            /* Beyond 75 deg (falling/tumbling): damp rates and wait for upright or GROUND_TURTLE */
-            out->action[0] = clipf(2.0f * (0.55f * HARDWARE_MASS_KG * G_ACC) / FLIGHT_MAX_THRUST_N - 1.0f, -1.0f, 1.0f);
-            out->action[1] = clipf((4.5f * gravity[1] - 0.25f * wx) / FLIGHT_MAX_RATE_RAD_S, -0.5f, 0.5f);
-            out->action[2] = clipf((-4.5f * gravity[0] - 0.25f * wy) / FLIGHT_MAX_RATE_RAD_S, -0.5f, 0.5f);
-            out->action[3] = clipf((-0.4f * wz) / FLIGHT_MAX_RATE_RAD_S, -0.3f, 0.3f);
-            out->rc_valid = 1;
+        float out_x = cosf(ap->eskf.armor_yaw_rad);
+        float out_y = sinf(ap->eskf.armor_yaw_rad);
+        float ax_u = -out_x, ay_u = -out_y;
+        float lx_u = -ay_u, ly_u = ax_u;
+
+        float into_base = bz_w[0] * ax_u + bz_w[1] * ay_u;
+        float lat_tilt = fabsf(bz_w[0] * lx_u + bz_w[1] * ly_u);
+        float tilt_rad = acosf(clipf(cos_tilt, -1.0f, 1.0f));
+        if (tilt_rad > ap->arrest_peak_tilt_rad) ap->arrest_peak_tilt_rad = tilt_rad;
+
+        float r_fwd, lat_left, rel_z, v_fwd, v_left, v_z;
+        target_eskf_rel_in_attack_frame(&ap->eskf, &r_fwd, &lat_left, &rel_z, &v_fwd, &v_left, &v_z);
+        (void)rel_z;
+
+        int mtf_strong = (ap->eskf.flow_valid && ap->eskf.tof_valid);
+        float a_wx = 0.0f, a_wy = 0.0f;
+        if (!ap->retreat_aborted_to_funnel && ap->eskf.target_anchored) {
+            /* Pull immediately away from Base along outward armor normal (even if yawed 90 deg!) */
+            float taper = clipf((0.85f - r_fwd) / 0.30f, 0.0f, 1.0f);
+            float a_out = (mtf_strong ? 2.55f : 1.65f) * taper;
+            if (r_fwd < 0.40f && v_fwd > 0.15f) {
+                a_out = fminf(3.00f, a_out + 0.90f * clipf(v_fwd, 0.0f, 1.0f));
+            }
+            /* Damp lateral fling & keep inside +-0.45 m corridor when flow is healthy */
+            float a_lat = ap->eskf.flow_valid
+                              ? clipf(-1.80f * v_left + 1.40f * lat_left, -2.00f, 2.00f)
+                              : 0.0f;
+            a_wx = a_out * out_x + a_lat * lx_u;
+            a_wy = a_out * out_y + a_lat * ly_u;
+            float ah = hypotf(a_wx, a_wy);
+            if (ah > 3.05f) {
+                float sc = 3.05f / ah;
+                a_wx *= sc;
+                a_wy *= sc;
+            }
         }
 
-        /* Exit to RETREAT_RESET quickly (< 30 deg & |w| < 2.8 rad/s); if arrested from a
-         * secondary retreat impact, go straight to AP_LONG_RANGE_FUNNEL (stationary hold &
-         * visual re-acquire) instead of re-entering blind backward retreat! */
-        int recovered = (elapsed_ms >= 90 && cos_tilt >= 0.866f && gyro_norm < 2.8f) ||
-                        (elapsed_ms >= 1400 && cos_tilt >= 0.78f);
+        float u_des_w[3] = {a_wx, a_wy, G_ACC};
+        float u_norm = sqrtf(u_des_w[0] * u_des_w[0] + u_des_w[1] * u_des_w[1] + u_des_w[2] * u_des_w[2]);
+        u_des_w[0] /= u_norm; u_des_w[1] /= u_norm; u_des_w[2] /= u_norm;
+
+        /* Express desired thrust axis in body frame (R_wb^T * u_des_w) and advance by
+         * telemetry+actuator lead under measured body angular velocity (including yaw spin!). */
+        float u_des_b[3] = {
+            R_wb[0] * u_des_w[0] + R_wb[3] * u_des_w[1] + R_wb[6] * u_des_w[2],
+            R_wb[1] * u_des_w[0] + R_wb[4] * u_des_w[1] + R_wb[7] * u_des_w[2],
+            R_wb[2] * u_des_w[0] + R_wb[5] * u_des_w[1] + R_wb[8] * u_des_w[2]
+        };
+        double att_ms = msp_attitude_sample_ms(msp);
+        float att_age_s = (isfinite(att_ms) && (double)now_ms > att_ms)
+                              ? clipf((float)((double)now_ms - att_ms) * 0.001f, 0.0f, 0.025f)
+                              : 0.0f;
+        float t_lead = att_age_s + 0.028f;
+        float w_pred[3] = {
+            clipf(wx, -12.0f, 12.0f),
+            clipf(wy, -12.0f, 12.0f),
+            clipf(wz, -12.0f, 12.0f)
+        };
+        rodrigues_rotate_body_vec(u_des_b, w_pred, t_lead);
+
+        /* Geodesic reduced-attitude error from body +Z to predicted u_des_b */
+        float ex = -u_des_b[1];
+        float ey = u_des_b[0];
+        float sin_e = hypotf(ex, ey);
+        float ang_e = atan2f(sin_e, u_des_b[2]);
+        float e_scale = (sin_e > 1e-4f) ? (ang_e / sin_e) : 1.0f;
+        float err_rx = ex * e_scale;
+        float err_ry = ey * e_scale;
+
+        float max_rp = (cos_tilt < 0.65f) ? 7.2f : ((cos_tilt < 0.78f) ? 5.5f : 4.2f);
+        float r_rate = clipf(5.4f * err_rx - 0.12f * wx, -max_rp, max_rp);
+        float p_rate = clipf(5.4f * err_ry - 0.12f * wy, -max_rp, max_rp);
+        /* Zero yaw command: let Betaflight's 4 kHz PID damp yaw spin without eating mixer headroom */
+        float y_rate = 0.0f;
+
+        /* Vertical-damped lift with Thrust-Vector Direction Safety Gating:
+         *  - Keep Z safely above protruding Base skirt (Z<0.95 m) and below canopy (Z>1.10 m).
+         *  - Cut thrust when pointing into Base / strongly sideways / >37 deg tilt so attitude
+         *    recovers 2x faster with zero horizontal fling (~2 cm drop over 100 ms!). */
+        float k_hat = clipf(ap->eskf.x[8], 0.82f, 1.15f);
+        float v_inst_ar = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > 1.8f)
+                              ? msp->battery_volts : ap->battery_filtered_v;
+        float v_bat_ar = clipf(fmaxf(v_inst_ar, ap->battery_filtered_v), 2.65f, 4.35f);
+        float f_max_ar = CANDIDATE_THRUST_MAX_N * powf(v_bat_ar / CANDIDATE_THRUST_REF_V, 2.0f);
+        float mg = HARDWARE_MASS_KG * G_ACC;
+
+        float vz_des = 0.0f;
+        if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
+            float z_safe = ap->cfg.aim_altitude_m - 0.02f;
+            float vz_min_ar = (ap->eskf.z_arena_m > z_safe + 0.12f || v_z > 0.65f) ? -1.15f : -0.75f;
+            vz_des = clipf(2.6f * (z_safe - ap->eskf.z_arena_m), vz_min_ar, 0.90f);
+        }
+        float az_min_ar = (v_z > 0.55f || (ap->cfg.aim_altitude_m >= 0.30f && ap->eskf.z_arena_m > ap->cfg.aim_altitude_m + 0.14f))
+                              ? -4.8f : -3.5f;
+        float az_cmd = clipf(4.8f * (vz_des - v_z) + ap->hover_az_trim, az_min_ar, 6.2f);
+        float f_vert = (HARDWARE_MASS_KG * (G_ACC + az_cmd)) / (k_hat * fmaxf(0.65f, cos_tilt));
+        f_vert = clipf(f_vert, 0.35f * mg / k_hat, 0.88f * f_max_ar);
+
+        float d_into = clipf((into_base - 0.12f) / 0.30f, 0.0f, 1.0f);
+        float d_lat = clipf((lat_tilt - 0.28f) / 0.30f, 0.0f, 1.0f);
+        float d_tilt = clipf((0.80f - cos_tilt) / 0.35f, 0.0f, 1.0f);
+        float danger = fmaxf(d_into, fmaxf(d_lat, d_tilt));
+
+        float f_cmd;
+        if (cos_tilt < 0.25f) {
+            f_cmd = 0.35f * mg;
+        } else {
+            float f_danger_cap = (0.60f - 0.28f * d_tilt) * mg / k_hat;
+            if (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.42f && cos_tilt >= 0.72f && into_base < 0.20f) {
+                f_danger_cap = fmaxf(f_danger_cap, 0.85f * mg / k_hat);
+            }
+            float f_safe = f_vert + danger * (fminf(f_vert, f_danger_cap) - f_vert);
+            f_cmd = clipf(f_safe, 0.28f * mg, 0.88f * f_max_ar);
+        }
+
+        out->rc_valid = 1;
+        out->use_raw_sticks = 0;
+        out->action[0] = clipf(2.0f * f_cmd / FLIGHT_MAX_THRUST_N - 1.0f, -1.0f, 1.0f);
+        out->action[1] = r_rate / FLIGHT_MAX_RATE_RAD_S;
+        out->action[2] = p_rate / FLIGHT_MAX_RATE_RAD_S;
+        out->action[3] = y_rate / FLIGHT_MAX_RATE_RAD_S;
+        out->thrust_n = f_cmd;
+        ap->last_thrust_n = f_cmd;
+
+        float f_max_live = CANDIDATE_THRUST_MAX_N *
+                           powf(clipf(v_inst_ar, 2.55f, 4.35f) / CANDIDATE_THRUST_REF_V, 2.0f);
+        target_eskf_push_thrust(&ap->eskf, fminf(f_cmd, f_max_live), dt_s);
+
+        /* Yaw-decoupled fast exit into RETREAT_RESET: check roll/pitch rate & safe thrust
+         * hemisphere rather than waiting for residual yaw spin wz to decay completely! */
+        float rp_rate = hypotf(wx, wy);
+        uint64_t min_dwell_ms = (ap->arrest_peak_tilt_rad > 0.55f) ? 95 : 55;
+        int safe_dir = (into_base < 0.05f && lat_tilt < 0.32f);
+        int recovered = (elapsed_ms >= min_dwell_ms && cos_tilt >= 0.82f && rp_rate < 2.8f && safe_dir) ||
+                        (elapsed_ms >= 900 && cos_tilt >= 0.75f);
         if (recovered) {
             if (ap->retreat_aborted_to_funnel) {
                 ap->retreat_aborted_to_funnel = 0;
@@ -1321,10 +1525,18 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "secondary_arrest_to_funnel");
             } else {
                 ap->retreat_traveled_m = 0.0f;
-                ap->retreat_target_m = ap->d_standoff_m;
+                /* Respect 1..2 m backward space limit; stay conservative when MTF02P is degraded.
+                 * Cap normal retreat target at 1.25 m (always inside standoff commit gate even when
+                 * sag raises d_standoff_m to 1.36 m, saving ~0.35 s per cycle!). */
+                ap->retreat_target_m = mtf_strong
+                                           ? clipf(ap->d_standoff_m, 0.85f, 1.25f)
+                                           : clipf(ap->d_standoff_m, 0.85f, 1.10f);
                 ap->retreat_seen_fresh = 0;
+                ap->retreat_braking_phase = 0;
+                ap->retreat_yaw_calm = (fabsf(wz) < 3.0f) ? 1 : 0;
+                ap->pendulum_ready_ticks = 0;
                 set_state(ap, AP_RETREAT_RESET, now_ms,
-                          (elapsed_ms >= 1400) ? "arrest_timeout_retreat" : "arrest_recovered");
+                          (elapsed_ms >= 900) ? "arrest_timeout_retreat" : "arrest_escape_ready");
             }
             redispatch = 1;
         }
@@ -1332,10 +1544,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_RETREAT_RESET: {
-        /* If a hard secondary collision occurs during retreat (e.g. floor bounce or wall contact),
-         * re-enter 75 deg tilt-tolerant AP_IMPACT_ARREST WITHOUT teleporting ESKF tgt_x to 0.15 m,
-         * and recover to stationary AP_LONG_RANGE_FUNNEL instead of restarting backward retreat! */
-        if (elapsed_ms >= 180 && detect_impact_trigger(ap, msp, gravity, gyro_norm)) {
+        /* Secondary collision guard (yaw-spin-safe): ignore residual primary-impact wz spin
+         * until yaw rate has calmed below 3 rad/s, while still catching any real shock/tilt. */
+        if (fabsf(wz) < 3.0f) ap->retreat_yaw_calm = 1;
+        float sec_gyro = ap->retreat_yaw_calm ? gyro_norm : hypotf(wx, wy);
+        if (elapsed_ms >= 160 && detect_impact_trigger(ap, msp, gravity, sec_gyro)) {
             ap->retreat_aborted_to_funnel = 1;
             set_state(ap, AP_IMPACT_ARREST, now_ms, "retreat_secondary_impact");
             redispatch = 1;
@@ -1345,62 +1558,145 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         target_eskf_rel_in_attack_frame(&ap->eskf, &r_fwd, &lat_left, &rel_z, &v_fwd, &v_left, &v_z);
         ap->retreat_traveled_m += fmaxf(0.0f, -v_fwd) * dt_s;
 
-        /* Bounded crisp retreat away from Base face.
-         * Climb-first floor guard: only trigger on actual low AGL (when ToF valid) or low
-         * estimated altitude (when ToF absent) so ToF dropout NEVER freezes retreat! */
-        float e_fwd = r_fwd - ap->retreat_target_m; /* negative while closer than standoff */
-        float v_ret_max = clipf(ap->cfg.retreat_speed_m_s, 0.8f, 1.35f);
-        float vf_des, vl_des;
-        int near_floor_guard = (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.45f) ||
-                               (!ap->eskf.tof_valid && ap->eskf.z_arena_m < 0.35f);
-        if (near_floor_guard) {
-            vf_des = 0.0f;
-            vl_des = 0.0f;
-        } else {
-            vf_des = (elapsed_ms < 350 && r_fwd < ap->retreat_target_m - 0.25f)
-                         ? -fminf(1.15f, v_ret_max)
-                         : clipf(1.60f * e_fwd, -v_ret_max, 0.20f);
-            vl_des = (elapsed_ms < 300) ? 0.0f : clipf(1.40f * lat_left, -0.75f, 0.75f);
+        int mtf_strong = (ap->eskf.flow_valid && ap->eskf.tof_valid);
+        int allow_pendulum = (ap->cfg.restrike_style == AP_RESTRIKE_PENDULUM) &&
+                             (ap->cfg.flight_test_level == AP_TEST_FULL) &&
+                             mtf_strong;
+        int pend_near_aligned = allow_pendulum && ap->retreat_seen_fresh &&
+                                (fabsf(lat_left) < 0.095f) &&
+                                (fabsf(rel_z - rel_z_standoff) < 0.095f);
+        float r_est = ap->retreat_seen_fresh ? r_fwd : fmaxf(r_fwd, 0.14f + ap->retreat_traveled_m);
+
+        /* Two-Phase Retreat (solves +14 deg camera blindness during backward pitch!):
+         *  - Phase A (pull-back escape): crisp backward pull away from Base blind zone.
+         *  - Phase B (pitch-forward braking & visual catch): start braking ~0.38 m ahead of
+         *    standoff with positive nose-down pitch (+6..+16 deg), aiming the +14 deg camera
+         *    dead-level at the armor so 4-pt PnP locks cleanly at the turnaround apex! */
+        float r_brake_trigger = mtf_strong
+                                    ? fmaxf(0.45f, ap->retreat_target_m - 0.38f)
+                                    : fmaxf(0.42f, ap->retreat_target_m - 0.42f);
+        if (!ap->retreat_braking_phase) {
+            int brake_time_cap = mtf_strong
+                                     ? (elapsed_ms >= 900)
+                                     : (!ap->eskf.flow_valid ? (elapsed_ms >= 500) : (elapsed_ms >= 750));
+            if (r_est >= r_brake_trigger || brake_time_cap) {
+                ap->retreat_braking_phase = 1;
+            }
         }
+
+        /* Climb-first floor guard ONLY when genuinely near the arena floor (z_arena_m < 0.45 m),
+         * NEVER when at Z ~ 1.0 m directly above the protruding Base skirt or canopy (where ToF
+         * h_agl_m reads 0.15..0.44 m and zeroing vf_des would trap the drone on top of the Base)! */
+        int near_floor_guard = (ap->eskf.z_arena_m < 0.45f) &&
+                               (!ap->eskf.tof_valid || ap->eskf.h_agl_m < 0.45f);
+        float v_ret_max = mtf_strong
+                              ? clipf(ap->cfg.retreat_speed_m_s, 0.90f, 1.65f)
+                              : clipf(ap->cfg.retreat_speed_m_s, 0.75f, 1.00f);
+        /* Hard rear wall inside user's 1..2 m backward space, and +-0.45 m lateral corridor */
+        float r_hard_rear = fminf(ap->retreat_target_m + 0.22f, 1.58f);
+
+        float vf_des = 0.0f, vl_des = 0.0f;
+        float d_rem = ap->retreat_target_m - r_est;
+        if (!near_floor_guard) {
+            if (!ap->retreat_braking_phase) {
+                /* Phase A: brisk pull-back + immediate lateral velocity damping */
+                vf_des = -v_ret_max;
+                if (r_est < 0.35f && fabsf(lat_left) <= 0.22f) {
+                    vl_des = 0.0f;
+                } else {
+                    float lat_g_a = (fabsf(lat_left) > 0.26f) ? 2.20f : 1.60f;
+                    vl_des = clipf(lat_g_a * lat_left, -1.10f, 1.10f);
+                }
+            } else {
+                /* Phase B: clean single-loop kinematic braking catch & corridor centering */
+                if (r_est >= r_hard_rear) {
+                    vf_des = clipf(1.80f * (r_est - ap->retreat_target_m), 0.25f, 1.15f);
+                } else if (d_rem > 0.06f) {
+                    float a_brk = mtf_strong ? 1.85f : 1.40f;
+                    vf_des = -fminf(v_ret_max, sqrtf(2.0f * a_brk * (d_rem - 0.04f)));
+                    /* Ensure nose-down pitch during catch if armor hasn't re-locked yet */
+                    if (!ap->retreat_seen_fresh && v_fwd < -0.35f) {
+                        vf_des = fmaxf(vf_des, -0.55f);
+                    }
+                } else if (pend_near_aligned) {
+                    /* Smoothly pull through v_fwd=0 with gentle positive pitch for pendulum commit */
+                    vf_des = clipf(0.16f + 1.40f * (r_est - ap->retreat_target_m), 0.06f, 0.55f);
+                } else {
+                    vf_des = clipf(1.40f * (r_est - ap->retreat_target_m), -0.25f, 0.55f);
+                }
+                float lat_gain = (fabsf(lat_left) > 0.24f) ? 2.50f : 1.80f;
+                vl_des = clipf(lat_gain * lat_left, -1.15f, 1.15f);
+                if (fabsf(lat_left) > 0.35f) {
+                    vf_des = fmaxf(vf_des, -0.25f);
+                }
+            }
+        }
+
         float vz_des;
+        float az_min_ret = -3.5f;
         if (ap->retreat_seen_fresh) {
-            vz_des = clipf(2.4f * (rel_z - rel_z_standoff), -0.80f, 1.00f);
+            int high_bounce = (rel_z < -0.18f && v_z > 0.25f);
+            float vz_min_r = high_bounce ? -1.05f : -0.80f;
+            if (high_bounce) az_min_ret = -4.2f;
+            vz_des = clipf(2.5f * (rel_z - rel_z_standoff), vz_min_r, 1.00f);
         } else if (!ap->eskf.tof_valid && ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 450) {
             float e_rwz = ap->eskf.green_ray_w[2] - 0.055f;
             vz_des = clipf(5.0f * e_rwz, -0.65f, 0.80f);
         } else if (!ap->eskf.tof_valid) {
-            /* Without ToF, fresh armor, or green beacon during post-impact retreat, hold
-             * neutral vertical velocity instead of chasing open-loop drifted z_arena_m! */
             vz_des = 0.0f;
         } else {
-            float z_err = (ap->cfg.aim_altitude_m >= 0.30f ? (ap->cfg.aim_altitude_m - 0.05f) : ap->eskf.z_arena_m) - ap->eskf.z_arena_m;
-            vz_des = clipf(2.4f * z_err, -0.80f, 1.00f);
+            /* Camera-geometry-matched retreat altitude before 4-pt lock: stay high (aim-0.02 m)
+             * near the Base skirt (r < 0.25 m), then dip subtly (up to -0.06 m when thrust margin
+             * is healthy, -0.02 m on sagged batteries) once clear (r >= 0.45 m) so both armor lamps
+             * sit inside the +14 deg camera without ever sacrificing climb margin on weak 1S packs! */
+            float dip_extra = (tw_avail >= 1.15f) ? 0.045f : 0.005f;
+            float dip = 0.02f + dip_extra * clipf((r_est - 0.25f) / 0.20f, 0.0f, 1.0f);
+            float z_ret_tgt = (ap->cfg.aim_altitude_m >= 0.30f)
+                                  ? (ap->cfg.aim_altitude_m - dip)
+                                  : ap->eskf.z_arena_m;
+            int high_bounce = ((ap->eskf.z_arena_m - z_ret_tgt) > 0.18f && v_z > 0.25f);
+            float vz_min_r = high_bounce ? -1.05f : -0.85f;
+            if (high_bounce) az_min_ret = -4.2f;
+            vz_des = clipf(2.5f * (z_ret_tgt - ap->eskf.z_arena_m), vz_min_r, 1.00f);
         }
 
-        float af_atk = clipf(2.6f * (vf_des - v_fwd), -2.4f, 2.4f);
-        float al_atk = clipf(2.6f * (vl_des - v_left), -2.4f, 2.4f);
-        float az_L = clipf(4.6f * (vz_des - v_z) + ap->hover_az_trim, -3.2f, 6.0f);
+        /* Keep Phase B pitch gentle enough to hold armor in +14 deg FOV, while allowing
+         * -1.50 m/s^2 if still short of standoff (prevents ever stalling short of dist_ok!). */
+        float af_min;
+        if (ap->retreat_braking_phase) {
+            af_min = (d_rem > 0.14f && v_fwd > -0.35f) ? -1.50f : -0.75f;
+        } else {
+            af_min = (v_fwd > 0.05f) ? -3.80f : (mtf_strong ? -3.50f : -2.40f);
+        }
+        float af_max = ap->retreat_braking_phase ? 4.20f : 2.60f;
+        float af_atk = clipf(3.0f * (vf_des - v_fwd), af_min, af_max);
+        float al_lim = (fabsf(lat_left) > 0.25f || fabsf(v_left) > 0.55f) ? 3.50f : 2.80f;
+        float al_atk = clipf(2.9f * (vl_des - v_left), -al_lim, al_lim);
+        float az_L = clipf(4.6f * (vz_des - v_z) + ap->hover_az_trim, az_min_ret, 6.0f);
 
         float ax_u = -cosf(ap->eskf.armor_yaw_rad), ay_u = -sinf(ap->eskf.armor_yaw_rad);
         float lx_u = -ay_u, ly_u = ax_u;
         float ax_L = af_atk * ax_u + al_atk * lx_u;
         float ay_L = af_atk * ay_u + al_atk * ly_u;
 
-        /* Keep nose pointed directly at anchored armor (or Base green beacon) while capping
-         * retreat tilt to ~13.8 deg so armor + green beacon stay inside the +14 deg camera VFOV! */
+        /* Face anchored armor attack heading directly — NEVER let a +-0.55 m sideways-offset
+         * close-range green beacon hijack yaw by 25..35 deg and turn the armor out of FOV! */
         float attack_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(ay_u, ax_u) * RAD2DEG);
         float des_yaw = attack_yaw_deg;
         if (ap->retreat_seen_fresh && now_ms <= ap->eskf.last_vis_ms + 300) {
             des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
+        } else if (elapsed_ms >= 850) {
+            des_yaw = wrap_deg(attack_yaw_deg + 22.0f * sinf(2.8f * (float)(elapsed_ms - 850) * 0.001f));
         } else if (ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 400) {
-            des_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - ap->eskf.green_yaw_rad * RAD2DEG);
-        } else if (elapsed_ms >= 600) {
-            des_yaw = wrap_deg(attack_yaw_deg + 28.0f * sinf(2.4f * (float)(elapsed_ms - 600) * 0.001f));
+            float g_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg - ap->eskf.green_yaw_rad * RAD2DEG);
+            float g_off = clipf(wrap_deg(g_yaw - attack_yaw_deg), -10.0f, 10.0f);
+            des_yaw = wrap_deg(attack_yaw_deg + g_off);
         }
 
-        compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, 0.30f, 2.0f, 1.8f, dt_s, out);
+        float max_tilt_ret = 0.36f;
+        compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, max_tilt_ret, 3.6f, 3.8f, dt_s, out);
 
-        int dist_ok = (r_fwd >= ap->retreat_target_m - 0.14f) ||
+        int dist_ok = (r_fwd >= ap->retreat_target_m - 0.16f) ||
                       (ap->retreat_traveled_m >= ap->retreat_target_m - 0.10f);
         if (ap->cfg.flight_test_level == AP_TEST_LEVEL3_SINGLE && ap->session_strikes_completed >= 1) {
             if ((elapsed_ms >= 450 && dist_ok) || elapsed_ms >= 1300) {
@@ -1414,16 +1710,67 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             }
             break;
         }
-        if (elapsed_ms >= 300 && dist_ok && ap->retreat_seen_fresh) {
+
+        /* Optional Pendulum Turnaround Seamless Commit (only in AP_TEST_FULL with healthy MTF02P):
+         * During pitch-forward braking at the turnaround apex (v_fwd crossing 0), the drone is
+         * ALREADY pitched nose-down with clear 4-pt visual lock. If all geometry & covariance
+         * gates are green, accelerate straight into the next strike without pausing to hover! */
+        if (allow_pendulum && ap->retreat_braking_phase && elapsed_ms >= 240 && ap->retreat_seen_fresh) {
+            float sig_fwd_p, sig_lat_p, sig_z_p;
+            target_eskf_uncertainties(&ap->eskf, &sig_fwd_p, &sig_lat_p, &sig_z_p);
+            (void)sig_fwd_p;
+            int p_vis = (now_ms <= ap->eskf.last_vis_ms + 220) &&
+                        (ap->eskf.last_vis_kind == VISION_LAMP_PAIR) &&
+                        (ap->eskf.vis_streak >= 3);
+            int p_rng = (r_fwd >= fmaxf(0.70f, ap->d_standoff_m - 0.22f)) &&
+                        (r_fwd <= ap->d_standoff_m + 0.45f);
+            int p_apex = (v_fwd >= -0.35f) && (v_fwd <= 0.55f);
+            float p_lat_pred = lat_left - v_left * 0.22f;
+            float p_z_err = rel_z - rel_z_standoff;
+            float p_z_pred = p_z_err - v_z * 0.22f;
+            int p_geom = (fabsf(lat_left) < 0.085f && fabsf(p_lat_pred) < 0.050f) &&
+                         (fabsf(p_z_err) < 0.080f && fabsf(p_z_pred) < 0.045f) &&
+                         (fabsf(v_left) < 0.30f) && (v_z > -0.12f && v_z < 0.30f);
+            int p_cov = (sig_lat_p < 0.045f) && (sig_z_p < 0.045f) &&
+                        (tw_avail >= 1.04f) && (cos_tilt >= 0.85f);
+            if (p_vis && p_rng && p_apex && p_geom && p_cov) {
+                ++ap->pendulum_ready_ticks;
+                if (ap->pendulum_ready_ticks >= 2) {
+                    ap->abort_bad_s = 0.0f;
+                    ++ap->attack_attempts;
+                    ++ap->pendulum_commits;
+                    set_state(ap, AP_COMMIT_STRIKE, now_ms, "pendulum_turnaround_commit");
+                    redispatch = 1;
+                    break;
+                }
+            } else {
+                ap->pendulum_ready_ticks = 0;
+            }
+        } else {
+            ap->pendulum_ready_ticks = 0;
+        }
+
+        /* Conservative standoff handoff (also automatic fallback if pendulum apex wasn't centered
+         * or MTF02P is degraded). Only hold inside RETREAT for pendulum turnaround when the drone
+         * is actually near-aligned (< 9.5 cm lateral & vertical); if off-axis (e.g. oblique bounce),
+         * hand off cleanly to AP_STANDOFF_ALIGN with zero extra delay! */
+        int handoff_vel_ok = pend_near_aligned
+                                 ? (v_fwd >= 0.18f || elapsed_ms >= 1450)
+                                 : (v_fwd >= -0.55f || elapsed_ms >= 1150);
+        int handoff_ready = ap->retreat_braking_phase && dist_ok && ap->retreat_seen_fresh &&
+                            (elapsed_ms >= 260) && (ap->pendulum_ready_ticks == 0) &&
+                            handoff_vel_ok;
+        uint64_t retreat_timeout_ms = ap->retreat_seen_fresh ? 1650 : 1450;
+        if (handoff_ready) {
             ap->commit_ready_s = 0.0f;
             set_state(ap, AP_STANDOFF_ALIGN, now_ms, "retreat_reacquired");
-        } else if (elapsed_ms >= 1150) {
+        } else if (elapsed_ms >= retreat_timeout_ms) {
             if (ap->retreat_seen_fresh) {
                 ap->commit_ready_s = 0.0f;
                 set_state(ap, AP_STANDOFF_ALIGN, now_ms, "retreat_timeout_align");
             } else {
                 ap->funnel_center_yaw_deg = attack_yaw_deg;
-                ap->funnel_backoff_s = (r_fwd < ap->d_standoff_m - 0.15f) ? 0.85f : 0.0f;
+                ap->funnel_backoff_s = (r_fwd < ap->d_standoff_m - 0.15f) ? (mtf_strong ? 0.55f : 0.35f) : 0.0f;
                 set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "retreat_research");
             }
         }

@@ -26,6 +26,11 @@ typedef enum {
 } AutopilotFlightTestLevel;
 
 typedef enum {
+    AP_RESTRIKE_CONSERVATIVE = 0, /* Retreat + pitch-forward catch -> brief verified STANDOFF_ALIGN */
+    AP_RESTRIKE_PENDULUM = 1      /* Seamless turnaround commit from braking apex when all gates green & MTF healthy */
+} AutopilotRestrikeStyle;
+
+typedef enum {
     AP_IDLE = 0,
     AP_PREFLIGHT_CALIB = 1,
     AP_TAKEOFF_CLIMB = 2,
@@ -64,6 +69,7 @@ typedef struct {
     int target_color;              /* 0=red, 1=blue */
     int residual_policy_enabled;   /* Phase 5 optional bounded residual hook (default 0) */
     AutopilotFlightTestLevel flight_test_level; /* Phase 4 progressive safety gate (default AP_TEST_FULL) */
+    AutopilotRestrikeStyle restrike_style;      /* Post-impact turnaround style (conservative vs pendulum) */
     float hover_altitude_m;        /* Level 1 hover target AGL (m, default 0.80 if <= 0) */
     unsigned waypoint_count;
     MissionWaypoint waypoints[AUTOPILOT_MAX_WAYPOINTS];
@@ -136,11 +142,16 @@ typedef struct {
     float ballistic_hold_yaw_deg;
     uint64_t last_impact_ms;
 
-    /* Retreat state */
+    /* Escape-vector arrest & two-phase retreat state */
+    float arrest_peak_tilt_rad;
     float retreat_traveled_m;
     float retreat_target_m;
     int retreat_seen_fresh;
     int retreat_aborted_to_funnel;
+    int retreat_braking_phase;
+    int retreat_yaw_calm;
+    unsigned pendulum_ready_ticks;
+    unsigned pendulum_commits;
 
     /* Impact & counters */
     unsigned impact_count;
@@ -188,6 +199,7 @@ void autopilot_core_reset(AutopilotCore *ap, const AutopilotConfig *cfg);
 void autopilot_core_update_config(AutopilotCore *ap, const AutopilotConfig *cfg);
 const char *autopilot_state_name(AutopilotState state);
 const char *autopilot_flight_test_level_name(AutopilotFlightTestLevel level);
+const char *autopilot_restrike_style_name(AutopilotRestrikeStyle style);
 
 /* Compute adaptive standoff distance & available T/W for a desired strike speed. */
 float autopilot_compute_standoff(float strike_speed_m_s, float k_hat, float battery_v,
