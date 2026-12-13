@@ -42,7 +42,7 @@ SC3336默认800×424 RAW10 75.00 FPS（2×横向/3×纵向抽样，99.1%纵向�
 
 - `output_enabled`只表示初始化许可；`rc_output_active`/`rc_tx_count`及发送时戳才说明是否发送。
 - `rc_sent_valid`标识是否曾成功发送；`sent_rc`是最后发送值，不一定是当前发送，物理通道顺序由回读映射决定。
-- `autopilot_core` 撞击恢复阶段启用 `FLIGHT_SAFETY_IMPACT_ARREST`（容忍 75° 倾角主动改平），已移除此前 `command_invalid` 永久锁死 `handoff.released` 的危险逻辑；飞控侧通过 MSP RC 帧到期交还输入，当前补丁设为 100 ms。
+- `autopilot_core` 撞击恢复阶段启用 `FLIGHT_SAFETY_IMPACT_ARREST`（容忍 75° 倾角主动改平、偏航角速率置零保 1S 混控余量、推力方向指向基地/侧向/大倾角时降推力防甩飞），结合 SO(3) 陀螺超前补偿与两阶段退回/前倾刹车视觉重捕，支持 `--restrike-style conservative|pendulum`（`/oem/drone/runtime_params` 中 `restrike_style`，弱 MTF02P 时自动回退保守对准），状态文件额外上报 `restrike_style` 与 `pendulum_commits`；已移除此前 `command_invalid` 永久锁死 `handoff.released` 的危险逻辑；飞控侧通过 MSP RC 帧到期交还输入，当前补丁设为 100 ms。
 - 可控测距故障转为 `position_hold_landing`，`hold_landing/hold_landed` 标识降落和近地收油完成。飞控、姿态和映射的可用条件见[定点说明](POSITION_HOLD.md)。
 - `position_hold_horizontal_mode/reason`区分0回正/1位置/2短时旧速度宽限/3速度制动，`position_hold_attitude_prediction_ms`显示本周期预测跨度。`position_hold_mode/reason`、`hold_height_guard`、高度/目标/速度/推力和光流补偿用于区分完整定点、仅定高、短时预测和故障退出。
 - 初始化恢复事件为`output_ready`，仅允许未ARM、接管关闭且接收机健康时完成；旧start/output0记录不能覆盖后续恢复事实。
