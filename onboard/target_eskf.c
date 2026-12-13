@@ -292,13 +292,16 @@ static void apply_mtf_alignment(unsigned alignment, float rotation_deg,
 }
 
 /* Trapezoidal integration of gyro over the full optical-flow integration window
- * [end - interval, end] (matches flight-proven position_hold.c:flow_gyro).
- * Falls back cleanly to nearest sample or live gyro when history is absent. */
+ * [end - interval, end] (matches flight-proven position_hold.c:flow_gyro), plus
+ * angular-rate excursion span across [start - 15 ms, end + 20 ms] to detect rapid
+ * pitch/roll snap reversals where small timing/scale mismatch leaks into flow velocity. */
 static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *mtf,
-                                      float delay_ms, const float bias[3], float gx_gy[2])
+                                      float delay_ms, const float bias[3],
+                                      float gx_gy[2], float *w_span_out)
 {
     gx_gy[0] = msp->rates_rad_s[0] - bias[0];
     gx_gy[1] = msp->rates_rad_s[1] - bias[1];
+    if (w_span_out) *w_span_out = 0.0f;
     unsigned n = msp->gyro_history_count;
     if (!n || n > MSP_GYRO_HISTORY) return;
 
@@ -308,6 +311,31 @@ static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *m
                                          : (double)mtf->flow_delta_ms;
     if (!(interval > 1.0 && interval <= 100.0)) interval = 20.4;
     double start = end - interval;
+
+    if (w_span_out) {
+        int have_span = 0;
+        float min_w[2] = {0.0f, 0.0f}, max_w[2] = {0.0f, 0.0f};
+        for (unsigned i = 0; i < n; ++i) {
+            double tm = msp->gyro_history[i].time_ms;
+            if (tm >= start - 15.0 && tm <= end + 20.0) {
+                float wx_i = msp->gyro_history[i].rates[0];
+                float wy_i = msp->gyro_history[i].rates[1];
+                if (!have_span) {
+                    min_w[0] = max_w[0] = wx_i;
+                    min_w[1] = max_w[1] = wy_i;
+                    have_span = 1;
+                } else {
+                    if (wx_i < min_w[0]) min_w[0] = wx_i;
+                    if (wx_i > max_w[0]) max_w[0] = wx_i;
+                    if (wy_i < min_w[1]) min_w[1] = wy_i;
+                    if (wy_i > max_w[1]) max_w[1] = wy_i;
+                }
+            }
+        }
+        if (have_span) {
+            *w_span_out = hypotf(max_w[0] - min_w[0], max_w[1] - min_w[1]);
+        }
+    }
 
     /* Check monotonic history covering [start, end] */
     int mono = (n >= 2);
@@ -557,37 +585,60 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                                ? (float)(mtf->range_received_ms - e->last_tof_ms) * 0.001f
                                : 0.0204f;
             float raw_jump = e->has_prev_raw_tof ? (raw_h - e->prev_raw_tof_m) : 0.0f;
+            float exp_tof_delta = e->vz_m_s * tof_dt;
+            float slope_err = raw_jump - exp_tof_delta; /* >0: ground sloped down; <0: ground sloped up */
             float pred_agl = e->z_arena_m - e->terrain_z_m;
             float innov = raw_h - pred_agl;
-            /* A real terrain step (pad cliff, tower edge, Base plinth) produces a single-tick
-             * raw ToF discontinuity (|raw_jump| > 0.11 m). Update terrain_z_m by the signed
-             * step delta (-raw_jump) rather than (z_arena_m - raw_h), so slow inertial Z drift
-             * can NEVER get permanently trapped inside terrain_z_m! */
+            /* 1) Hard terrain cliff (pad edge, tower, Base plinth step): |raw_jump| > 0.11 m.
+             * 2) Free-flight steep Base skirt/chamfer (> 220 ms after impact, |slope_err| > 0.018 m
+             *    in 20 ms = > 4.5 g impossible unmodeled jump!): ALWAYS absorb into terrain_z_m so
+             *    the 0.02..0.11 m gap NEVER injects a +0.80 m phantom climb and drops the drone!
+             * 3) Shallow sloped Base skirt (0.008..0.018 m/tick): absorb only when horizontal
+             *    speed v_h can physically traverse the slope (<= 1.45 * v_h * tof_dt + 0.004 m),
+             *    preserving immediate detection of vertical upward impact bounces (< 220 ms)! */
+            float slope_raw_thr = e->target_anchored ? 0.004f : 0.020f;
+            float slope_err_thr = e->target_anchored ? 0.008f : 0.025f;
+            float max_slope_dz = 1.45f * v_horiz * tof_dt + 0.004f;
+            int post_impact_impulse = (e->last_impact_ms != 0 && now_ms >= e->last_impact_ms &&
+                                       now_ms <= e->last_impact_ms + 220);
+            int steep_freeflight_step = e->target_anchored && !post_impact_impulse &&
+                                        fabsf(slope_err) > 0.018f && fabsf(raw_jump) > 0.012f;
+            int slope_kinematically_ok = (!e->target_anchored) || steep_freeflight_step ||
+                                         (fabsf(raw_jump) <= max_slope_dz);
             if (e->has_prev_raw_tof && fabsf(raw_jump) > 0.11f) {
                 e->terrain_z_m = clipf(e->terrain_z_m - raw_jump, 0.0f, 2.20f);
                 ++e->terrain_step_count;
             } else if (fabsf(innov) > 0.35f && e->has_prev_raw_tof && fabsf(raw_jump) > 0.07f) {
                 e->terrain_z_m = clipf(e->terrain_z_m - raw_jump, 0.0f, 2.20f);
                 ++e->terrain_step_count;
+            } else if (e->has_prev_raw_tof && slope_kinematically_ok && e->terrain_z_m > 0.02f &&
+                       raw_jump > slope_raw_thr && slope_err > slope_err_thr) {
+                e->terrain_z_m = clipf(e->terrain_z_m - slope_err, 0.0f, 2.20f);
+            } else if (e->has_prev_raw_tof && slope_kinematically_ok &&
+                       raw_jump < -slope_raw_thr && slope_err < -slope_err_thr) {
+                e->terrain_z_m = clipf(e->terrain_z_m - slope_err, 0.0f, 2.20f);
             } else {
                 /* Continuous surface: fuse height + vertical velocity cleanly.
-                 * NEVER decay terrain_z_m while target_locked over the Base plinth,
-                 * or terminal ballistic strike will think it dropped 13 cm and pull up! */
-                if (e->terrain_z_m > 0.0f && !e->target_locked &&
-                    ((e->terrain_z_m < 0.18f && raw_h > 0.35f) ||
-                     (e->terrain_z_m < 0.55f && raw_h > 0.45f && fabsf(raw_jump) < 0.06f))) {
+                 * Decay residual terrain_z_m when over flat arena floor (either unlocked OR
+                 * backed past the 0.72 m Base plinth), and reconcile immediately with 4-pt PnP! */
+                float r_anchor = e->target_anchored ? hypotf(e->x[0], e->x[1]) : 0.0f;
+                if (e->terrain_z_m > 0.0f && e->target_anchored && r_anchor > 0.72f &&
+                    raw_h > 0.45f && fabsf(raw_jump) < 0.06f) {
+                    e->terrain_z_m *= 0.85f;
+                    if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
+                } else if (e->terrain_z_m > 0.0f && !e->target_locked &&
+                           ((e->terrain_z_m < 0.18f && raw_h > 0.35f) ||
+                            (e->terrain_z_m < 0.55f && raw_h > 0.45f && fabsf(raw_jump) < 0.06f))) {
                     e->terrain_z_m *= 0.94f;
                 }
-                /* If 4-point armor PnP is locked at > 2.2 m (far from Base plinth) with known
-                 * nominal armor altitude, gently bleed off residual launch-pad terrain_z_m bias. */
-                if (e->terrain_z_m > 0.04f && e->aim_altitude_m >= 0.30f && raw_h > 0.25f &&
+                if (e->aim_altitude_m >= 0.30f && raw_h > 0.25f &&
                     e->target_locked && e->last_vis_kind == VISION_LAMP_PAIR &&
-                    e->last_vis_range_m > 2.20f &&
+                    e->last_vis_range_m > 0.45f &&
                     e->vis_updates >= 4 && now_ms <= e->last_vis_ms + 300) {
                     float z_pnp = clipf(e->aim_altitude_m - e->x[2], 0.15f, 3.60f);
                     float terr_pnp = clipf(z_pnp - raw_h, 0.0f, 2.20f);
-                    if (terr_pnp < e->terrain_z_m - 0.06f) {
-                        e->terrain_z_m += 0.12f * (terr_pnp - e->terrain_z_m);
+                    if (fabsf(terr_pnp - e->terrain_z_m) > 0.03f) {
+                        e->terrain_z_m += 0.45f * (terr_pnp - e->terrain_z_m);
                     }
                 }
                 float z_meas = raw_h + e->terrain_z_m;
@@ -650,63 +701,81 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
 
     /* ---- 3. Soft X/Y Calibrated Optical Flow Fusion (optional helper, never hard-required) ----
      * Decoupled from hard tof_valid gating: uses ToF AGL when healthy, or soft z_arena_m
-     * height fallback with inflated variance during brief ToF dropouts. */
+     * height fallback with inflated variance during brief ToF dropouts.
+     * Blank flow fusion for 150 ms post-impact and during violent roll/pitch rate shocks (>3.5 rad/s)
+     * or extreme angular-rate slew (w_span > 2.2 rad/s), and inflate sigma_v with physics-based
+     * rotation/slew uncertainty so gyro-derotation mismatch NEVER injects phantom velocity spikes! */
+    int impact_flow_blank = (e->last_impact_ms != 0 && now_ms >= e->last_impact_ms &&
+                             now_ms <= e->last_impact_ms + 150) ||
+                            (fabsf(msp->rates_rad_s[0]) > 3.5f || fabsf(msp->rates_rad_s[1]) > 3.5f);
     if (mtf && mtf->valid && mtf->received_ms != e->last_flow_ms &&
         cos_tilt > 0.65f &&
         ((e->tof_valid && e->h_agl_m >= 0.07f) || (!e->tof_valid && airborne && e->z_arena_m >= 0.18f))) {
         e->last_flow_ms = mtf->received_ms;
         e->last_flow_quality = mtf->flow_quality;
-        if (mtf->flow_quality >= 38) {
+        if (impact_flow_blank) {
+            /* Consume stale impact-window packet without corrupting velocity or dropping flow_valid */
+            e->last_flow_integ_ms = mtf->received_ms;
+        } else if (mtf->flow_quality >= 38) {
             float delay_ms = mtf->has_flow_delay ? mtf->flow_delay_ms : MTF02_DEFAULT_FLOW_DELAY_MS;
             float gx_gy[2];
-            integrate_delayed_gyro_xy(msp, mtf, delay_ms, e->gyro_bias, gx_gy);
+            float w_span = 0.0f;
+            integrate_delayed_gyro_xy(msp, mtf, delay_ms, e->gyro_bias, gx_gy, &w_span);
 
-            float fx_b, fy_b;
-            apply_mtf_alignment(mtf_alignment, mtf_rotation_deg,
-                                mtf->flow_rate_x_rad_s, mtf->flow_rate_y_rad_s,
-                                &fx_b, &fy_b);
-            float h_surf = e->tof_valid
-                               ? fmaxf(0.08f, e->h_agl_m)
-                               : clipf(e->z_arena_m - e->terrain_z_m, 0.20f, 3.00f);
-            float v_fwd_b = -(fy_b - gx_gy[1]) * h_surf;
-            float v_left_b = (fx_b - gx_gy[0]) * h_surf;
-
-            /* Rotate body horizontal velocity into Launch-Local FLU */
-            float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
-            float vx_meas = cy * v_fwd_b - sy * v_left_b;
-            float vy_meas = sy * v_fwd_b + cy * v_left_b;
-
-            float q_norm = clipf((float)(mtf->flow_quality - 35) / 80.0f, 0.0f, 1.0f);
-            if (e->flow_vel_valid && mtf->received_ms > e->last_flow_integ_ms &&
-                mtf->received_ms - e->last_flow_integ_ms <= 120) {
-                float fdt = (float)(mtf->received_ms - e->last_flow_integ_ms) * 0.001f;
-                float v_tau = 0.060f + 0.055f * (1.0f - q_norm);
-                float alpha = fdt / (v_tau + fdt);
-                float old_vx = e->flow_vel[0];
-                float old_vy = e->flow_vel[1];
-                e->flow_vel[0] += alpha * (vx_meas - e->flow_vel[0]);
-                e->flow_vel[1] += alpha * (vy_meas - e->flow_vel[1]);
-                if (armed && airborne) {
-                    e->ego_pos[0] += 0.5f * (old_vx + e->flow_vel[0]) * fdt;
-                    e->ego_pos[1] += 0.5f * (old_vy + e->flow_vel[1]) * fdt;
-                }
+            if (w_span > 2.2f) {
+                /* Violent angular jerk across the flow integration window: derotation timing
+                 * error dominates translational signal, so skip cleanly without dropping flow_valid. */
+                e->last_flow_integ_ms = mtf->received_ms;
             } else {
-                e->flow_vel[0] = vx_meas;
-                e->flow_vel[1] = vy_meas;
-                e->flow_vel_valid = 1;
+                float fx_b, fy_b;
+                apply_mtf_alignment(mtf_alignment, mtf_rotation_deg,
+                                    mtf->flow_rate_x_rad_s, mtf->flow_rate_y_rad_s,
+                                    &fx_b, &fy_b);
+                float h_surf = e->tof_valid
+                                   ? fmaxf(0.08f, e->h_agl_m)
+                                   : clipf(e->z_arena_m - e->terrain_z_m, 0.20f, 3.00f);
+                float v_fwd_b = -(fy_b - gx_gy[1]) * h_surf;
+                float v_left_b = (fx_b - gx_gy[0]) * h_surf;
+
+                /* Rotate body horizontal velocity into Launch-Local FLU */
+                float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
+                float vx_meas = cy * v_fwd_b - sy * v_left_b;
+                float vy_meas = sy * v_fwd_b + cy * v_left_b;
+
+                float q_norm = clipf((float)(mtf->flow_quality - 35) / 80.0f, 0.0f, 1.0f);
+                if (e->flow_vel_valid && mtf->received_ms > e->last_flow_integ_ms &&
+                    mtf->received_ms - e->last_flow_integ_ms <= 120) {
+                    float fdt = (float)(mtf->received_ms - e->last_flow_integ_ms) * 0.001f;
+                    float v_tau = 0.060f + 0.055f * (1.0f - q_norm) + 0.10f * w_span;
+                    float alpha = fdt / (v_tau + fdt);
+                    float old_vx = e->flow_vel[0];
+                    float old_vy = e->flow_vel[1];
+                    e->flow_vel[0] += alpha * (vx_meas - e->flow_vel[0]);
+                    e->flow_vel[1] += alpha * (vy_meas - e->flow_vel[1]);
+                    if (armed && airborne) {
+                        e->ego_pos[0] += 0.5f * (old_vx + e->flow_vel[0]) * fdt;
+                        e->ego_pos[1] += 0.5f * (old_vy + e->flow_vel[1]) * fdt;
+                    }
+                } else {
+                    e->flow_vel[0] = vx_meas;
+                    e->flow_vel[1] = vy_meas;
+                    e->flow_vel_valid = 1;
+                }
+                e->last_flow_integ_ms = mtf->received_ms;
+
+                /* Softened optical-flow noise with physics-based gyro-derotation uncertainty
+                 * (lens scale error ~14% * |w_xy| + timing/window mismatch ~0.55 * w_span) * h_surf. */
+                float w_xy_norm = hypotf(gx_gy[0], gx_gy[1]);
+                float sigma_rot = (0.14f * w_xy_norm + 0.55f * w_span) * h_surf;
+                float sigma_v = (0.34f - 0.14f * q_norm) + (e->tof_valid ? 0.0f : 0.22f) + sigma_rot;
+                float r_var = sigma_v * sigma_v;
+
+                float Hx[ESKF_DIM] = {0}; Hx[3] = 1.0f;
+                float Hy[ESKF_DIM] = {0}; Hy[4] = 1.0f;
+                eskf_scalar_update(e, Hx, vx_meas - e->x[3], r_var, 3.0f, 6.5f, 1);
+                eskf_scalar_update(e, Hy, vy_meas - e->x[4], r_var, 3.0f, 6.5f, 1);
+                e->flow_valid = 1;
             }
-            e->last_flow_integ_ms = mtf->received_ms;
-
-            /* Softened optical-flow noise with tighter Huber/hard gating so flow assists
-             * hover/corridor cleanly without ever overpowering 4-point armor PnP. */
-            float sigma_v = (0.34f - 0.14f * q_norm) + (e->tof_valid ? 0.0f : 0.22f);
-            float r_var = sigma_v * sigma_v;
-
-            float Hx[ESKF_DIM] = {0}; Hx[3] = 1.0f;
-            float Hy[ESKF_DIM] = {0}; Hy[4] = 1.0f;
-            eskf_scalar_update(e, Hx, vx_meas - e->x[3], r_var, 3.0f, 6.5f, 1);
-            eskf_scalar_update(e, Hy, vy_meas - e->x[4], r_var, 3.0f, 6.5f, 1);
-            e->flow_valid = 1;
         } else {
             e->flow_valid = 0;
             if (now_ms > e->last_flow_integ_ms + 200) e->flow_vel_valid = 0;
@@ -1072,8 +1141,10 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
 {
     if (!e) return;
     /* Impact = high-confidence geometric landmark event:
-     * Re-anchor target position 0.12 m in front of current ego pose along impact axis,
-     * NEVER teleport ego_pos and NEVER reset/halve b_a or k_hat! */
+     * Re-anchor target position 0.14 m in front of current ego pose along impact axis,
+     * reset pre-impact forward phantom velocity to a conservative bounce estimate,
+     * inflate p_rel & v_ego covariances so the first post-impact flow/PnP frame snaps
+     * immediately, and NEVER teleport ego_pos or reset/halve b_a or k_hat! */
     float attack_yaw_rad;
     if (e->target_locked) {
         attack_yaw_rad = wrap_rad(e->armor_yaw_rad + 3.14159265f);
@@ -1082,8 +1153,25 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
         e->armor_yaw_rad = wrap_rad(attack_yaw_rad + 3.14159265f);
     }
     float fx = cosf(attack_yaw_rad), fy = sinf(attack_yaw_rad);
-    e->x[0] = 0.12f * fx;
-    e->x[1] = 0.12f * fy;
+    float lx = -fy, ly = fx;
+    e->x[0] = 0.14f * fx;
+    e->x[1] = 0.14f * fy;
+
+    /* Reset pre-impact forward momentum in the estimator: hitting the armor plate
+     * immediately destroys forward speed (+1.2..+2.4 m/s) and induces a small rebound.
+     * Keeping stale +2.0 m/s while optical flow is gated at high tilt would otherwise
+     * integrate p_rel negative (phantom flight through the Base!). */
+    float v_fwd = e->x[3] * fx + e->x[4] * fy;
+    float v_left = e->x[3] * lx + e->x[4] * ly;
+    float v_fwd_post = (v_fwd > 0.15f) ? (-0.25f * clipf(v_fwd, 0.15f, 2.20f)) : v_fwd;
+    float v_left_post = 0.65f * v_left;
+    e->x[3] = v_fwd_post * fx + v_left_post * lx;
+    e->x[4] = v_fwd_post * fy + v_left_post * ly;
+    if (e->flow_vel_valid) {
+        e->flow_vel[0] = e->x[3];
+        e->flow_vel[1] = e->x[4];
+    }
+
     if (!e->tof_valid) {
         /* Post-impact bounce impulse is unobservable without ToF; clear any corrupted
          * vertical velocity spike and gently anchor height to the armor we just struck. */
@@ -1097,17 +1185,23 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
     if (e->aim_altitude_m >= 0.30f) {
         e->x[2] = clipf(e->aim_altitude_m - e->z_arena_m, -0.35f, 0.35f);
     }
-    /* Inflate target relative covariance generously so first post-retreat visual frame
-     * immediately re-centers even a 0.6-1.0 m bounce offset while keeping b_a & k_hat untouched */
-    for (int i = 0; i < 3; ++i) {
+    /* Inflate target relative position & velocity covariance generously so first
+     * post-impact flow/visual frames immediately lock true bounce state, while
+     * keeping b_a (6..7) & k_hat (8) estimates and covariance intact. */
+    for (int i = 0; i < 6; ++i) {
         for (int j = 0; j < ESKF_DIM; ++j)
             e->P[i][j] = e->P[j][i] = 0.0f;
     }
     e->P[0][0] = 0.36f;
     e->P[1][1] = 0.36f;
     e->P[2][2] = 0.16f;
+    e->P[3][3] = 0.30f;
+    e->P[4][4] = 0.30f;
+    e->P[5][5] = 0.40f;
+    e->last_impact_ms = e->last_ms;
     e->target_locked = 1;
     e->target_anchored = 1;
+    e->vis_streak = 0;
     e->target_world_anchor[0] = e->ego_pos[0] + e->x[0];
     e->target_world_anchor[1] = e->ego_pos[1] + e->x[1];
     e->target_world_anchor[2] = e->z_arena_m + e->x[2];

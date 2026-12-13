@@ -78,6 +78,7 @@ typedef struct {
     /* Target lock & geometry state */
     int target_locked;
     int target_anchored;       /* Set on first confirmed Base impact */
+    uint64_t last_impact_ms;   /* Timestamp of most recent impact (blanks stale lagged flow) */
     unsigned vis_updates;
     unsigned vis_rejects;
     unsigned vis_streak;

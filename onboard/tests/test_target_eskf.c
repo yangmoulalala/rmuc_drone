@@ -153,12 +153,24 @@ static void test_distractor_rejection_and_online_k_hat(void)
     build_synthetic_measurement(4.0f, 0.0f, 0.06f, VISION_LAMP_PAIR, &real_base);
     assert(target_eskf_update_vision(&e, 3014, &msp, &real_base) == 1);
 
-    /* Impact re-anchor MUST preserve k_hat and ego_pos! */
+    /* Impact re-anchor MUST preserve k_hat, b_a, and ego_pos, reset forward phantom velocity,
+     * and inflate velocity covariance so post-impact flow/vision snaps immediately! */
+    e.x[3] = 2.10f;
+    e.x[4] = 0.40f;
+    e.x[6] = -0.35f;
+    e.x[7] = 0.22f;
     float k_before = e.x[8];
+    float ba0_before = e.x[6];
+    float ba1_before = e.x[7];
     float ego_x_before = e.ego_pos[0];
     target_eskf_on_impact(&e, 0.0f);
     assert(fabsf(e.x[8] - k_before) < 1e-6f);
+    assert(fabsf(e.x[6] - ba0_before) < 1e-6f);
+    assert(fabsf(e.x[7] - ba1_before) < 1e-6f);
     assert(fabsf(e.ego_pos[0] - ego_x_before) < 1e-6f);
+    assert(e.x[3] < 0.0f && e.x[3] > -0.70f); /* forward phantom velocity reversed to conservative bounce */
+    assert(e.P[3][3] >= 0.28f && e.P[4][4] >= 0.28f);
+    assert(e.vis_streak == 0);
     assert(e.target_anchored == 1);
     printf("test_distractor_rejection_and_online_k_hat PASS (k_hat=%.3f)\n", e.x[8]);
 }
@@ -380,6 +392,209 @@ static void test_cam_magic_and_weak_mtf_green_resilience(void)
            e.x[3], e.z_arena_m);
 }
 
+static void test_post_impact_flow_blank_and_sloped_skirt_descent(void)
+{
+    /* 1. 95 ms post-impact + >3.5 rad/s flow blanking MUST reject lagged impact spikes
+     *    without dropping flow_valid, then resume clean fusion once calm. */
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 1.00f, 1.06f);
+    e.last_ms = 1000;
+    e.z_arena_m = 1.00f;
+    e.h_agl_m = 0.80f;
+    e.terrain_z_m = 0.20f;
+    e.tof_valid = 1;
+    e.tof_initialized = 1;
+    e.last_tof_ms = 1000;
+    e.flow_valid = 1;
+    e.flow_vel_valid = 1;
+    e.last_flow_ms = 980;
+    e.last_flow_integ_ms = 980;
+    e.x[3] = 2.00f;
+    e.x[4] = 0.0f;
+
+    target_eskf_on_impact(&e, 0.0f);
+    assert(e.last_impact_ms == 1000);
+    assert(e.x[3] < 0.0f && e.x[3] > -0.60f);
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.mission_supported = 1;
+    msp.mission_accel_g[2] = 1.0f;
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1;
+    mtf.range_quality = 255;
+    mtf.distance_mm = 800;
+    mtf.valid = 1;
+    mtf.flow_quality = 140;
+    mtf.flow_delta_ms = 20;
+    mtf.flow_delta_us = 20000ULL;
+
+    /* At +30 ms post-impact, inject huge lagged spike (-3.2 m/s) -> MUST be blanked! */
+    msp.last_mission_ms = 1030;
+    mtf.range_received_ms = 1030;
+    mtf.received_ms = 1030;
+    mtf.received_us = 1030000ULL;
+    mtf.flow_rate_y_rad_s = 4.0f; /* -(4.0 - 0) * 0.80 = -3.20 m/s */
+    target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+    target_eskf_predict_and_fuse_sensors(&e, 1030, 0.0142857f, &msp, &mtf, 0, 0.0f, 1, 1);
+    assert(e.flow_valid == 1);
+    assert(e.x[3] > -0.80f);
+
+    /* At +120 ms (still inside 150 ms impact blank) -> MUST still be blanked! */
+    msp.last_mission_ms = 1120;
+    msp.rates_rad_s[1] = 0.5f;
+    mtf.range_received_ms = 1120;
+    mtf.received_ms = 1120;
+    mtf.received_us = 1120000ULL;
+    mtf.flow_rate_y_rad_s = 9.0f;
+    target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+    target_eskf_predict_and_fuse_sensors(&e, 1120, 0.0142857f, &msp, &mtf, 0, 0.0f, 1, 1);
+    assert(e.flow_valid == 1);
+    assert(e.x[3] > -0.85f);
+
+    /* At +180 ms (>150 ms) with violent angular jerk in gyro_history (w_span = 3.2 > 2.2) -> MUST be blanked! */
+    msp.last_mission_ms = 1180;
+    msp.rates_rad_s[1] = -2.2f;
+    msp.gyro_history_count = 3;
+    msp.gyro_history[0] = (MspGyroSample){.time_ms = 1120.0, .rates = {0.0f, +0.8f, 0.0f}};
+    msp.gyro_history[1] = (MspGyroSample){.time_ms = 1140.0, .rates = {0.0f, -0.8f, 0.0f}};
+    msp.gyro_history[2] = (MspGyroSample){.time_ms = 1160.0, .rates = {0.0f, -2.4f, 0.0f}};
+    mtf.range_received_ms = 1180;
+    mtf.received_ms = 1180;
+    mtf.received_us = 1180000ULL;
+    mtf.flow_rate_y_rad_s = -4.0f; /* would inject huge positive spike if unfused */
+    target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+    target_eskf_predict_and_fuse_sensors(&e, 1180, 0.0142857f, &msp, &mtf, 0, 0.0f, 1, 1);
+    assert(e.flow_valid == 1);
+    assert(e.x[3] < 0.0f && e.x[3] > -0.85f);
+
+    /* At +210 ms with calm rates -> normal flow (-1.20 m/s) fuses cleanly! */
+    msp.rates_rad_s[1] = 0.0f;
+    msp.gyro_history_count = 0;
+    for (int k = 0; k < 6; ++k) {
+        uint64_t ms = 1210 + (uint64_t)(k * 20);
+        msp.last_mission_ms = ms;
+        mtf.range_received_ms = ms;
+        mtf.received_ms = ms;
+        mtf.received_us = ms * 1000ULL;
+        mtf.flow_rate_y_rad_s = 1.50f; /* -(1.50) * 0.80 = -1.20 m/s */
+        target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.020f, &msp, &mtf, 0, 0.0f, 1, 1);
+    }
+    assert(e.x[3] < -0.95f && e.x[3] > -1.35f);
+
+    /* 2. Sloped Base-skirt ramp descent (-0.05 m/tick over 10 ticks = -0.50 m total)
+     *    and ascent (+0.05 m/tick): terrain_z_m MUST absorb the slope so z_arena_m stays
+     *    locked to true 1.00 m instead of hallucinating a +0.50 m climb! */
+    TargetEskf e2;
+    target_eskf_init(&e2, 0.0f, 1.00f, 1.06f);
+    e2.z_arena_m = 1.00f;
+    e2.terrain_z_m = 0.50f;
+    e2.h_agl_m = 0.50f;
+    e2.prev_raw_tof_m = 0.50f;
+    e2.has_prev_raw_tof = 1;
+    e2.tof_initialized = 1;
+    e2.tof_valid = 1;
+    e2.last_tof_ms = 2000;
+    e2.vz_m_s = 0.0f;
+    e2.target_locked = 1;
+
+    Mtf02Sample mtf_ramp = {0};
+    mtf_ramp.range_valid = 1;
+    mtf_ramp.range_quality = 255;
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t ms = 2000 + (uint64_t)(k * 20);
+        msp.last_mission_ms = ms;
+        float terrain_h = 0.50f - 0.05f * (float)k; /* 0.45 -> 0.00 m */
+        mtf_ramp.distance_mm = (int32_t)lroundf((1.00f - terrain_h) * 1000.0f);
+        mtf_ramp.range_received_ms = ms;
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.020f, &msp, &mtf_ramp, 0, 0.0f, 1, 1);
+    }
+    assert(e2.terrain_z_m < 0.08f);
+    assert(fabsf(e2.z_arena_m - 1.00f) < 0.08f);
+
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t ms = 2200 + (uint64_t)(k * 20);
+        msp.last_mission_ms = ms;
+        float terrain_h = 0.05f * (float)k; /* 0.05 -> 0.50 m */
+        mtf_ramp.distance_mm = (int32_t)lroundf((1.00f - terrain_h) * 1000.0f);
+        mtf_ramp.range_received_ms = ms;
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.020f, &msp, &mtf_ramp, 0, 0.0f, 1, 1);
+    }
+    assert(e2.terrain_z_m > 0.42f);
+    assert(fabsf(e2.z_arena_m - 1.00f) < 0.08f);
+
+    /* 3. Fine 14 mm/tick Base-skirt slope while target_anchored & moving horizontally at 0.8 m/s:
+     *    MUST absorb cleanly instead of hallucinating +0.50 m climb! */
+    e2.target_anchored = 1;
+    e2.terrain_z_m = 0.56f;
+    e2.z_arena_m = 1.00f;
+    e2.h_agl_m = 0.44f;
+    e2.prev_raw_tof_m = 0.44f;
+    e2.vz_m_s = 0.0f;
+    e2.x[0] = 0.35f;
+    e2.x[1] = 0.0f;
+    for (int k = 1; k <= 40; ++k) {
+        uint64_t ms = 2600 + (uint64_t)(k * 20);
+        msp.last_mission_ms = ms;
+        e2.x[3] = -0.80f; /* retreating horizontally at 0.80 m/s */
+        float terrain_h = 0.56f - 0.014f * (float)k; /* 0.546 -> 0.000 m */
+        mtf_ramp.distance_mm = (int32_t)lroundf((1.00f - terrain_h) * 1000.0f);
+        mtf_ramp.range_received_ms = ms;
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.020f, &msp, &mtf_ramp, 0, 0.0f, 1, 1);
+    }
+    assert(e2.terrain_z_m < 0.06f);
+    assert(fabsf(e2.z_arena_m - 1.00f) < 0.08f);
+
+    /* 4. Vertical upward bounce right after impact (<220 ms, v_h = 0.10 m/s, vz = +1.10 m/s):
+     *    MUST NOT be masked as terrain slope; z_arena_m MUST track the real upward climb! */
+    e2.last_impact_ms = 3580;
+    e2.terrain_z_m = 0.50f;
+    e2.z_arena_m = 1.00f;
+    e2.h_agl_m = 0.50f;
+    e2.prev_raw_tof_m = 0.50f;
+    e2.vz_m_s = 0.0f;
+    e2.x[0] = 0.14f;
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t ms = 3600 + (uint64_t)(k * 20); /* 3620..3800 = +40..+220 ms post-impact */
+        msp.last_mission_ms = ms;
+        e2.x[3] = -0.10f; /* nearly stationary horizontally */
+        float true_z_up = 1.00f + 0.022f * (float)k; /* climbing +1.10 m/s -> +0.22 m */
+        mtf_ramp.distance_mm = (int32_t)lroundf((true_z_up - 0.50f) * 1000.0f);
+        mtf_ramp.range_received_ms = ms;
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.020f, &msp, &mtf_ramp, 0, 0.0f, 1, 1);
+    }
+    assert(e2.z_arena_m > 1.15f && e2.vz_m_s > 0.40f);
+
+    /* 5. Free-flight steep 65-80 deg Base skirt step (>220 ms after impact, +55 mm/tick in 20 ms):
+     *    MUST be absorbed into terrain_z_m even at low v_h, never injecting a +0.60 m phantom climb! */
+    e2.terrain_z_m = 0.55f;
+    e2.z_arena_m = 1.04f;
+    e2.h_agl_m = 0.49f;
+    e2.prev_raw_tof_m = 0.49f;
+    e2.vz_m_s = 0.0f;
+    e2.x[0] = 0.30f;
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t ms = 4200 + (uint64_t)(k * 20); /* >600 ms after impact = free flight */
+        msp.last_mission_ms = ms;
+        e2.x[3] = -0.35f;
+        float terrain_h = 0.55f - 0.055f * (float)k; /* 0.495 -> 0.000 m */
+        mtf_ramp.distance_mm = (int32_t)lroundf((1.04f - terrain_h) * 1000.0f);
+        mtf_ramp.range_received_ms = ms;
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.020f, &msp, &mtf_ramp, 0, 0.0f, 1, 1);
+    }
+    assert(e2.terrain_z_m < 0.06f);
+    assert(fabsf(e2.z_arena_m - 1.04f) < 0.08f);
+    printf("test_post_impact_flow_blank_and_sloped_skirt_descent PASS (vf=%.2f terr=%.2f z=%.2f)\n",
+           e.x[3], e2.terrain_z_m, e2.z_arena_m);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -389,5 +604,6 @@ int main(void)
     test_flow_gyro_window_integration();
     test_khat_vibration_and_saturation_immunity();
     test_cam_magic_and_weak_mtf_green_resilience();
+    test_post_impact_flow_blank_and_sloped_skirt_descent();
     return 0;
 }
