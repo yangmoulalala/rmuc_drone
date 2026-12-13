@@ -258,17 +258,20 @@ int main(int argc, char **argv)
 
         fill_nv12(30, 128, 128);
         colour_rect(140, 80, 175, 115, 255, 128, 128); /* bright white ceiling lamp */
+        colour_rect(176, 116, 177, 117, 225, 124, 87); /* 1-cell BGGR Bayer cyan corner artifact */
         colour_rect(40, 40, 90, 90, 200, 96, 92);      /* un-AWB'd greenish indoor wall */
-        colour_rect(180, 140, 220, 175, 125, 78, 44);  /* unlit dark-green painted arena panel */
+        colour_rect(180, 140, 220, 175, 125, 78, 44);  /* large unlit dark-green painted arena panel */
+        colour_rect(90, 150, 93, 153, 125, 78, 44);    /* small 4x4 unlit dark-green paint patch */
+        colour_rect(250, 80, 260, 110, 250, 210, 75);  /* blue enemy armor LED distractor */
         vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
         int ok_w = !d.green_valid;
-        printf("white+wall+green paint rej   %s (green_valid=%d)\n",
+        printf("white+bayer+wall+paint+blue  %s (green_valid=%d)\n",
                ok_w ? "PASS" : "FAIL", d.green_valid);
         rc |= !ok_w;
 
         fill_nv12(30, 128, 128);
         colour_rect(40, 40, 80, 70, 255, 128, 128);    /* bright white ceiling lamp */
-        colour_rect(200, 100, 201, 101, 200, 62, 58);  /* single 2x2 cell 20 m green LED */
+        colour_rect(200, 100, 201, 101, 200, 62, 58);  /* single 2x2 cell 20 m pure green LED */
         vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
         int ok_far = d.green_valid && fabsf(d.green_cx - 200.5f) < 2.0f && fabsf(d.green_cy - 100.5f) < 2.0f;
         printf("distant 2x2 green LED lock   %s (valid=%d cx=%.1f cy=%.1f area=%d)\n",
@@ -276,8 +279,27 @@ int main(int argc, char **argv)
         rc |= !ok_far;
 
         fill_nv12(30, 128, 128);
+        colour_rect(40, 40, 80, 70, 253, 104, 104);    /* un-AWB'd white ceiling lamp */
+        colour_rect(210, 110, 211, 111, 180, 152, 54); /* distant 520 nm LED on BGGR B-phase */
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_bayer = d.green_valid && fabsf(d.green_cx - 210.5f) < 2.0f && fabsf(d.green_cy - 110.5f) < 2.0f;
+        printf("distant 520nm B-phase lock   %s (valid=%d cx=%.1f cy=%.1f area=%d)\n",
+               ok_bayer ? "PASS" : "FAIL", d.green_valid, d.green_cx, d.green_cy, d.green_area);
+        rc |= !ok_bayer;
+
+        fill_nv12(30, 128, 128);
+        colour_rect(40, 40, 80, 70, 253, 104, 104);    /* un-AWB'd white ceiling lamp */
+        colour_rect(152, 92, 167, 107, 145, 118, 84);  /* real SC3336 520 nm cyan-green halo */
+        colour_rect(156, 96, 163, 103, 252, 125, 118); /* overexposed white-clipped core */
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_520 = d.green_valid && fabsf(d.green_cx - 159.5f) < 2.5f && fabsf(d.green_cy - 99.5f) < 2.5f;
+        printf("520nm white-core+halo lock   %s (valid=%d cx=%.1f cy=%.1f area=%d)\n",
+               ok_520 ? "PASS" : "FAIL", d.green_valid, d.green_cx, d.green_cy, d.green_area);
+        rc |= !ok_520;
+
+        fill_nv12(30, 128, 128);
         colour_rect(40, 40, 80, 70, 255, 128, 128);    /* bright white ceiling lamp */
-        colour_rect(152, 92, 167, 107, 140, 72, 66);   /* green halo */
+        colour_rect(152, 92, 167, 107, 140, 72, 66);   /* pure green halo */
         colour_rect(156, 96, 163, 103, 245, 96, 86);   /* bright mint core */
         vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
         int ok_near = d.green_valid && fabsf(d.green_cx - 159.5f) < 2.5f && fabsf(d.green_cy - 99.5f) < 2.5f;

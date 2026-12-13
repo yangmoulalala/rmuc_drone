@@ -54,36 +54,61 @@ static void record_green_cell(int cx_cell, int cy_cell)
     }
 }
 
-/* Sparse connected-component green guide beacon extractor (0.02-0.05 ms on RV1103).
- * Uses green chroma excess gsat = (128-U)+(128-V) = 0.375*(2G-R-B), which rejects
- * 100% of white ceiling lights (gsat ~ 0) and un-AWB'd indoor walls (SC3336 real
- * max background gsat <= 80, min V >= 92), while locking emissive green Base LEDs
- * from 20+ m (1-cell high-purity core) down to 0.5 m close range! */
+static inline int is_green_seed_cell(int yy, int u, int v)
+{
+    /* Dual-signature green chroma seeds (100% bit-exact with NEON path):
+     *  1) Deep green / BGGR B-phase distant green LED: V <= 88, U <= 162, U+V <= 220 (gsat >= 36)
+     *     Rejects warm un-AWB'd indoor walls (min V >= 92), white lamps (V >= 104), and blue armor
+     *     LEDs (U >= 170, U+V >= 260), while keeping 520 nm LEDs across all subpixel Bayer phases.
+     *  2) 520 nm InGaN emerald-green halo on SC3336 non-AWB RAW10 (sqrt tone lifts Bayer Blue bleed
+     *     so U = 105..130 while V plunges to 76..100): V <= 100, U <= 132, U - V >= 10.
+     *     Warm un-AWB'd indoor walls have U < V (U - V = -13..-2) so they produce zero seeds. */
+    return (yy >= 45 && v <= 88 && u <= 162 && (u + v) <= 220) ||
+           (yy >= 45 && v <= 100 && u <= 132 && (u - v) >= 10);
+}
+
+static inline int is_green_core_bridge_cell(int ym, int u, int v)
+{
+    /* Overexposed neutral/mint core of an emissive green LED:
+     * bridges fragmented green halo arcs through the saturated white core without leaking into
+     * warm yellow walls (u <= 101), red armor lamps (v >= 137), or blue armor lamps (u >= 137). */
+    return ym >= 180 && u >= 102 && u <= 136 && v <= 136;
+}
+
+/* Sparse core-bridged connected-component green guide beacon extractor (0.02-0.06 ms on RV1103).
+ * Starts from Pass-1 green chroma seeds and bridges across adjacent white-saturated LED cores,
+ * unifying halo + core into one component for accurate centroiding and far-range stability.
+ * Rejects white ceiling lamps, 1-cell BGGR Bayer corner artifacts, un-AWB'd warm indoor walls,
+ * unlit dark-green painted arena panels (Y <= 135), and red/blue enemy armor LEDs. */
 static void extract_green_beacon(const uint8_t *nv12)
 {
-    enum { CW = VISION_WIDTH / 2, CH = VISION_HEIGHT / 2 };
+    enum { CW = VISION_WIDTH / 2, CH = VISION_HEIGHT / 2, MAX_TOUCHED = 16384 };
     memset(&frame_green, 0, sizeof(frame_green));
     if (sparse_green_count < 1) return;
 
     for (unsigned i = 0; i < sparse_green_count; ++i) {
         int cy = (int)(sparse_green_cells[i] >> 16);
         int cx = (int)(sparse_green_cells[i] & 0xFFFFu);
-        green_mask[cy * CW + cx] = 1;
+        green_mask[cy * CW + cx] = 1; /* 1 = unvisited green seed */
     }
 
+    unsigned touched = 0;
     float best_score = 0.0f;
     for (unsigned i = 0; i < sparse_green_count; ++i) {
         int sy0 = (int)(sparse_green_cells[i] >> 16);
         int sx0 = (int)(sparse_green_cells[i] & 0xFFFFu);
         int start = sy0 * CW + sx0;
-        if (!green_mask[start]) continue;
+        if (green_mask[start] != 1) continue;
+        if (touched >= MAX_TOUCHED) break;
 
-        unsigned head = 0, tail = 0;
+        unsigned comp_start = touched, head = touched, tail = touched;
+        int overflow = 0;
         int x0 = CW, y0 = CH, x1 = 0, y1 = 0;
-        int peak_y = 0, max_gsat = 0, min_v = 255, halo_cells = 0, hot_cells = 0;
+        int peak_y = 0, min_v = 255, max_gsat = -256, max_v_drop = 0, max_uv_diff = -256;
+        int green_cells = 0, strong_green = 0, deep_green = 0, core_cells = 0, hot_cells = 0;
         float sum_x = 0.0f, sum_y = 0.0f, sum_w = 0.0f;
 
-        green_mask[start] = 0;
+        green_mask[start] = 2; /* 2 = visited green seed */
         queue_buf[tail++] = (uint32_t)start;
         while (head < tail) {
             int q = (int)queue_buf[head++];
@@ -93,21 +118,30 @@ static void extract_green_beacon(const uint8_t *nv12)
             int u = nv12[uv], v = nv12[uv + 1];
             int y00 = nv12[at], y01 = nv12[at + 1];
             int y10 = nv12[at + VISION_WIDTH], y11 = nv12[at + VISION_WIDTH + 1];
-            int yy = (y00 + y01 + y10 + y11) >> 2;
             int ym = y00;
             if (y01 > ym) ym = y01;
             if (y10 > ym) ym = y10;
             if (y11 > ym) ym = y11;
             int gsat = (128 - u) + (128 - v);
-            if (ym > peak_y) peak_y = ym;
-            if (gsat > max_gsat) max_gsat = gsat;
-            if (v < min_v) min_v = v;
-            /* Calibrated against 1,687 real SC3336 non-AWB frames (max bg gsat=80, min V=92):
-             * emissive green LEDs push V <= 82 and gsat >= 84..192 with clean separation! */
-            if (u <= 98 && v <= 84 && gsat >= 84) ++halo_cells;
-            if (ym >= 180) ++hot_cells;
+            int vdrop = 128 - v;
+            int is_g = (green_mask[q] == 2);
 
-            float w = 1.0f + fmaxf(0.0f, (float)(yy - 40)) * 0.15f + fmaxf(0.0f, (float)gsat) * 0.25f;
+            if (ym > peak_y) peak_y = ym;
+            if (ym >= 170) ++hot_cells;
+            if (is_g) {
+                ++green_cells;
+                if (v < min_v) min_v = v;
+                if (gsat > max_gsat) max_gsat = gsat;
+                if (vdrop > max_v_drop) max_v_drop = vdrop;
+                if (u - v > max_uv_diff) max_uv_diff = u - v;
+                if (v <= 90 || (v <= 96 && (u - v) >= 12)) ++strong_green;
+                if (v <= 86) ++deep_green;
+            } else {
+                ++core_cells;
+            }
+
+            float w = 1.0f + fmaxf(0.0f, (float)(ym - 45)) * 0.25f +
+                      (is_g ? fmaxf(0.0f, (float)vdrop) * 0.35f : 0.0f);
             sum_w += w;
             sum_x += w * (2.0f * (float)cx + 0.5f);
             sum_y += w * (2.0f * (float)cy + 0.5f);
@@ -116,37 +150,150 @@ static void extract_green_beacon(const uint8_t *nv12)
             if (cy < y0) y0 = cy;
             if (cy > y1) y1 = cy;
 
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    int nx = cx + dx, ny = cy + dy;
-                    if (nx < 0 || nx >= CW || ny < 0 || ny >= CH) continue;
-                    int nq = ny * CW + nx;
-                    if (green_mask[nq]) {
-                        green_mask[nq] = 0;
-                        queue_buf[tail++] = (uint32_t)nq;
+            if (!overflow) {
+                for (int dy = -1; dy <= 1 && !overflow; ++dy) {
+                    int ny = cy + dy;
+                    if (ny < 0 || ny >= CH) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = cx + dx;
+                        if (nx < 0 || nx >= CW) continue;
+                        int nq = ny * CW + nx;
+                        uint8_t gm = green_mask[nq];
+                        if (gm >= 2) continue;
+                        if (gm == 1) {
+                            green_mask[nq] = 2;
+                            queue_buf[tail++] = (uint32_t)nq;
+                        } else {
+                            int nat = 2 * ny * VISION_WIDTH + 2 * nx;
+                            int nym = nv12[nat];
+                            int ny01 = nv12[nat + 1];
+                            int ny10 = nv12[nat + VISION_WIDTH];
+                            int ny11 = nv12[nat + VISION_WIDTH + 1];
+                            if (ny01 > nym) nym = ny01;
+                            if (ny10 > nym) nym = ny10;
+                            if (ny11 > nym) nym = ny11;
+                            if (nym >= 180) {
+                                int nuv = PIXELS + ny * VISION_WIDTH + 2 * nx;
+                                if (is_green_core_bridge_cell(nym, nv12[nuv], nv12[nuv + 1])) {
+                                    green_mask[nq] = 3; /* 3 = visited bridged core */
+                                    queue_buf[tail++] = (uint32_t)nq;
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                continue;
+                            }
+                        }
+                        if ((tail - comp_start) > 2400 || tail >= MAX_TOUCHED) {
+                            overflow = 1;
+                            break;
+                        }
                     }
                 }
             }
         }
+        touched = tail;
+        unsigned comp_len = tail - comp_start;
+        if (overflow || comp_len < 1 || comp_len > 2400 || sum_w <= 0.0f) continue;
 
-        if (tail < 1 || tail > 2400 || sum_w <= 0.0f) continue;
-        if (tail == 1) {
-            /* Ultra-distant (15..25 m) 2x2 px bright green LED point: require unmistakable
-             * high-purity emissive green signature (impossible for white/indoor backgrounds). */
-            if (halo_cells < 1 || peak_y < 165 || min_v > 72 || max_gsat < 112) continue;
-        } else {
-            /* Real-HW verified multi-cell criteria + emissive brightness floor (peak_y >= 165):
-             * rejects unlit dark-green painted arena panels (Y <= 135) while keeping 62/62 real
-             * glowing green LEDs (Y = 185..255) and 0/1,687 indoor white/yellow false positives. */
-            if (halo_cells < 2 || min_v > 82 || max_gsat < 90 || peak_y < 165) continue;
-            if (hot_cells < 1 && peak_y < 175) continue;
+        /* Exterior 2-cell border ring for local contrast and Bayer-corner artifact rejection */
+        int rx0 = x0 > 2 ? x0 - 2 : 0;
+        int ry0 = y0 > 2 ? y0 - 2 : 0;
+        int rx1 = x1 + 2 < CW ? x1 + 2 : CW - 1;
+        int ry1 = y1 + 2 < CH ? y1 + 2 : CH - 1;
+        int ring_y_sum = 0, ring_v_sum = 0, ring_cnt = 0, ring_bright_neutral = 0;
+        for (int ry = ry0; ry <= ry1; ++ry) {
+            int in_y = (ry >= y0 && ry <= y1);
+            for (int rx = rx0; rx <= rx1; ++rx) {
+                if (in_y && rx >= x0 && rx <= x1) {
+                    rx = x1; /* skip component interior in O(perimeter) */
+                    continue;
+                }
+                int rat = 2 * ry * VISION_WIDTH + 2 * rx;
+                int ruv = PIXELS + ry * VISION_WIDTH + 2 * rx;
+                int ry00 = nv12[rat], ry01 = nv12[rat + 1];
+                int ry10 = nv12[rat + VISION_WIDTH], ry11 = nv12[rat + VISION_WIDTH + 1];
+                int ryc = (ry00 + ry01 + ry10 + ry11) >> 2;
+                int rym = ry00;
+                if (ry01 > rym) rym = ry01;
+                if (ry10 > rym) rym = ry10;
+                if (ry11 > rym) rym = ry11;
+                int rv = nv12[ruv + 1];
+                ++ring_cnt;
+                ring_y_sum += ryc;
+                ring_v_sum += rv;
+                if (rym >= 180 && rv >= 112) ++ring_bright_neutral;
+            }
         }
+        float ring_y_mean = ring_cnt > 0 ? ((float)ring_y_sum / (float)ring_cnt) : 128.0f;
+        float ring_v_mean = ring_cnt > 0 ? ((float)ring_v_sum / (float)ring_cnt) : 128.0f;
+
+        /* For compact distant blobs, include adjacent unbridged greenish-core luma peak
+         * (handles subpixel Bayer phases where the peak sits one cell beside the green cell). */
+        int eff_peak_y = peak_y;
+        if (comp_len <= 6) {
+            int ax0 = x0 > 0 ? x0 - 1 : 0;
+            int ay0 = y0 > 0 ? y0 - 1 : 0;
+            int ax1 = x1 + 1 < CW ? x1 + 1 : CW - 1;
+            int ay1 = y1 + 1 < CH ? y1 + 1 : CH - 1;
+            for (int ay = ay0; ay <= ay1; ++ay) {
+                for (int ax = ax0; ax <= ax1; ++ax) {
+                    int auv = PIXELS + ay * VISION_WIDTH + 2 * ax;
+                    if (nv12[auv + 1] <= 112 && nv12[auv] <= 136) {
+                        int aat = 2 * ay * VISION_WIDTH + 2 * ax;
+                        int aym = nv12[aat];
+                        int ay01 = nv12[aat + 1];
+                        int ay10 = nv12[aat + VISION_WIDTH];
+                        int ay11 = nv12[aat + VISION_WIDTH + 1];
+                        if (ay01 > aym) aym = ay01;
+                        if (ay10 > aym) aym = ay10;
+                        if (ay11 > aym) aym = ay11;
+                        if (aym > eff_peak_y) eff_peak_y = aym;
+                    }
+                }
+            }
+        }
+        float luma_contrast = (float)eff_peak_y - ring_y_mean;
+        float v_contrast = ring_v_mean - (float)min_v;
+
+        if (comp_len == 1) {
+            /* Ultra-distant (15..25 m) 2x2 px green LED point: reject single-cell BGGR Bayer
+             * corner artifacts next to bright white objects, require strong emissive green peak. */
+            if (ring_bright_neutral >= 2) continue;
+            int ok_1_pure = (eff_peak_y >= 155 && min_v <= 74 && max_gsat >= 90);
+            int ok_1_hotspot = (eff_peak_y >= 140 && min_v <= 86 &&
+                                luma_contrast >= 55.0f && v_contrast >= 26.0f);
+            if (!(ok_1_pure || ok_1_hotspot)) continue;
+        } else {
+            if (green_cells < 2) continue;
+            /* Reject unlit dark-green painted arena panels (Y <= 135) at every scale;
+             * allow slightly dimmer compact hotspots (Y >= 140) for distant/motion-blurred LEDs. */
+            int compact_hotspot = (comp_len <= 12 && eff_peak_y >= 140 &&
+                                   luma_contrast >= 55.0f && v_contrast >= 24.0f);
+            if (eff_peak_y < 155 && !compact_hotspot) continue;
+            /* Scale-invariant halo-to-core ratio: rejects Bayer edge slivers on white ceiling lamps
+             * while preserving both close-range bloomed LEDs (halo ~ perimeter) and far LEDs. */
+            if (core_cells > 0) {
+                float min_halo = fmaxf(2.0f, fminf(0.22f * (float)comp_len,
+                                                   1.8f * sqrtf((float)core_cells)));
+                if ((float)green_cells < min_halo) continue;
+            }
+            int ok_pure = (deep_green >= 1 && min_v <= 88);
+            int ok_emerald = (strong_green >= 2 && min_v <= 96 && max_uv_diff >= 12);
+            int ok_far_halo = (eff_peak_y >= 185 && green_cells >= 3 && min_v <= 98 &&
+                               max_uv_diff >= 14 && luma_contrast >= 80.0f && v_contrast >= 14.0f);
+            if (!(ok_pure || ok_emerald || ok_far_halo)) continue;
+            if (hot_cells < 1 && eff_peak_y < 160 && !compact_hotspot) continue;
+        }
+
         float bw = (float)((x1 - x0 + 1) * 2);
         float bh = (float)((y1 - y0 + 1) * 2) * VISION_Y_SCALE;
         float asp = (bw > bh) ? (bw / fmaxf(1.0f, bh)) : (bh / fmaxf(1.0f, bw));
         if (asp > 5.5f) continue;
 
-        float sc = sqrtf((float)tail) * ((float)peak_y + 1.5f * (float)max_gsat);
+        float sc = sqrtf((float)green_cells) *
+                   ((float)eff_peak_y + 2.5f * (float)max_v_drop + 0.5f * fmaxf(0.0f, (float)max_gsat));
         if (sc > best_score) {
             best_score = sc;
             frame_green.valid = 1;
@@ -154,11 +301,19 @@ static void extract_green_beacon(const uint8_t *nv12)
             frame_green.y0 = y0 * 2;
             frame_green.x1 = x1 * 2 + 1;
             frame_green.y1 = y1 * 2 + 1;
-            frame_green.area = (int)(tail * 4);
+            frame_green.area = (int)(comp_len * 4);
             frame_green.cx = sum_x / sum_w;
             frame_green.cy = sum_y / sum_w;
             frame_green.score = sc;
         }
+    }
+
+    for (unsigned k = 0; k < touched; ++k)
+        green_mask[queue_buf[k]] = 0;
+    for (unsigned i = 0; i < sparse_green_count; ++i) {
+        int cy = (int)(sparse_green_cells[i] >> 16);
+        int cx = (int)(sparse_green_cells[i] & 0xFFFFu);
+        green_mask[cy * CW + cx] = 0;
     }
 }
 
@@ -546,17 +701,18 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
                 uint8x8_t pure_cand=vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(132)),
                     vand_u8(vcge_u8(chroma.val[1],vdup_n_u8(140)),
                             vcge_u8(vqsub_u8(chroma.val[1],chroma.val[0]),vdup_n_u8(22))));
-                uint8x8_t green_sat=vqadd_u8(vqsub_u8(vdup_n_u8(128),chroma.val[0]),
-                                             vqsub_u8(vdup_n_u8(128),chroma.val[1]));
-                uint8x8_t green_h=vand_u8(vcge_u8(yy,vdup_n_u8(55)),
-                    vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(98)),
-                    vand_u8(vcle_u8(chroma.val[1],vdup_n_u8(84)),
-                            vcge_u8(green_sat,vdup_n_u8(84)))));
-                uint8x8_t green_c=vand_u8(vcge_u8(yy,vdup_n_u8(195)),
-                    vand_u8(vcle_u8(chroma.val[0],vdup_n_u8(112)),
-                    vand_u8(vcle_u8(chroma.val[1],vdup_n_u8(102)),
-                            vcge_u8(green_sat,vdup_n_u8(46)))));
-                uint8x8_t green_any=vorr_u8(green_h,green_c);
+                uint8x8_t g_yok = vcge_u8(yy, vdup_n_u8(45));
+                uint8x8_t g_uvsum = vqadd_u8(chroma.val[0], chroma.val[1]);
+                uint8x8_t g_uvdif = vqsub_u8(chroma.val[0], chroma.val[1]);
+                uint8x8_t green_deep = vand_u8(g_yok,
+                    vand_u8(vcle_u8(chroma.val[1], vdup_n_u8(88)),
+                    vand_u8(vcle_u8(chroma.val[0], vdup_n_u8(162)),
+                            vcle_u8(g_uvsum, vdup_n_u8(220)))));
+                uint8x8_t green_emr = vand_u8(g_yok,
+                    vand_u8(vcle_u8(chroma.val[1], vdup_n_u8(100)),
+                    vand_u8(vcle_u8(chroma.val[0], vdup_n_u8(132)),
+                            vcge_u8(g_uvdif, vdup_n_u8(10)))));
+                uint8x8_t green_any = vorr_u8(green_deep, green_emr);
                 if (vget_lane_u64(vreinterpret_u64_u8(green_any),0)!=0) {
                     uint8_t gc[8];
                     vst1_u8(gc, green_any);
@@ -593,9 +749,7 @@ static int detect_lamp_pair(const uint8_t *p, const VisionConfig *cfg, VisionDet
             target_chroma_pair(ur, vr, target_blue, &u, &v);
             int colour=u<=136 && v>=120;
             int yy=(p[at]+p[at+1]+p[at+VISION_WIDTH]+p[at+VISION_WIDTH+1])/4;
-            int gsat = (128 - ur) + (128 - vr);
-            if ((yy >= 55 && ur <= 98 && vr <= 84 && gsat >= 84) ||
-                (yy >= 195 && ur <= 112 && vr <= 102 && gsat >= 46)) {
+            if (is_green_seed_cell(yy, ur, vr)) {
                 record_green_cell(x / 2, y / 2);
             }
             int red=(VISION_WIDTH>=640) ?
@@ -1147,17 +1301,18 @@ int vision_detect_raw10_into(const uint8_t *raw, size_t bytes, unsigned stride,
                 uint8x8_t pure_cand = vand_u8(vcle_u8(u8, vdup_n_u8(132)),
                     vand_u8(vcge_u8(v8, vdup_n_u8(140)),
                             vcge_u8(vqsub_u8(v8, u8), vdup_n_u8(22))));
-                uint8x8_t gsat8 = vqadd_u8(vqsub_u8(vdup_n_u8(128), u8),
-                                           vqsub_u8(vdup_n_u8(128), v8));
-                uint8x8_t g_h = vand_u8(vcge_u8(y8, vdup_n_u8(55)),
-                    vand_u8(vcle_u8(u8, vdup_n_u8(98)),
-                    vand_u8(vcle_u8(v8, vdup_n_u8(84)),
-                            vcge_u8(gsat8, vdup_n_u8(84)))));
-                uint8x8_t g_c = vand_u8(vcge_u8(y8, vdup_n_u8(195)),
-                    vand_u8(vcle_u8(u8, vdup_n_u8(112)),
-                    vand_u8(vcle_u8(v8, vdup_n_u8(102)),
-                            vcge_u8(gsat8, vdup_n_u8(46)))));
-                uint8x8_t g_any = vorr_u8(g_h, g_c);
+                uint8x8_t g_yok = vcge_u8(y8, vdup_n_u8(45));
+                uint8x8_t g_uvsum = vqadd_u8(u8, v8);
+                uint8x8_t g_uvdif = vqsub_u8(u8, v8);
+                uint8x8_t g_deep = vand_u8(g_yok,
+                    vand_u8(vcle_u8(v8, vdup_n_u8(88)),
+                    vand_u8(vcle_u8(u8, vdup_n_u8(162)),
+                            vcle_u8(g_uvsum, vdup_n_u8(220)))));
+                uint8x8_t g_emr = vand_u8(g_yok,
+                    vand_u8(vcle_u8(v8, vdup_n_u8(100)),
+                    vand_u8(vcle_u8(u8, vdup_n_u8(132)),
+                            vcge_u8(g_uvdif, vdup_n_u8(10)))));
+                uint8x8_t g_any = vorr_u8(g_deep, g_emr);
                 uint8x8_t core = vand_u8(vcge_u8(y8, vdup_n_u8(190)), colour);
                 vst1_u8(pm + x / 2, vorr_u8(red_m, core));
                 vst1_u8(row_pure + x / 2, pure_cand);
@@ -1219,9 +1374,7 @@ int vision_detect_raw10_into(const uint8_t *raw, size_t bytes, unsigned stride,
                 uv_dst[cx] = ur;
                 uv_dst[cx + 1] = vr;
 
-                int gsat = (128 - (int)ur) + (128 - (int)vr);
-                if (((int)yy >= 55 && ur <= 98 && vr <= 84 && gsat >= 84) ||
-                    ((int)yy >= 195 && ur <= 112 && vr <= 102 && gsat >= 46)) {
+                if (is_green_seed_cell((int)yy, (int)ur, (int)vr)) {
                     record_green_cell(cx / 2, y / 2);
                 }
                 int u, v;
