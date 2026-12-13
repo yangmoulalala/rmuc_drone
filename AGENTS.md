@@ -15,8 +15,8 @@
 
 ## 策略与目录
 
-- 主分支时序 DAgger：`strategies/temporal_dagger/`，当前已升级为连续撞击策略 `hw110_14deg_lamp56_temporal_s55_cont_v2_r5`（`best/` 保留原 s55/round5 历史基线）；C 权重 `onboard/policy.h`，活动身份 `cfg/current-policy.json`。
-- 非对称 PPO：`strategies/asymmetric_ppo/`（seed61/iter50）。
+- 时序 DAgger 的研究记录见 `strategies/temporal_dagger/`。`best/` 保留原 s55/round5 历史基线。仓库声明的版本见 `cfg/current-policy.json`，实际部署需另查带时间戳的记录。
+- 非对称 PPO 已于 2026-12-13 停止维护。`strategies/asymmetric_ppo/` 仅作研究归档，原本地研究分支已删除。出处见[归档说明](strategies/asymmetric_ppo/README.md)。
 - 视觉惯性控制：`strategies/visual_inertial/`（27 假设 EKF + 重降权 Huber 更新，回退 s56/round7）。
 - 每种策略 `best/` 仅保留选中记录，不覆盖既有最佳权重。
 - 不在线卸载/解绑相机驱动；运行程序占用相机时不并行查询 `/dev/video0`。

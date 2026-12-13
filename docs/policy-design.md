@@ -4,7 +4,7 @@
 
 ## 训练和部署边界
 
-训练主路线是特权专家→BC→DAgger，网络为2×192 tanh MLP。特权专家使用仿真真值，仅作为训练标签及对照，不能直接部署。共享评估在`train/evaluation.py`，三个策略入口在`strategies/`。
+训练主路线是特权专家→BC→DAgger，网络为2×192 tanh MLP。特权专家使用仿真真值，仅作为训练标签及对照，不能直接部署。共享评估在`train/evaluation.py`，各研究目录及归档状态见[研究文档](training.md)。
 
 当前机载C权重在`../onboard/policy.h`，对应110 g／14°时序s55/round5。`flight_policy.c`把42维原始观测与20项多尺度历史编码为142维后调用`policy_runtime.c`；256组基准在`../onboard/fixtures/golden_hw110_14deg.txt`，最大绝对误差1.043e-6。当前导出身份及模型保留在`strategies/temporal_dagger/best/`。
 

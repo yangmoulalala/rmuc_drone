@@ -1,6 +1,6 @@
 # 训练与评估
 
-三个策略代码、测试及最佳记录在各自`strategies/`目录。PPO训练/评估命令见各自README；视觉惯性主体不训练，s56回退网络由时序DAgger训练。
+研究记录按目录保存，见[时序 DAgger](../strategies/temporal_dagger/README.md)和[视觉惯性](../strategies/visual_inertial/README.md)。[非对称 PPO](../strategies/asymmetric_ppo/README.md) 已于 2026-12-13 停止维护，其代码与冻结记录仅供历史核对。
 
 共享`train/policy.py`是基础MLP，`temporal_policy.py`是142维因果编码，`temporal_dagger.py`负责时序标签采集/训练，`dagger.py`仅保留被使用的数据采集/加权拟合，`evaluation.py`提供统一fresh-start/full-horizon评估。旧BC/BPTT训练CLI已归档。
 

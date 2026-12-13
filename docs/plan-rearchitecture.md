@@ -1,5 +1,7 @@
 # 重构方案：从"抽奖式命中"到可度量的闭环
 
+> **早期草案**　后续修订见[统一重构计划](plan-unified-rearchitecture.md)。文中的“本分支”和“已完成”沿用原记录时间的表述。模块索引见[仓库首页](../README.md)。
+
 > **实施状态更新（2026-12-09）：** 本文已由 [plan-unified-rearchitecture.md](plan-unified-rearchitecture.md) 完成技术审计与纠偏并统一实施（回退了危险的 `command_invalid -> handoff.released` 锁死，保留正确相机内参模型，统一单源 2.05 N 推力、921600 串口、NEON 单遍 RAW10 视觉、9 态像素空间 ESKF 与单一共享 C 核心 `autopilot_core.c`）。当前分支 `fix/flight-safety-rearchitecture` 已完成 Phase 0、Phase 1（软件侧）、Phase 2 与 Phase 3 代码合龙，详细验收数据见 [plan-unified-rearchitecture.md](plan-unified-rearchitecture.md)。
 > 当前实现见 [README.md](../README.md)、[policy-design.md](policy-design.md)、[rmuc2027-sim.md](rmuc2027-sim.md)。
 > 证据来源：`work/real-flight-logs/` 真机日志、`work/phase0_replay_8b590648.json`、`work/phase0_baseline_80ep.json` 与 `work/phase3_eval_*.json`。

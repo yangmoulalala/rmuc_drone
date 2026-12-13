@@ -21,4 +21,4 @@
 保留的估计量：最大推力2.8 N、55±8 ms总延迟、阻力/执行器时间常数及随机化幅度。旧ANGLE日志只支持局部RC1588–1776 μs、3.04–3.41 V推力代理；110 g新配置复用该局部曲线，不把它宣称为完整推力台测量。观测历史仍为33.3 ms，142维时序输入保持原契约。
 
 
-部署身份见current-policy.json，检查点strategies/temporal_dagger/best/policy.pt；研究回退身份next-policy.json，视觉惯性固定参数及代码身份visual-inertial-candidate.json。三套最佳记录在strategies/*/best/；旧12°配置/模型已项目外归档。
+仓库声明的版本见 `current-policy.json`，研究候选记录见 `next-policy.json` 和 `visual-inertial-candidate.json`。各目录的 `best/` 保存历史选中记录，其中[非对称 PPO](../strategies/asymmetric_ppo/README.md) 已归档。确认实际部署版本需另查带时间戳的设备记录。旧 12° 配置和模型的项目外归档说明见提交 `55cf4fa055eb` 的本页。

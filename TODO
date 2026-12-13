@@ -1,5 +1,7 @@
 # TODO
 
+> 本清单记录 2026-12-09 的阶段进展。后续提交可能改变完成状态。文档入口和研究归档见 README.md。
+
 ## 已完成架构整改（Phase 0 ~ Phase 3 代码合龙，2026-12-09）
 - [x] 修复仿真固定 `seed=42` 问题：默认真随机种子、展示抽样硬件摘要并支持 WebUI 种子锁定；补齐 IMU/RC 延迟抖动、Markov 突发丢帧、撞击角速率+AHRS 瞬态误差、MTF02P X/Y 尺度随机化与低矮地面干扰红灯（`tools/eval_suite.py` 80 局压测套件 + `tools/replay_real_log.py` 离线回放）。
 - [x] 打破传统 vs NN 二分架构：实现单一共享 C 核心 `autopilot_core.c` + 9 态目标相对像素空间 ESKF `target_eskf.c`（真机 `drone_shadow.c` 与 3D 仿真 `full_sim_bridge.c` 100% 共享，预留 Phase 5 `±15%` 残差接口）。

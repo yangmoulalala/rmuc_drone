@@ -12,4 +12,4 @@
 PYTHONPATH=. .venv/bin/python -m strategies.temporal_dagger.train --cfg cfg/hardware-current.json --init strategies/temporal_dagger/best/policy.pt --out work/s55-continuous-impact --seed 55 --rounds 8 --iters 2500 --envs 192 --teacher-heading continuous_impact --objective continuous_impact --near-weight 6 --near-d 1.5 --renormalize
 ```
 
-三个目录分别代表三个控制方案。主分支 DAgger 和 PPO 共享时序网络表示；PPO 使用独立的策略梯度更新。视觉惯性方案在 s56 网络上添加状态估计和几何控制。
+研究目录的用途见[仓库索引](../../README.md)。旧的跨方案比较保留在提交 `55cf4fa055eb` 的本页中。
