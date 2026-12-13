@@ -64,6 +64,7 @@ DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
     "use_s55_approach": False,  # bool (default False per unified rearchitecture)
     "route_mode": "auto",       # "auto" | "corridor" | "floor"
     "flight_test_level": "full",  # full | level1_hover | level2_standoff | level3_single
+    "restrike_style": "conservative",  # conservative | pendulum
     "target_color": "red",      # "red" or "blue"
 }
 
@@ -187,6 +188,9 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
             out["flight_test_level"] = "level3_single"
         else:
             out["flight_test_level"] = "full"
+    if "restrike_style" in raw and raw["restrike_style"] is not None:
+        rs = str(raw["restrike_style"]).strip().lower()
+        out["restrike_style"] = "pendulum" if rs in ("pendulum", "1") else "conservative"
     return out
 
 
@@ -234,6 +238,7 @@ def format_runtime_params_file(params: dict[str, Any], mission_enabled: bool = F
         f"use_s55_approach={1 if norm['use_s55_approach'] else 0}",
         f"route_mode={norm['route_mode']}",
         f"flight_test_level={norm['flight_test_level']}",
+        f"restrike_style={norm['restrike_style']}",
         f"target_color={norm['target_color']}",
     ]
     return "\n".join(lines) + "\n"

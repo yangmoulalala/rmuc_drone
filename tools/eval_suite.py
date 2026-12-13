@@ -62,6 +62,7 @@ def make_scenario_cfg(
     disable_mtf_flow: bool = False,
     disable_mtf_tof: bool = False,
     enable_green_beacon: bool = True,
+    restrike_style: str = "conservative",
 ) -> tuple[RMUC2027SimConfig, float]:
     rng = np.random.default_rng(seed * 7919 + 17)
     base_kwargs: dict[str, Any] = dict(
@@ -85,6 +86,8 @@ def make_scenario_cfg(
         base_kwargs["strike_speed_m_s"] = strike_speed_m_s
     if hasattr(RMUC2027SimConfig, "cruise_speed_m_s"):
         base_kwargs["cruise_speed_m_s"] = cruise_speed_m_s
+    if hasattr(RMUC2027SimConfig, "restrike_style"):
+        base_kwargs["restrike_style"] = restrike_style
 
     if scenario == "3m_frontal":
         cfg = RMUC2027SimConfig(preset="midrange_base_plus_x_3m", **base_kwargs)
@@ -208,6 +211,7 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
                 disable_mtf_flow=task["disable_mtf_flow"],
                 disable_mtf_tof=task["disable_mtf_tof"],
                 enable_green_beacon=task["enable_green_beacon"],
+                restrike_style=task["restrike_style"],
             )
             sess = RMUC2027Session(world, cfg)
             min_dist = 999.0
@@ -272,6 +276,7 @@ def run_eval_suite(
     disable_mtf_flow: bool = False,
     disable_mtf_tof: bool = False,
     enable_green_beacon: bool = True,
+    restrike_style: str = "conservative",
 ) -> dict[str, Any]:
     t_all = time.time()
     hw_sha = hashlib.sha256((ROOT / "cfg" / "hardware-current.json").read_bytes()).hexdigest()[:12]
@@ -292,6 +297,7 @@ def run_eval_suite(
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
+            "restrike_style": restrike_style,
         })
     else:
         chunks: list[list[tuple[str, int]]] = [[] for _ in range(workers)]
@@ -309,6 +315,7 @@ def run_eval_suite(
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
+            "restrike_style": restrike_style,
         } for ch in chunks if ch]
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
@@ -331,6 +338,7 @@ def run_eval_suite(
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
+            "restrike_style": restrike_style,
             "eval_seeds": len(seeds),
             "seeds": seeds,
             "scenarios": scenarios,
@@ -362,6 +370,7 @@ def main() -> None:
     ap.add_argument("--no-flow", action="store_true", help="Fault test: disable MTF02P optical flow")
     ap.add_argument("--no-tof", action="store_true", help="Fault test: disable MTF02P ToF rangefinder")
     ap.add_argument("--no-green", action="store_true", help="Ablation: disable Base green guide beacon")
+    ap.add_argument("--restrike-style", type=str, default="conservative", choices=["conservative", "pendulum"], help="Post-impact turnaround style")
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_PATH)
     ap.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default 4)")
     ap.add_argument("--out", type=Path, default=None, help="Output JSON report path")
@@ -384,6 +393,7 @@ def main() -> None:
         disable_mtf_flow=args.no_flow,
         disable_mtf_tof=args.no_tof,
         enable_green_beacon=not args.no_green,
+        restrike_style=args.restrike_style,
     )
     compact = {k: v for k, v in report.items() if k != "episodes"}
     print(json.dumps(compact, ensure_ascii=False, indent=2))

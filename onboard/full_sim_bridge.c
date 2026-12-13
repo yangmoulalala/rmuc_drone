@@ -320,6 +320,17 @@ void full_sim_ctrl_set_params(
     autopilot_core_update_config(&h->ap, &cfg);
 }
 
+void full_sim_ctrl_set_restrike_style(void *ptr, int restrike_style)
+{
+    FullSimCtrlCtx *h = (FullSimCtrlCtx *)ptr;
+    if (!h) return;
+    AutopilotConfig cfg = h->ap.cfg;
+    cfg.restrike_style = (restrike_style == AP_RESTRIKE_PENDULUM)
+                             ? AP_RESTRIKE_PENDULUM
+                             : AP_RESTRIKE_CONSERVATIVE;
+    autopilot_core_update_config(&h->ap, &cfg);
+}
+
 int full_sim_ctrl_step(
     void *ptr,
     uint64_t now_ms,

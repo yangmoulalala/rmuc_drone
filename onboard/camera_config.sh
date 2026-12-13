@@ -47,6 +47,7 @@ if [ -r /oem/drone/runtime_params ]; then
             use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
             route_mode) [ -n "${param_v:-}" ] && set -- "$@" --mission-route "$param_v" ;;
             flight_test_level) [ -n "${param_v:-}" ] && set -- "$@" --flight-test-level "$param_v" ;;
+            restrike_style) [ -n "${param_v:-}" ] && set -- "$@" --restrike-style "$param_v" ;;
             target_color) [ -n "${param_v:-}" ] && set -- "$@" --target-color "$param_v" ;;
         esac
     done < /oem/drone/runtime_params

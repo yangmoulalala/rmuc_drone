@@ -821,6 +821,17 @@
           </div>
           <div class="p-field">
             <div class="p-field-top">
+              <label for="u-restrike-style">撞后复撞拐点衔接 (restrike_style)</label>
+              <span class="unit">conservative / pendulum</span>
+            </div>
+            <select id="u-restrike-style">
+              <option value="conservative" selected>稳健确认 (conservative：退回前倾接靶 → 短暂对准)</option>
+              <option value="pendulum">钟摆无缝复撞 (pendulum：前倾刹车拐点直出拳，弱MTF自动回退)</option>
+            </select>
+            <div class="desc">两者均启用矢量脱险改平、前倾刹车接靶与 1~2 m 后退 / ±0.5 m 横向安全走廊约束。</div>
+          </div>
+          <div class="p-field">
+            <div class="p-field-top">
               <label for="u-waypoints">自定义航点 (x,y,z,tol;... 留空走默认)</label>
               <button type="button" id="btn-mirror-wp" style="padding:2px 8px;font-size:11px;">红/蓝 Y 镜像</button>
             </div>
@@ -1125,6 +1136,7 @@ const DEFAULT_RUNTIME_PARAMS = {
   use_s55_approach: false,
   route_mode: "auto",
   flight_test_level: "full",
+  restrike_style: "conservative",
   target_color: "red",
 };
 
@@ -1156,6 +1168,7 @@ function readUnifiedParamsForm() {
       use_s55_approach: document.getElementById("u-use-s55").checked,
       route_mode: document.getElementById("u-route-mode").value || "auto",
       flight_test_level: (document.getElementById("u-flight-test-level") || {}).value || "full",
+      restrike_style: (document.getElementById("u-restrike-style") || {}).value || "conservative",
       target_color: document.getElementById("u-target-color").value || "red",
     },
   };
@@ -1191,6 +1204,9 @@ function writeUnifiedParamsForm(data) {
   const flVal = (d.flight_test_level === "level1_hover" || d.flight_test_level === "level2_standoff" || d.flight_test_level === "level3_single") ? d.flight_test_level : "full";
   const flEl = document.getElementById("u-flight-test-level");
   if (flEl) flEl.value = flVal;
+  const rsVal = (d.restrike_style === "pendulum") ? "pendulum" : "conservative";
+  const rsEl = document.getElementById("u-restrike-style");
+  if (rsEl) rsEl.value = rsVal;
   const colVal = (d.target_color === "blue") ? "blue" : "red";
   document.getElementById("u-target-color").value = colVal;
   if (data.camera_model !== undefined) {

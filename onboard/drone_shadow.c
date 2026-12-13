@@ -114,6 +114,7 @@ typedef struct {
     int has_mission_max_turtle;
     int mission_use_s55;
     int flight_test_level;
+    int restrike_style;
     int target_color;
 } Options;
 
@@ -569,6 +570,14 @@ static int parse_options(int argc, char **argv, Options *opt)
                 opt->flight_test_level = AP_TEST_LEVEL3_SINGLE;
             else { fprintf(stderr, "invalid flight test level: %s\n", lvl); return -1; }
         }
+        else if (!strcmp(argv[i], "--restrike-style") && i + 1 < argc) {
+            const char *rs = argv[++i];
+            if (!strcmp(rs, "pendulum") || !strcmp(rs, "1"))
+                opt->restrike_style = AP_RESTRIKE_PENDULUM;
+            else if (!strcmp(rs, "conservative") || !strcmp(rs, "standoff") || !strcmp(rs, "0"))
+                opt->restrike_style = AP_RESTRIKE_CONSERVATIVE;
+            else { fprintf(stderr, "invalid restrike style: %s\n", rs); return -1; }
+        }
         else if (!strcmp(argv[i], "--waypoints") && i + 1 < argc) {
             const char *p = argv[++i];
             opt->custom_waypoint_count = 0;
@@ -837,6 +846,7 @@ int main(int argc, char **argv)
         if (opt.has_mission_max_turtle)
             acfg.max_turtle_attempts = (unsigned)opt.mission_max_turtle;
         acfg.flight_test_level = (AutopilotFlightTestLevel)opt.flight_test_level;
+        acfg.restrike_style = (AutopilotRestrikeStyle)opt.restrike_style;
         acfg.hover_altitude_m = opt.hold_altitude_m;
         acfg.target_color = opt.target_color;
         if (opt.custom_waypoint_count > 0) {
@@ -2204,6 +2214,7 @@ int main(int argc, char **argv)
                             "mission_height_m=%.3f\nmission_battery_filtered_v=%.3f\n"
                             "d_standoff_m=%.3f\nspeed_capped_by_tw=%d\nk_hat=%.3f\n"
                             "sigma_lat_m=%.4f\nsigma_z_m=%.4f\nflight_test_level=%s\n"
+                            "restrike_style=%s\npendulum_commits=%u\n"
                             "green_valid=%d\ngreen_px=%.1f,%.1f\ngreen_area=%d\n",
                             autopilot_state_name(ap_core.state),
                             ap_core.reason ? ap_core.reason : "none",
@@ -2215,6 +2226,8 @@ int main(int argc, char **argv)
                             ap_out.d_standoff_m, ap_out.speed_capped_by_tw, ap_out.k_hat,
                             ap_out.sigma_lat_m, ap_out.sigma_z_m,
                             autopilot_flight_test_level_name(ap_core.cfg.flight_test_level),
+                            autopilot_restrike_style_name(ap_core.cfg.restrike_style),
+                            ap_core.pendulum_commits,
                             detection.green_valid, detection.green_cx, detection.green_cy, detection.green_area);
                 }
                 fprintf(health,"hold_diag_hz=%.1f\nflight_log_path=%s\nflight_log_bytes=%u\n"

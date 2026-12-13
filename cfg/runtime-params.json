@@ -19,6 +19,7 @@
     "use_s55_approach": false,
     "route_mode": "floor",
     "flight_test_level": "full",
+    "restrike_style": "conservative",
     "target_color": "red"
   }
 }

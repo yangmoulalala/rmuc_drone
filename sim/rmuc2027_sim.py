@@ -174,6 +174,8 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float),
     ]
     lib.full_sim_ctrl_set_params.restype = None
+    lib.full_sim_ctrl_set_restrike_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.full_sim_ctrl_set_restrike_style.restype = None
     lib.full_sim_ctrl_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_ctrl_destroy.restype = None
     lib.full_sim_ctrl_step.argtypes = [
@@ -386,6 +388,7 @@ class RMUC2027SimConfig:
     low_battery_volts: float | None = None  # None -> profile default (2.80 V)
     impact_fwd_decel_g: float = 1.00
     max_turtle_attempts: int = 3
+    restrike_style: str = "conservative"   # "conservative" | "pendulum"
     target_color: str = "red"
     enable_green_beacon: bool = True       # Base green guide light (~10-20 cm above armor, within ~1 m, moving)
     disable_mtf_flow: bool = False         # Fault-injection: disable MTF02P optical flow
@@ -468,6 +471,8 @@ class RMUC2027Session:
             wp_cnt,
             wps_flat,
         )
+        rs_int = 1 if str(self.cfg.restrike_style).strip().lower() in ("pendulum", "1") else 0
+        self.world.lib_ctrl.full_sim_ctrl_set_restrike_style(self.ctrl_handle, rs_int)
         self.world.lib_ctrl.full_sim_vision_set_color(self.world.vision_ctx, col_int)
         if self.world.renderer is not None and self.hw_real is not None:
             self.world.renderer.set_camera_extrinsics(
@@ -1506,6 +1511,7 @@ class RMUC2027Session:
             "reason": out.reason.decode("utf-8", errors="ignore"),
             "strike_speed_m_s": round(float(self.cfg.strike_speed_m_s), 2),
             "cruise_speed_m_s": round(float(self.cfg.cruise_speed_m_s), 2),
+            "restrike_style": str(self.cfg.restrike_style),
             "d_standoff_m": round(float(out.d_standoff_m), 3),
             "speed_capped_by_tw": bool(out.speed_capped_by_tw),
             "impact_speed_est_m_s": round(float(out.impact_speed_est_m_s), 3),

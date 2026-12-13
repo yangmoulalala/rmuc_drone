@@ -143,6 +143,9 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     if "target_color" in rp and rp["target_color"] is not None:
         tc = str(rp["target_color"]).strip().lower()
         cfg.target_color = "blue" if tc in ("blue", "1") else "red"
+    if "restrike_style" in rp and rp["restrike_style"] is not None:
+        rs = str(rp["restrike_style"]).strip().lower()
+        cfg.restrike_style = "pendulum" if rs in ("pendulum", "1") else "conservative"
 
 
 def _put_latest(q: mp.Queue, item: Any) -> None:
@@ -306,6 +309,7 @@ def _sim_worker_main(
                         low_battery_volts=sess.cfg.low_battery_volts,
                         impact_fwd_decel_g=sess.cfg.impact_fwd_decel_g,
                         max_turtle_attempts=sess.cfg.max_turtle_attempts,
+                        restrike_style=sess.cfg.restrike_style,
                         pilot_waypoints=wps,
                         pilot_handover_on_vision=True,
                     )
@@ -466,6 +470,7 @@ class SimManager:
                 low_battery_volts=self.base_cfg.low_battery_volts,
                 impact_fwd_decel_g=self.base_cfg.impact_fwd_decel_g,
                 max_turtle_attempts=self.base_cfg.max_turtle_attempts,
+                restrike_style=self.base_cfg.restrike_style,
                 pilot_waypoints=wps,
                 pilot_handover_on_vision=True,
             )
