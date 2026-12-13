@@ -32,10 +32,9 @@
 - **地图资产管线**（`sim/rmuc2027_map.py`）：生成忽略目录 `work/rmuc2027_sim/` 下的 `rmuc2027_sim_mesh.npz`（碰撞+渲染三角面）、`rmuc2027_arena_web.glb`（25 材质合并网页 3D 模型）与 `rmuc2027_metadata.json`（地面预设出生点自动查询局部三维台面高度并保证离地净空）。
 - **C99 三维 BVH 碰撞与 ToF 引擎**（`sim/arena_geom.c` → `libarena_geom.so`）：对全部 160 万三角面在 ~0.35 s 内建立 BVH，以 840 Hz 执行 `110×110×65 mm` 机体椭球碰撞/着地接触解算与 49 Hz 下视 MTF02P ToF 射线测距（完整复现起飞台边缘高度阶跃、坡道、基地顶面与倒置天花板反射）。
 - **GPU SC3336 畸变相机渲染**（`sim/rmuc2027_renderer.py`）：使用 ModernGL（OpenGL 4.6 / RTX 4060 Ti）超采样针孔缓冲渲染 800×424（`VISION_Y_SCALE=1.5`）、上仰 14°、严格匹配 `cfg/hardware-current.json` 内参及 5 参数 OpenCV 径向/切向畸变与光学光晕的帧，按进攻目标自动区分敌方红灯装甲板与己方蓝灯基地，并渲染随机化移动的**基地绿色引导大灯**（高度 `+0.10..0.20 m`、横向 `±0.94 m` 内缓慢移动、尺寸 `64..170 mm` 与亮度逐局随机），转换为 BT.601 全范围 NV12 图像。
-- **双模式真实机载 C 栈桥接**（`onboard/full_sim_bridge.c` → `libfull_sim.so`）：
+- **单一真实机载 C 栈桥接**（`onboard/full_sim_bridge.c` → `libfull_sim.so`）：
   - **视觉与时序对齐**：直接调用 `vision_detect_nv12()`（支持 `0.35~10.0 m` 红/蓝双色敌方灯条、双点信标及 `20+ m` 基地绿色引导大灯单遍检测，抗赛场红漆/深绿涂装伪检）+ `camera_build_target_measurement()`，并与真机共享同一套畸变模型；
-  - **模式 1（`mission` / `autopilot`，默认纯自主零飞手辅助）**：100% 共享真机统一飞控核心 `autopilot_core.c` + 9 态目标相对像素空间 ESKF `target_eskf.c`（MTF02P 台阶免疫定高 + 弱光流/弱 ToF 降级容错 + 基地绿灯无尺度视觉归航与零 ToF 地面车干扰剔除 + 自适应 `d_standoff(strike_speed_m_s)` 调速撞击 + 75° 撞击改平与活塞复撞）；支持独立注入 MTF02P 故障开关（`--no-flow`、`--no-tof`、`--no-green`）验证传感器失效下的优雅降级；
-  - **模式 2（`s55_hold`）**：直接运行 `position_hold.c`（ADRC/LESO 定点及丢目标航向重捕获）+ `flight_policy.c`（`policy.h` 时序 s55 网络）+ `flight_safety.c` + 450 ms 近距（`≤1.25 m`）`terminal_coast`。
+  - **统一自主飞控核心（纯自主零飞手辅助）**：100% 共享真机 `autopilot_core.c` + 10 态目标相对像素空间 ESKF `target_eskf.c`（正交 4 端点更新 + 在线靶板法向估计 + MTF02P 台阶免疫定高 + 弱光流/弱 ToF 降级与基地绿灯归航 + 自适应 `d_standoff(strike_speed_m_s)` 调速撞击 + 75° 撞击改平与连续复撞）；支持独立注入 MTF02P 故障开关（`--no-flow`、`--no-tof`、`--no-green`）验证传感器失效下的优雅降级。
 
 ## 4. 快速使用
 
@@ -57,4 +56,4 @@ make -C onboard all test arm
 
 启动 `tools.webui` 后，在 Windows 浏览器打开终端打印的 `http://127.0.0.1:8770/`（若 WSL NAT 转发异常，使用打印的 `http://<WSL-IP>:8770/`），切换至 **「3D 仿真平台」** 并点击 **「启动 3D 仿真」** 即可实时查看：
 - 左侧：Three.js 交互式 RMUC 2027 3D 场地、无人机实时姿态与飞行轨迹、下视 ToF 激光束、起飞降落点与基地目标高亮（支持自由轨道 / 跟随无人机 / 俯视 / 基地视角切换）；
-- 右侧：实时 800×424 SC3336 宽视场畸变 FPV 视频流与 `onboard/vision.c`（`VISION_Y_SCALE=1.5`）识别叠加框、场景/双模式切换、AUX1 ARM / AUX2 OVERRIDE 接管开关、故障注入（翻机反乌龟、相机卡死、低电降落、侧风）与状态转移日志。
+- 右侧：实时 800×424 SC3336 宽视场畸变 FPV 视频流与 `onboard/vision.c`（`VISION_Y_SCALE=1.5`）识别叠加框、场景切换、随机种子锁定、AUX1 ARM / AUX2 OVERRIDE 接管开关、故障注入（翻机反乌龟、相机卡死、低电降落、侧风）与状态转移日志。

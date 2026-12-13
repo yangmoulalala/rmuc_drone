@@ -47,36 +47,24 @@ DEFAULT_RAW10_CTRLS = {"exposure": 70, "vertical_blanking": 56, "analogue_gain":
 DEFAULT_NV12_CTRLS = {"exposure": 408, "vertical_blanking": 336, "analogue_gain": 543}
 
 DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
-    "hold_altitude": 0.0,       # 0 = auto; >0 = hover altitude after losing target (m)
     "takeoff_altitude": 0.40,   # m
-    "aim_altitude": 1.06,       # 0 = auto track visual target Z; 0.30..3.0 = explicit armor strike height (m)
-    "approach_speed": 2.00,     # m/s (legacy alias for strike_speed_m_s)
-    "strike_speed_m_s": 2.00,   # m/s (user-configurable strike speed, 1.0..3.2 m/s)
+    "aim_altitude": 1.05,       # 0 = auto track visual target Z; 0.30..3.0 = explicit armor strike height (m)
+    "strike_speed_m_s": 1.45,   # m/s (user-configurable strike speed, 1.0..3.2 m/s)
     "cruise_speed_m_s": 2.60,   # m/s (cross-arena corridor cruise speed, 1.2..3.5 m/s)
-    "mission_profile": "cross_arena_pad2",  # local_floor | same_side_pad1 | cross_arena_pad2 | cross_arena_20m
+    "mission_profile": "local_floor",  # local_floor | same_side_pad1 | cross_arena_pad2 | cross_arena_20m
     "route_waypoints": "",      # optional "x1,y1,z1,tol1;x2,y2,z2,tol2" override
-    "search_yaw_rate": 120.0,   # deg/s (0 = hover without yaw sweep)
-    "retreat_dist": 1.05,       # m
     "retreat_speed": 1.40,      # m/s
     "low_battery": 2.80,        # V (1S under-load hover-equivalent cutoff)
     "impact_g": 1.00,           # g
     "max_turtle": 3,            # 0..6
-    "use_s55_approach": False,  # bool (default False per unified rearchitecture)
-    "route_mode": "auto",       # "auto" | "corridor" | "floor"
-    "flight_test_level": "full",  # full | level1_hover | level2_standoff | level3_single
-    "restrike_style": "conservative",  # conservative | pendulum
     "target_color": "red",      # "red" or "blue"
 }
 
 _RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
-    "hold_altitude": (0.0, 3.0),
     "takeoff_altitude": (0.25, 3.0),
     "aim_altitude": (0.0, 3.0),
-    "approach_speed": (0.8, 3.5),
     "strike_speed_m_s": (1.0, 3.2),
     "cruise_speed_m_s": (1.2, 3.5),
-    "search_yaw_rate": (0.0, 160.0),
-    "retreat_dist": (0.5, 3.5),
     "retreat_speed": (0.3, 2.2),
     "low_battery": (2.4, 4.2),
     "impact_g": (0.8, 8.0),
@@ -133,25 +121,13 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
             v = float(raw[k])
             if not math.isfinite(v):
                 raise ValueError(f"参数 {k} 非法")
-            if k == "hold_altitude":
-                v = 0.0 if v <= 0.0 else max(0.25, min(hi, v))
-            elif k == "aim_altitude":
+            if k == "aim_altitude":
                 v = 0.0 if v <= 0.0 else max(0.30, min(hi, v))
             else:
                 v = max(lo, min(hi, v))
             out[k] = round(v, 3)
     if "max_turtle" in raw and raw["max_turtle"] is not None and str(raw["max_turtle"]).strip() != "":
         out["max_turtle"] = max(0, min(6, int(round(float(raw["max_turtle"])))))
-    if "use_s55_approach" in raw and raw["use_s55_approach"] is not None:
-        out["use_s55_approach"] = _parse_bool_flag(raw["use_s55_approach"], False)
-    if "route_mode" in raw and raw["route_mode"] is not None:
-        rm = str(raw["route_mode"]).strip().lower()
-        if rm in ("floor", "2"):
-            out["route_mode"] = "floor"
-        elif rm in ("corridor", "1"):
-            out["route_mode"] = "corridor"
-        else:
-            out["route_mode"] = "auto"
     if "mission_profile" in raw and raw["mission_profile"] is not None:
         mp = str(raw["mission_profile"]).strip().lower()
         if mp in ("local_floor", "floor", "0"):
@@ -162,8 +138,6 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
             out["mission_profile"] = "cross_arena_20m"
         else:
             out["mission_profile"] = "cross_arena_pad2"
-    if "strike_speed_m_s" not in raw and "approach_speed" in raw:
-        out["strike_speed_m_s"] = round(max(1.0, min(3.2, float(out["approach_speed"]))), 3)
     if "route_waypoints" in raw and raw["route_waypoints"] is not None:
         rw = raw["route_waypoints"]
         if isinstance(rw, list):
@@ -178,24 +152,11 @@ def normalize_runtime_params(raw: dict[str, Any]) -> dict[str, Any]:
     if "target_color" in raw and raw["target_color"] is not None:
         tc = str(raw["target_color"]).strip().lower()
         out["target_color"] = "blue" if tc in ("blue", "1") else "red"
-    if "flight_test_level" in raw and raw["flight_test_level"] is not None:
-        fl = str(raw["flight_test_level"]).strip().lower()
-        if fl in ("level1_hover", "level1", "1"):
-            out["flight_test_level"] = "level1_hover"
-        elif fl in ("level2_standoff", "level2", "2"):
-            out["flight_test_level"] = "level2_standoff"
-        elif fl in ("level3_single", "level3", "3"):
-            out["flight_test_level"] = "level3_single"
-        else:
-            out["flight_test_level"] = "full"
-    if "restrike_style" in raw and raw["restrike_style"] is not None:
-        rs = str(raw["restrike_style"]).strip().lower()
-        out["restrike_style"] = "pendulum" if rs in ("pendulum", "1") else "conservative"
     return out
 
 
-def parse_board_runtime_params(text: str) -> tuple[bool, dict[str, Any]]:
-    """Parse `/oem/drone/runtime_params` into (mission_enabled, runtime_params)."""
+def parse_runtime_params_file(text: str) -> dict[str, Any]:
+    """Parse `/oem/drone/runtime_params` key=value lines with defaults."""
     raw: dict[str, Any] = {}
     for line in text.splitlines():
         s = line.strip()
@@ -203,42 +164,26 @@ def parse_board_runtime_params(text: str) -> tuple[bool, dict[str, Any]]:
             continue
         k, v = s.split("=", 1)
         raw[k.strip()] = v.strip()
-    mission_enabled = _parse_bool_flag(raw.get("mission_enabled"), False)
     try:
-        return mission_enabled, normalize_runtime_params(raw)
+        return normalize_runtime_params(raw)
     except Exception:
-        return mission_enabled, dict(DEFAULT_RUNTIME_PARAMS)
+        return dict(DEFAULT_RUNTIME_PARAMS)
 
 
-def parse_runtime_params_file(text: str) -> dict[str, Any]:
-    """Parse `/oem/drone/runtime_params` key=value lines with defaults."""
-    _, params = parse_board_runtime_params(text)
-    return params
-
-
-def format_runtime_params_file(params: dict[str, Any], mission_enabled: bool = False) -> str:
-    """Format validated runtime parameters and mission switch as POSIX sh-friendly key=value lines."""
+def format_runtime_params_file(params: dict[str, Any]) -> str:
+    """Format validated runtime parameters as POSIX sh-friendly key=value lines."""
     norm = normalize_runtime_params(params)
     lines = [
-        f"mission_enabled={1 if mission_enabled else 0}",
-        f"hold_altitude={norm['hold_altitude']:.2f}",
         f"takeoff_altitude={norm['takeoff_altitude']:.2f}",
         f"aim_altitude={norm['aim_altitude']:.2f}",
-        f"approach_speed={norm['approach_speed']:.2f}",
         f"strike_speed_m_s={norm['strike_speed_m_s']:.2f}",
         f"cruise_speed_m_s={norm['cruise_speed_m_s']:.2f}",
         f"mission_profile={norm['mission_profile']}",
         f"route_waypoints={norm['route_waypoints']}",
-        f"search_yaw_rate={norm['search_yaw_rate']:.1f}",
-        f"retreat_dist={norm['retreat_dist']:.2f}",
         f"retreat_speed={norm['retreat_speed']:.2f}",
         f"low_battery={norm['low_battery']:.2f}",
         f"impact_g={norm['impact_g']:.2f}",
         f"max_turtle={int(norm['max_turtle'])}",
-        f"use_s55_approach={1 if norm['use_s55_approach'] else 0}",
-        f"route_mode={norm['route_mode']}",
-        f"flight_test_level={norm['flight_test_level']}",
-        f"restrike_style={norm['restrike_style']}",
         f"target_color={norm['target_color']}",
     ]
     return "\n".join(lines) + "\n"
@@ -578,7 +523,7 @@ def format_mtf_calib_file(
 
 
 def apply_mtf_alignment(fx: np.ndarray | float, fy: np.ndarray | float, alignment: int):
-    """Apply INAV applySensorAlignment enum (0..8) identically to onboard/position_hold.c."""
+    """Apply INAV applySensorAlignment enum (0..8) identically to onboard/target_eskf.c."""
     a = int(alignment)
     if a in (0, 1):
         return fx, fy
@@ -600,7 +545,7 @@ def apply_mtf_alignment(fx: np.ndarray | float, fy: np.ndarray | float, alignmen
 
 
 def _gyro_antiderivative(gyro_t: np.ndarray, gyro_xy: np.ndarray):
-    """Build exact piecewise-linear antiderivative matching position_hold.c flow_gyro()."""
+    """Build exact piecewise-linear antiderivative matching target_eskf.c flow gyro integration."""
     dt = np.diff(gyro_t)
     seg = 0.5 * (gyro_xy[:-1] + gyro_xy[1:]) * dt[:, None]
     cum = np.zeros_like(gyro_xy)
@@ -1873,14 +1818,13 @@ class RealDroneManager:
                 sections[cur] += (line + "\n")
 
         cam_mode = (sections.get("CAM_MODE", "raw10").strip() or "raw10")
-        mission_enabled, runtime_params = parse_board_runtime_params(sections.get("RUNTIME_PARAMS", ""))
+        runtime_params = parse_runtime_params_file(sections.get("RUNTIME_PARAMS", ""))
         model_raw10 = sections.get("MODEL_800", "").strip()
         model_nv12 = sections.get("MODEL_NV12", "").strip()
         mtf_calib = parse_mtf_calib_file(sections.get("MTF_CALIB", ""))
 
         board_config = {
             "camera_mode": cam_mode,
-            "mission_enabled": mission_enabled,
             "runtime_params": runtime_params,
             "camera_model_raw10_800x424": model_raw10,
             "camera_model_nv12_800x424": model_nv12,
@@ -1936,7 +1880,7 @@ class RealDroneManager:
         return ctrls
 
     def update_board_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        """Update /oem/drone/camera_mode and unified /oem/drone/runtime_params (including mission_enabled)."""
+        """Update /oem/drone/camera_mode and unified /oem/drone/runtime_params."""
         cmds: list[str] = []
         if "camera_mode" in cfg:
             mode = str(cfg["camera_mode"]).strip()
@@ -1947,14 +1891,8 @@ class RealDroneManager:
                 "mv /oem/drone/camera_mode.tmp /oem/drone/camera_mode"
             )
 
-        if isinstance(cfg.get("runtime_params"), dict) or "mission_enabled" in cfg:
-            cur_bc = self.board_config or {}
-            rp_in = cfg.get("runtime_params") if isinstance(cfg.get("runtime_params"), dict) else cur_bc.get("runtime_params") or {}
-            mission_enabled = _parse_bool_flag(
-                cfg["mission_enabled"] if "mission_enabled" in cfg else cur_bc.get("mission_enabled"),
-                False,
-            )
-            rp_text = format_runtime_params_file(rp_in, mission_enabled=mission_enabled)
+        if isinstance(cfg.get("runtime_params"), dict):
+            rp_text = format_runtime_params_file(cfg["runtime_params"])
             cmds.append(
                 f"printf '%s' {shlex.quote(rp_text)} > /oem/drone/runtime_params.tmp && "
                 "mv /oem/drone/runtime_params.tmp /oem/drone/runtime_params && "

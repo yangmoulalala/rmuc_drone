@@ -191,11 +191,10 @@ def make_jpeg(frame, meta):
             font = ImageFont.truetype('DejaVuSansMono.ttf', 6 if width <= 320 else 12)
         except OSError:
             font = ImageFont.load_default()
-        control = debug['control_state']
-        colour = ((70, 235, 140) if control in ('policy_active', 'position_hold') else
-                  (255, 200, 60) if control in ('policy_coasting', 'target_recovery',
-                                                'position_hold_flow_grace', 'position_hold_altitude_only',
-                                                'position_hold_inertial_height') else (255, 110, 100))
+        control = debug.get('control_state', '--')
+        colour = ((70, 235, 140) if control in ('AP_STANDOFF_ALIGN', 'AP_COMMIT_STRIKE', 'AP_TERMINAL_BALLISTIC') else
+                  (255, 200, 60) if control in ('AP_PREFLIGHT_CALIB', 'AP_TAKEOFF_CLIMB', 'AP_TRANSIT_CORRIDOR',
+                                                'AP_LONG_RANGE_FUNNEL', 'AP_IMPACT_ARREST', 'AP_RETREAT_RESET') else (255, 110, 100))
         uv, raw_uv = debug['uv'], debug['sensor_uv']
         raw_xy = debug.get('sensor_xy', [meta['cx'], meta['cy']])
         view_x, view_y = point(meta['cx'], meta['cy'])
@@ -205,23 +204,17 @@ def make_jpeg(frame, meta):
         distance = f"{debug['range_m']:.3f}m" if debug['geometry_valid'] else '--'
         if meta.get('point_only') and debug['geometry_valid']:
             distance += ' (coarse width estimate)'
+        ap_z = debug.get('ap_z', [0.0, 0.0, 0.0])
         lines = [
-            f"{debug['mode'].upper()} | {control} | ARM {debug['armed']} TAKEOVER {debug['override']} FS {debug['failsafe']} ANGLE {debug['angle']}",
-            f"Target {meta['valid']} geom {debug['geometry_valid']} | loss {debug['loss_ms']}ms / {debug['grace_ms']}ms | recover {debug['coasting']}",
+            f"{debug['mode'].upper()} | {control} ({debug.get('reason', 'none')}) | ARM {debug['armed']} OVR {debug['override']} FS {debug['failsafe']}",
+            f"Target {meta['valid']} geom {debug['geometry_valid']} | hits {debug.get('ap_hits', 0)} | dso {debug.get('ap_dso', 0.0):.2f}m | k_hat {debug.get('ap_khat', 1.0):.2f}",
             position + f" | sensor {debug['sensor_roll_deg']} view {rotation}deg",
             ray + ' | range ' + distance,
             'Sent R/P/T/Y   ' + ' / '.join(map(str, debug['sent_rc'])) + f" | {debug['battery']:.2f}V",
-            'Plan R/P/Y/T   ' + ' / '.join(map(str, debug['proposal_rc'])) + f" | valid {debug['proposal_valid']}",
-            f"Att R/P/Y {debug['att'][0]:+.1f}/{debug['att'][1]:+.1f}/{debug['att'][2]:+.1f} | {debug['fps']:.1f} camera fps | age {debug['capture_age_ms']:.1f}ms",
+            f"Att R/P/Y {debug['att'][0]:+.1f}/{debug['att'][1]:+.1f}/{debug['att'][2]:+.1f} | {debug['fps']:.1f} fps | age {debug['capture_age_ms']:.1f}ms",
             f"MSP att/gyro {debug['attitude_age_ms']}/{debug['gyro_age_ms']}ms | TX {debug['rc_tx_count']} ACK {debug['rc_ack_count']} ERR {debug['rc_tx_errors']}",
+            f"MTF {debug.get('mtf_distance_m', 0.0):.2f}m q{debug.get('mtf_quality', 0)} | Z {ap_z[1]:.2f}/{ap_z[0]:.2f}m vz {ap_z[2]:+.2f} | snap #{debug.get('snapshot_count', 0)}",
         ]
-        if 'safety_limited' in debug:
-            lines.append(f"Limit {debug['safety_limited']} latch {debug['loss_latched']} | FC snapshot {debug['snapshot_active']} #{debug['snapshot_count']}")
-        if debug.get('mtf_open') is not None and 'position_hold' in debug:
-            ph = debug['position_hold']
-            hz = debug.get('hold_z', [0.0, 0.0, 0.0])
-            lines.append(f"MTF {debug.get('mtf_distance_m', 0.0):.2f}m q{debug.get('mtf_quality', 0)} | "
-                         f"Hold z {hz[1]:.2f}/{hz[0]:.2f}m vz {hz[2]:+.2f} xy {ph[2]:+.2f},{ph[3]:+.2f} ({debug.get('hold_reason', 'none')})")
         spacing = 9 if width <= 320 else 16
         panel_height = len(lines)*spacing+8
         top = max(70, height-panel_height)

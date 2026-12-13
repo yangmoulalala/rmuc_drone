@@ -23,36 +23,6 @@ import cv2
 from sim.drone_profile import DEFAULT_PROFILE_PATH
 from sim.rmuc2027_sim import RMUC2027Session, RMUC2027SimConfig, RMUC2027World
 
-# Default pilot bypass-tower transit waypoints for cross-arena Pad2 -> +X Base (12.5m)
-CROSS_ARENA_TRANSIT_WAYPOINTS = [
-    (-1.03, -2.65, 2.05),  # Step off Pad 2 south of the central tower
-    (2.60, -2.55, 1.45),   # Clear the central tower & descend to arena corridor
-    (8.35, 0.00, 0.78),    # Line up 3.1 m in front of +X Base upper armor -> AUX2 handover!
-]
-
-SAME_SIDE_PAD1_TRANSIT_WAYPOINTS = [
-    (2.60, 1.00, 1.55),
-    (8.35, 0.00, 0.78),
-]
-
-SAME_SIDE_PAD2_MINUS_X_WAYPOINTS = [
-    (-2.60, -1.00, 1.55),
-    (-8.35, 0.00, 0.78),
-]
-
-
-def default_waypoints_for_preset(preset: str, enable_transit: bool) -> list[tuple[float, float, float]]:
-    if not enable_transit:
-        return []
-    if preset == "cross_arena_pad2_to_base_plus_x":
-        return list(CROSS_ARENA_TRANSIT_WAYPOINTS)
-    if preset == "same_side_pad1_to_base_plus_x":
-        return list(SAME_SIDE_PAD1_TRANSIT_WAYPOINTS)
-    if preset == "same_side_pad2_to_base_minus_x":
-        return list(SAME_SIDE_PAD2_MINUS_X_WAYPOINTS)
-    return []
-
-
 def _parse_opt_float(val: Any) -> float | None:
     if val is None or str(val).strip() == "":
         return None
@@ -63,9 +33,6 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     rp = data.get("runtime_params") if isinstance(data.get("runtime_params"), dict) else data
     if not isinstance(rp, dict):
         return
-    if "hold_altitude" in rp:
-        v = _parse_opt_float(rp["hold_altitude"])
-        cfg.hold_altitude_m = 0.0 if v is None or v <= 0.0 else max(0.25, min(3.0, v))
     if "takeoff_altitude" in rp:
         v = _parse_opt_float(rp["takeoff_altitude"])
         if v is not None:
@@ -73,17 +40,10 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
     if "aim_altitude" in rp:
         v = _parse_opt_float(rp["aim_altitude"])
         cfg.aim_altitude_m = 0.0 if v is None or v <= 0.0 else max(0.30, min(3.0, v))
-    if "approach_speed" in rp:
-        v = _parse_opt_float(rp["approach_speed"])
-        if v is not None:
-            cfg.approach_speed_m_s = max(0.8, min(3.5, v))
-            if "strike_speed_m_s" not in rp:
-                cfg.strike_speed_m_s = max(1.0, min(3.2, v))
     if "strike_speed_m_s" in rp:
         v = _parse_opt_float(rp["strike_speed_m_s"])
         if v is not None:
             cfg.strike_speed_m_s = max(1.0, min(3.2, v))
-            cfg.approach_speed_m_s = cfg.strike_speed_m_s
     if "cruise_speed_m_s" in rp:
         v = _parse_opt_float(rp["cruise_speed_m_s"])
         if v is not None:
@@ -115,14 +75,6 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
                     except ValueError:
                         pass
             cfg.route_waypoints = wps
-    if "search_yaw_rate" in rp:
-        v = _parse_opt_float(rp["search_yaw_rate"])
-        if v is not None:
-            cfg.search_yaw_rate_deg_s = max(0.0, min(160.0, v))
-    if "retreat_dist" in rp:
-        v = _parse_opt_float(rp["retreat_dist"])
-        if v is not None:
-            cfg.retreat_dist_m = max(0.5, min(3.5, v))
     if "retreat_speed" in rp:
         v = _parse_opt_float(rp["retreat_speed"])
         if v is not None:
@@ -138,14 +90,9 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
         v = _parse_opt_float(rp["max_turtle"])
         if v is not None:
             cfg.max_turtle_attempts = max(0, min(6, int(round(v))))
-    if "use_s55_approach" in rp and rp["use_s55_approach"] is not None:
-        cfg.use_s55_in_mission = bool(rp["use_s55_approach"])
     if "target_color" in rp and rp["target_color"] is not None:
         tc = str(rp["target_color"]).strip().lower()
         cfg.target_color = "blue" if tc in ("blue", "1") else "red"
-    if "restrike_style" in rp and rp["restrike_style"] is not None:
-        rs = str(rp["restrike_style"]).strip().lower()
-        cfg.restrike_style = "pendulum" if rs in ("pendulum", "1") else "conservative"
 
 
 def _put_latest(q: mp.Queue, item: Any) -> None:
@@ -163,7 +110,6 @@ def _put_latest(q: mp.Queue, item: Any) -> None:
 
 def _sim_worker_main(
     initial_cfg: RMUC2027SimConfig,
-    use_pilot_transit: bool,
     cmd_q: mp.Queue,
     ready_q: mp.Queue,
     frame_q: mp.Queue,
@@ -176,7 +122,6 @@ def _sim_worker_main(
     sess: RMUC2027Session | None = None
     running = True
     sim_speed = 1.0
-    pilot_transit = use_pilot_transit
 
     def publish(render_jpg: bool = True) -> None:
         assert sess is not None
@@ -198,9 +143,6 @@ def _sim_worker_main(
             add_vertical_boards=initial_cfg.add_vertical_boards,
         )
         cfg = initial_cfg
-        if cfg.control_mode == "s55_hold" and cfg.preset.startswith("midrange_") and cfg.spawn_pos is None:
-            p0 = world.meta["presets"][cfg.preset]["spawn_pos"]
-            cfg.spawn_pos = (p0[0], p0[1], 0.72)
         sess = RMUC2027Session(world, cfg)
         sess.step()
         publish(render_jpg=True)
@@ -268,16 +210,8 @@ def _sim_worker_main(
                 elif act == "reconfigure":
                     world.reload_profile()
                     preset = str(cmd.get("preset", sess.cfg.preset))
-                    mode = str(cmd.get("control_mode", sess.cfg.control_mode))
-                    pilot_transit = bool(cmd.get("use_pilot_transit", pilot_transit))
                     add_boards = bool(cmd.get("add_vertical_boards", sess.cfg.add_vertical_boards))
-                    use_s55_m = bool(cmd.get("use_s55_in_mission", sess.cfg.use_s55_in_mission))
                     randomize = bool(cmd.get("randomize", True))
-                    wps = default_waypoints_for_preset(preset, pilot_transit)
-                    spawn_pos = None
-                    if mode == "s55_hold" and preset.startswith("midrange_"):
-                        p0 = world.meta["presets"][preset]["spawn_pos"]
-                        spawn_pos = (p0[0], p0[1], 0.72)
                     seed_locked = bool(cmd.get("seed_locked", sess.cfg.seed_locked))
                     if "seed" in cmd and cmd["seed"] is not None and str(cmd["seed"]).strip() != "":
                         next_seed: int | None = int(cmd["seed"]) & 0x7FFFFFFF
@@ -287,31 +221,22 @@ def _sim_worker_main(
                         next_seed = None
                     new_cfg = RMUC2027SimConfig(
                         preset=preset,
-                        control_mode=mode,
-                        use_s55_in_mission=use_s55_m,
                         add_vertical_boards=add_boards,
                         seed=next_seed,
                         seed_locked=seed_locked,
                         profile_path=sess.cfg.profile_path,
                         randomize=randomize,
-                        spawn_pos=spawn_pos,
-                        hold_altitude_m=sess.cfg.hold_altitude_m,
                         takeoff_altitude_m=sess.cfg.takeoff_altitude_m,
                         aim_altitude_m=sess.cfg.aim_altitude_m,
-                        approach_speed_m_s=sess.cfg.approach_speed_m_s,
                         strike_speed_m_s=sess.cfg.strike_speed_m_s,
                         cruise_speed_m_s=sess.cfg.cruise_speed_m_s,
                         mission_profile=None,
                         route_waypoints=list(sess.cfg.route_waypoints),
-                        search_yaw_rate_deg_s=sess.cfg.search_yaw_rate_deg_s,
-                        retreat_dist_m=sess.cfg.retreat_dist_m,
                         retreat_speed_m_s=sess.cfg.retreat_speed_m_s,
                         low_battery_volts=sess.cfg.low_battery_volts,
                         impact_fwd_decel_g=sess.cfg.impact_fwd_decel_g,
                         max_turtle_attempts=sess.cfg.max_turtle_attempts,
-                        restrike_style=sess.cfg.restrike_style,
-                        pilot_waypoints=wps,
-                        pilot_handover_on_vision=True,
+                        target_color=sess.cfg.target_color,
                     )
                     _apply_runtime_params_to_cfg(new_cfg, cmd)
                     sess.reset(new_cfg)
@@ -324,11 +249,10 @@ def _sim_worker_main(
                     sess.events.append({
                         "t_s": round(sess.t_s, 2),
                         "event": (
-                            f"params: hold_z={sess.cfg.hold_altitude_m:.2f}m "
-                            f"tkf={sess.cfg.takeoff_altitude_m:.2f}m "
+                            f"params: tkf={sess.cfg.takeoff_altitude_m:.2f}m "
                             f"aim={sess.cfg.aim_altitude_m:.2f}m "
-                            f"spd={sess.cfg.approach_speed_m_s:.2f}m/s "
-                            f"yaw={sess.cfg.search_yaw_rate_deg_s:.0f}deg/s"
+                            f"strike={sess.cfg.strike_speed_m_s:.2f}m/s "
+                            f"cruise={sess.cfg.cruise_speed_m_s:.2f}m/s"
                         ),
                     })
                     publish(render_jpg=False)
@@ -339,11 +263,6 @@ def _sim_worker_main(
                     sess.human_arm = 1 if cmd["human_arm"] else 0
                 if "human_override" in cmd:
                     sess.human_override = 1 if cmd["human_override"] else 0
-                    if sess.human_override:
-                        sess.pilot_waypoints.clear()
-                if "pilot_goto" in cmd and isinstance(cmd["pilot_goto"], list) and len(cmd["pilot_goto"]) == 3:
-                    gx, gy, gz = [float(v) for v in cmd["pilot_goto"]]
-                    sess.set_pilot_waypoint(gx, gy, gz)
                 if "fault" in cmd:
                     f = cmd["fault"]
                     if f == "invert":
@@ -397,10 +316,9 @@ def _sim_worker_main(
 class SimManager:
     """Lazy on-demand subprocess lifecycle manager for the 3D simulation."""
 
-    def __init__(self, base_cfg: RMUC2027SimConfig, use_pilot_transit: bool = False) -> None:
+    def __init__(self, base_cfg: RMUC2027SimConfig) -> None:
         self._lock = threading.RLock()
         self.base_cfg = base_cfg
-        self.use_pilot_transit = use_pilot_transit
         self._ctx = mp.get_context("spawn")
 
         self._proc: mp.Process | None = None
@@ -433,12 +351,8 @@ class SimManager:
 
         with self._lock:
             preset = str(overrides.get("preset", self.base_cfg.preset))
-            mode = str(overrides.get("control_mode", self.base_cfg.control_mode))
-            use_pilot = bool(overrides.get("use_pilot_transit", self.use_pilot_transit))
             add_boards = bool(overrides.get("add_vertical_boards", self.base_cfg.add_vertical_boards))
-            use_s55_m = bool(overrides.get("use_s55_in_mission", self.base_cfg.use_s55_in_mission))
             randomize = overrides.get("randomize", self.base_cfg.randomize)
-            wps = default_waypoints_for_preset(preset, use_pilot)
 
             seed_locked = bool(overrides.get("seed_locked", self.base_cfg.seed_locked))
             if "seed" in overrides and overrides["seed"] is not None and str(overrides["seed"]).strip() != "":
@@ -449,30 +363,22 @@ class SimManager:
                 start_seed = None
             cfg = RMUC2027SimConfig(
                 preset=preset,
-                control_mode=mode,
-                use_s55_in_mission=use_s55_m,
                 add_vertical_boards=add_boards,
                 seed=start_seed,
                 seed_locked=seed_locked,
                 profile_path=self.base_cfg.profile_path,
                 randomize=randomize,
-                hold_altitude_m=self.base_cfg.hold_altitude_m,
                 takeoff_altitude_m=self.base_cfg.takeoff_altitude_m,
                 aim_altitude_m=self.base_cfg.aim_altitude_m,
-                approach_speed_m_s=self.base_cfg.approach_speed_m_s,
                 strike_speed_m_s=self.base_cfg.strike_speed_m_s,
                 cruise_speed_m_s=self.base_cfg.cruise_speed_m_s,
                 mission_profile=self.base_cfg.mission_profile,
                 route_waypoints=list(self.base_cfg.route_waypoints),
-                search_yaw_rate_deg_s=self.base_cfg.search_yaw_rate_deg_s,
-                retreat_dist_m=self.base_cfg.retreat_dist_m,
                 retreat_speed_m_s=self.base_cfg.retreat_speed_m_s,
                 low_battery_volts=self.base_cfg.low_battery_volts,
                 impact_fwd_decel_g=self.base_cfg.impact_fwd_decel_g,
                 max_turtle_attempts=self.base_cfg.max_turtle_attempts,
-                restrike_style=self.base_cfg.restrike_style,
-                pilot_waypoints=wps,
-                pilot_handover_on_vision=True,
+                target_color=self.base_cfg.target_color,
             )
             _apply_runtime_params_to_cfg(cfg, overrides)
             _apply_runtime_params_to_cfg(self.base_cfg, overrides)
@@ -482,7 +388,7 @@ class SimManager:
             frame_q = self._ctx.Queue(maxsize=4)
             proc = self._ctx.Process(
                 target=_sim_worker_main,
-                args=(cfg, use_pilot, cmd_q, ready_q, frame_q),
+                args=(cfg, cmd_q, ready_q, frame_q),
                 daemon=True,
             )
             self._cmd_q = cmd_q
@@ -651,16 +557,12 @@ def run_headless_sim(cfg: RMUC2027SimConfig, duration_s: float, out_path: Path |
         enable_gpu_camera=True,
         add_vertical_boards=cfg.add_vertical_boards,
     )
-    if cfg.control_mode == "s55_hold" and cfg.preset.startswith("midrange_"):
-        p0 = world.meta["presets"][cfg.preset]["spawn_pos"]
-        cfg.spawn_pos = (p0[0], p0[1], 0.72)
     sess = RMUC2027Session(world, cfg)
     try:
         res = sess.run_headless(duration_s=duration_s)
         summary = {
             "preset": res["preset"],
             "seed": res.get("seed"),
-            "control_mode": res["control_mode"],
             "wall_s": res["wall_s"],
             "sim_fps": res["sim_fps"],
             "final_state": res["state"],

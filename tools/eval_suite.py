@@ -53,41 +53,28 @@ def percentile(values: list[float], q: float) -> float | None:
 def make_scenario_cfg(
     scenario: str,
     seed: int,
-    control_mode: str,
     strike_speed_m_s: float,
     cruise_speed_m_s: float,
-    use_s55_in_mission: bool,
     distractors: bool,
     profile_path: Path,
     disable_mtf_flow: bool = False,
     disable_mtf_tof: bool = False,
     enable_green_beacon: bool = True,
-    restrike_style: str = "conservative",
 ) -> tuple[RMUC2027SimConfig, float]:
     rng = np.random.default_rng(seed * 7919 + 17)
     base_kwargs: dict[str, Any] = dict(
-        control_mode=control_mode,
-        use_s55_in_mission=use_s55_in_mission,
         add_vertical_boards=True,
         seed=seed,
         seed_locked=True,
         enable_distractor_lights=distractors,
         profile_path=profile_path,
         randomize=True,
-        approach_speed_m_s=strike_speed_m_s,
+        strike_speed_m_s=strike_speed_m_s,
+        cruise_speed_m_s=cruise_speed_m_s,
+        disable_mtf_flow=disable_mtf_flow,
+        disable_mtf_tof=disable_mtf_tof,
+        enable_green_beacon=enable_green_beacon,
     )
-    if hasattr(RMUC2027SimConfig, "disable_mtf_flow"):
-        base_kwargs["disable_mtf_flow"] = disable_mtf_flow
-    if hasattr(RMUC2027SimConfig, "disable_mtf_tof"):
-        base_kwargs["disable_mtf_tof"] = disable_mtf_tof
-    if hasattr(RMUC2027SimConfig, "enable_green_beacon"):
-        base_kwargs["enable_green_beacon"] = enable_green_beacon
-    if hasattr(RMUC2027SimConfig, "strike_speed_m_s"):
-        base_kwargs["strike_speed_m_s"] = strike_speed_m_s
-    if hasattr(RMUC2027SimConfig, "cruise_speed_m_s"):
-        base_kwargs["cruise_speed_m_s"] = cruise_speed_m_s
-    if hasattr(RMUC2027SimConfig, "restrike_style"):
-        base_kwargs["restrike_style"] = restrike_style
 
     if scenario == "3m_frontal":
         cfg = RMUC2027SimConfig(preset="midrange_base_plus_x_3m", **base_kwargs)
@@ -206,12 +193,11 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         for sc, seed in task["items"]:
             cfg, dur_s = make_scenario_cfg(
-                sc, seed, task["control_mode"], task["strike_speed_m_s"], task["cruise_speed_m_s"],
-                task["use_s55_in_mission"], task["distractors"], Path(task["profile_path"]),
+                sc, seed, task["strike_speed_m_s"], task["cruise_speed_m_s"],
+                task["distractors"], Path(task["profile_path"]),
                 disable_mtf_flow=task["disable_mtf_flow"],
                 disable_mtf_tof=task["disable_mtf_tof"],
                 enable_green_beacon=task["enable_green_beacon"],
-                restrike_style=task["restrike_style"],
             )
             sess = RMUC2027Session(world, cfg)
             min_dist = 999.0
@@ -226,7 +212,7 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
                     if sess.fc_crashflip:
                         inverted_any = True
                     st_cur = sess.last_out.state_name.decode("utf-8", errors="ignore")
-                    if st_cur in ("AP_LANDED_DONE", "AP_FAULT_DISARM", "MISSION_LANDED_DONE", "MISSION_FAULT_DISARM"):
+                    if st_cur in ("AP_LANDED_DONE", "AP_FAULT_DISARM"):
                         break
                 snap = sess.telemetry_snapshot()
                 ep = {
@@ -265,10 +251,8 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
 def run_eval_suite(
     seeds: list[int],
     scenarios: list[str],
-    control_mode: str = "mission",
-    strike_speed_m_s: float = 2.0,
+    strike_speed_m_s: float = 1.45,
     cruise_speed_m_s: float = 2.6,
-    use_s55_in_mission: bool = False,
     distractors: bool = True,
     profile_path: Path = DEFAULT_PROFILE_PATH,
     workers: int = 1,
@@ -276,7 +260,6 @@ def run_eval_suite(
     disable_mtf_flow: bool = False,
     disable_mtf_tof: bool = False,
     enable_green_beacon: bool = True,
-    restrike_style: str = "conservative",
 ) -> dict[str, Any]:
     t_all = time.time()
     hw_sha = hashlib.sha256((ROOT / "cfg" / "hardware-current.json").read_bytes()).hexdigest()[:12]
@@ -287,17 +270,14 @@ def run_eval_suite(
     if workers == 1:
         all_episodes = _eval_worker_chunk({
             "items": items,
-            "control_mode": control_mode,
             "strike_speed_m_s": strike_speed_m_s,
             "cruise_speed_m_s": cruise_speed_m_s,
-            "use_s55_in_mission": use_s55_in_mission,
             "distractors": distractors,
             "profile_path": str(profile_path),
             "quiet": quiet,
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
-            "restrike_style": restrike_style,
         })
     else:
         chunks: list[list[tuple[str, int]]] = [[] for _ in range(workers)]
@@ -305,17 +285,14 @@ def run_eval_suite(
             chunks[i % workers].append(it)
         tasks = [{
             "items": ch,
-            "control_mode": control_mode,
             "strike_speed_m_s": strike_speed_m_s,
             "cruise_speed_m_s": cruise_speed_m_s,
-            "use_s55_in_mission": use_s55_in_mission,
             "distractors": distractors,
             "profile_path": str(profile_path),
             "quiet": quiet,
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
-            "restrike_style": restrike_style,
         } for ch in chunks if ch]
         import multiprocessing as mp
         ctx = mp.get_context("spawn")
@@ -330,15 +307,12 @@ def run_eval_suite(
     report = {
         "meta": {
             "cfg_sha": hw_sha,
-            "control_mode": control_mode,
-            "use_s55_in_mission": use_s55_in_mission,
             "strike_speed_m_s": strike_speed_m_s,
             "cruise_speed_m_s": cruise_speed_m_s,
             "distractors": distractors,
             "disable_mtf_flow": disable_mtf_flow,
             "disable_mtf_tof": disable_mtf_tof,
             "enable_green_beacon": enable_green_beacon,
-            "restrike_style": restrike_style,
             "eval_seeds": len(seeds),
             "seeds": seeds,
             "scenarios": scenarios,
@@ -362,15 +336,12 @@ def main() -> None:
         default="3m_frontal,3m_oblique,12.5m_pad2,20m_cross_arena",
         help="Comma-separated scenario names",
     )
-    ap.add_argument("--mode", type=str, default="mission", choices=["mission", "s55_hold", "autopilot"])
-    ap.add_argument("--strike-speed", type=float, default=2.0, help="Target strike speed (m/s)")
+    ap.add_argument("--strike-speed", type=float, default=1.45, help="Target strike speed (m/s)")
     ap.add_argument("--cruise-speed", type=float, default=2.6, help="Cross-arena cruise speed (m/s)")
-    ap.add_argument("--use-s55", action="store_true", help="Enable s55 approach inside legacy mission mode")
     ap.add_argument("--no-distractors", action="store_true", help="Disable ground distractor red/blue armor boards")
     ap.add_argument("--no-flow", action="store_true", help="Fault test: disable MTF02P optical flow")
     ap.add_argument("--no-tof", action="store_true", help="Fault test: disable MTF02P ToF rangefinder")
     ap.add_argument("--no-green", action="store_true", help="Ablation: disable Base green guide beacon")
-    ap.add_argument("--restrike-style", type=str, default="conservative", choices=["conservative", "pendulum"], help="Post-impact turnaround style")
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE_PATH)
     ap.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default 4)")
     ap.add_argument("--out", type=Path, default=None, help="Output JSON report path")
@@ -382,10 +353,8 @@ def main() -> None:
     report = run_eval_suite(
         seeds=seeds,
         scenarios=scenarios,
-        control_mode=args.mode,
         strike_speed_m_s=args.strike_speed,
         cruise_speed_m_s=args.cruise_speed,
-        use_s55_in_mission=args.use_s55,
         distractors=not args.no_distractors,
         profile_path=args.profile,
         workers=args.workers,
@@ -393,7 +362,6 @@ def main() -> None:
         disable_mtf_flow=args.no_flow,
         disable_mtf_tof=args.no_tof,
         enable_green_beacon=not args.no_green,
-        restrike_style=args.restrike_style,
     )
     compact = {k: v for k, v in report.items() if k != "episodes"}
     print(json.dumps(compact, ensure_ascii=False, indent=2))

@@ -30,10 +30,8 @@ static void set_state(AutopilotCore *ap, AutopilotState next, uint64_t now_ms, c
         ap->state_entered_ms = now_ms;
         if (next == AP_IMPACT_ARREST) {
             ap->arrest_peak_tilt_rad = 0.0f;
-            ap->pendulum_ready_ticks = 0;
-        } else if (next == AP_RETREAT_RESET || next == AP_STANDOFF_ALIGN) {
-            if (next == AP_RETREAT_RESET) ap->retreat_braking_phase = 0;
-            ap->pendulum_ready_ticks = 0;
+        } else if (next == AP_RETREAT_RESET) {
+            ap->retreat_braking_phase = 0;
         }
     }
     ap->reason = reason;
@@ -97,28 +95,7 @@ const char *autopilot_state_name(AutopilotState state)
     case AP_LOW_BAT_LAND: return "AP_LOW_BAT_LAND";
     case AP_LANDED_DONE: return "AP_LANDED_DONE";
     case AP_FAULT_DISARM: return "AP_FAULT_DISARM";
-    case AP_TEST_HOVER_HOLD: return "AP_TEST_HOVER_HOLD";
     default: return "AP_UNKNOWN";
-    }
-}
-
-const char *autopilot_flight_test_level_name(AutopilotFlightTestLevel level)
-{
-    switch (level) {
-    case AP_TEST_LEVEL1_HOVER: return "level1_hover";
-    case AP_TEST_LEVEL2_STANDOFF: return "level2_standoff";
-    case AP_TEST_LEVEL3_SINGLE: return "level3_single";
-    case AP_TEST_FULL:
-    default: return "full";
-    }
-}
-
-const char *autopilot_restrike_style_name(AutopilotRestrikeStyle style)
-{
-    switch (style) {
-    case AP_RESTRIKE_PENDULUM: return "pendulum";
-    case AP_RESTRIKE_CONSERVATIVE:
-    default: return "conservative";
     }
 }
 
@@ -127,19 +104,15 @@ void autopilot_config_default(AutopilotConfig *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->profile = AP_PROFILE_LOCAL_FLOOR;
     cfg->takeoff_altitude_m = 0.40f;
-    cfg->aim_altitude_m = 1.06f;
+    cfg->aim_altitude_m = 1.05f;
     cfg->cruise_speed_m_s = 2.60f;
-    cfg->strike_speed_m_s = 2.00f;
+    cfg->strike_speed_m_s = 1.45f;
     cfg->retreat_speed_m_s = 1.40f;
     cfg->min_clearance_agl_m = 0.45f;
     cfg->impact_fwd_decel_g = 1.00f;
     cfg->low_battery_volts = 2.80f;
     cfg->max_turtle_attempts = 3;
     cfg->target_color = VISION_COLOR_RED;
-    cfg->residual_policy_enabled = 0;
-    cfg->flight_test_level = AP_TEST_FULL;
-    cfg->restrike_style = AP_RESTRIKE_CONSERVATIVE;
-    cfg->hover_altitude_m = 0.0f;
     cfg->waypoint_count = 0;
 }
 
@@ -345,8 +318,7 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
      * multi-strike Level 4/5 flights remain just as rock-solid as verified Level 2/3 real flights. */
     const int standoff_calm = (ap->state == AP_LONG_RANGE_FUNNEL ||
                                ap->state == AP_STANDOFF_ALIGN);
-    const int hover_regime = (ap->state == AP_TEST_HOVER_HOLD ||
-                              ap->state == AP_TAKEOFF_CLIMB ||
+    const int hover_regime = (ap->state == AP_TAKEOFF_CLIMB ||
                               ap->state == AP_LOW_BAT_LAND ||
                               standoff_calm);
     /* In hover/takeoff/landing/standoff, disable +0.80*v drag feedforward (matches flight-proven
@@ -385,15 +357,10 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
     /* 1. Lift priority within mixer-safe ceiling */
     float f_z = clipf(mass * (G_ACC + az_net) / k_hat, 0.30f * mass * G_ACC, f_avail);
 
-    /* 2. Project horizontal force inside remaining thrust sphere & tilt cone.
-     * In AP_TEST_HOVER_HOLD, preserve >= 24 deg BF-frame horizontal floor (0.45*f_z)
-     * so even -18..-20 deg Betaflight AHRS drift + 3.3 V sag NEVER clips braking
-     * (the physical drone is still level!). In takeoff/landing keep 16.5 deg floor. */
+    /* 2. Project horizontal force inside remaining thrust sphere & tilt cone. */
     float f_sphere_r = (ap->state == AP_TRANSIT_CORRIDOR) ? f_avail : (0.98f * f_avail);
     float f_h_sphere = sqrtf(fmaxf(0.0f, f_sphere_r * f_sphere_r - f_z * f_z));
-    if (ap->state == AP_TEST_HOVER_HOLD) {
-        f_h_sphere = fmaxf(f_h_sphere, 0.45f * f_z);
-    } else if (standoff_calm) {
+    if (standoff_calm) {
         if (az_L > 0.6f && f_z >= 0.92f * f_avail) {
             /* Under heavy 1S sag while actively climbing, preserve lift-first priority
              * (~9 deg horizontal cap -> 98.7% vertical lift + Betaflight mixer headroom). */
@@ -577,9 +544,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->touchdown_since_ms = 0;
         ap->landed = 0;
         ap->session_strikes_completed = 0;
-        ap->test_hover_anchor_set = 0;
-        ap->hover_ax_trim = 0.0f;
-        ap->hover_ay_trim = 0.0f;
         ap->hover_az_trim = 0.0f;
         ap->rate_lpf_init = 0;
         ap->rate_lpf_rad_s[0] = 0.0f;
@@ -597,20 +561,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->funnel_center_yaw_deg = msp->yaw_deg;
         if (already_airborne) {
             ap->eskf.calib_done = 1;
-            if (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) {
-                /* Hand-launch / airborne entry: lock to the CURRENT release height
-                 * (clamped 0.50..1.35 m) so ez=0 immediately -> weightless smooth hover
-                 * in hand with zero drop or surge upon release! */
-                float h_hold = clipf(z_launch, 0.50f, 1.35f);
-                ap->test_hover_pos[0] = ap->eskf.ego_pos[0];
-                ap->test_hover_pos[1] = ap->eskf.ego_pos[1];
-                ap->test_hover_z_m = h_hold;
-                ap->test_hover_yaw_deg = msp->yaw_deg;
-                ap->test_hover_anchor_set = 1;
-                set_state(ap, AP_TEST_HOVER_HOLD, now_ms, "level1_airborne_hover");
-            } else {
-                set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "airborne_start");
-            }
+            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "airborne_start");
         } else {
             set_state(ap, AP_PREFLIGHT_CALIB, now_ms, "preflight_gyro_calib");
         }
@@ -618,7 +569,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
     /* Always advance Layer 2 estimator (except during turtle flip where dynamics are invalid) */
     int airborne = (ap->state >= AP_TAKEOFF_CLIMB && ap->state <= AP_RETREAT_RESET) ||
-                   ap->state == AP_LOW_BAT_LAND || ap->state == AP_TEST_HOVER_HOLD;
+                   ap->state == AP_LOW_BAT_LAND;
     if (ap->state != AP_GROUND_TURTLE) {
         target_eskf_predict_and_fuse_sensors(&ap->eskf, now_ms, dt_s, msp, in->mtf,
                                              in->mtf_alignment, in->mtf_rotation_deg,
@@ -706,11 +657,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             ap->eskf.calib_done = 1;
             ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
             float z_base = ap->eskf.z_arena_m;
-            if (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) {
-                float h_agl = (ap->cfg.hover_altitude_m >= 0.30f) ? ap->cfg.hover_altitude_m : 0.80f;
-                float z_tgt = (z_base > 0.25f) ? fmaxf(h_agl, z_base + 0.15f) : (z_base + h_agl);
-                ap->takeoff_target_z_m = clipf(z_tgt, 0.45f, 1.35f);
-            } else if (ap->cfg.profile == AP_PROFILE_LOCAL_FLOOR && ap->cfg.aim_altitude_m >= 0.30f) {
+            if (ap->cfg.profile == AP_PROFILE_LOCAL_FLOOR && ap->cfg.aim_altitude_m >= 0.30f) {
                 ap->takeoff_target_z_m = fmaxf(z_base + ap->cfg.takeoff_altitude_m,
                                                ap->cfg.aim_altitude_m - 0.11f);
             } else {
@@ -722,9 +669,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_TAKEOFF_CLIMB: {
-        float vz_max = (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) ? 0.60f : 1.05f;
-        float kp_z = (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) ? 1.6f : 2.0f;
-        float vz_des = clipf(kp_z * (ap->takeoff_target_z_m - ap->eskf.z_arena_m), -0.45f, vz_max);
+        float vz_des = clipf(2.0f * (ap->takeoff_target_z_m - ap->eskf.z_arena_m), -0.45f, 1.05f);
         float az = clipf(4.2f * (vz_des - ap->eskf.x[5]), -3.2f, 5.5f);
         /* Damp horizontal drift cleanly during vertical liftoff */
         float ax = clipf(-2.4f * ap->eskf.x[3], -2.2f, 2.2f);
@@ -735,17 +680,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         int reached = (ap->eskf.z_arena_m >= ap->takeoff_target_z_m - 0.10f) && (elapsed_ms >= 350);
         int tof_less_ready = (!ap->eskf.tof_valid) && (elapsed_ms >= 800) &&
                              ((ap->eskf.green_locked && ap->eskf.green_streak >= 2) || elapsed_ms >= 1100);
-        if (ap->cfg.flight_test_level == AP_TEST_LEVEL1_HOVER) {
-            if (reached || elapsed_ms >= 2400) {
-                ap->test_hover_pos[0] = 0.0f;
-                ap->test_hover_pos[1] = 0.0f;
-                ap->test_hover_z_m = ap->takeoff_target_z_m;
-                ap->test_hover_yaw_deg = ap->eskf.launch_yaw_cw_deg;
-                ap->test_hover_anchor_set = 1;
-                set_state(ap, AP_TEST_HOVER_HOLD, now_ms, "level1_hover_hold");
-            }
-            break;
-        }
         int local_fast_lock = (ap->cfg.profile == AP_PROFILE_LOCAL_FLOOR) &&
                               ap->eskf.target_locked && ap->eskf.last_vis_kind == VISION_LAMP_PAIR &&
                               ap->eskf.vis_updates >= 3 &&
@@ -1165,30 +1099,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             ap->commit_ready_s = fmaxf(0.0f, ap->commit_ready_s - 2.0f * dt_s);
         }
 
-        /* Pendulum Turnaround Seamless Commit (post-impact anchored standoff with healthy MTF02P):
-         * When crossing the turnaround apex (v_fwd in [-0.30, +0.55]) with a converging 220 ms
-         * trajectory inside <4.5 cm of armor center, commit directly without dead-stop hover wait! */
-        int pend_standoff_ok = 0;
-        if (ap->cfg.restrike_style == AP_RESTRIKE_PENDULUM &&
-            ap->cfg.flight_test_level == AP_TEST_FULL &&
-            ap->eskf.target_anchored && ap->eskf.flow_valid && ap->eskf.tof_valid &&
-            fresh_4pt && range_ok && cov_ok && tw_avail >= 1.04f &&
-            cos_tilt >= 0.85f && v_fwd >= -0.30f && v_fwd <= 0.55f) {
-            float p_lat_pred = lat_left - v_left * 0.22f;
-            float p_z_pred = e_z - v_z * 0.22f;
-            int p_conv = (fabsf(lat_left) < 0.078f && fabsf(p_lat_pred) < 0.045f) &&
-                         (fabsf(e_z) < 0.072f && fabsf(p_z_pred) < 0.042f) &&
-                         (fabsf(v_left) < 0.28f) && (v_z > -0.10f && v_z < 0.25f);
-            if (p_conv) {
-                ++ap->pendulum_ready_ticks;
-                if (ap->pendulum_ready_ticks >= 2) pend_standoff_ok = 1;
-            } else {
-                ap->pendulum_ready_ticks = 0;
-            }
-        } else {
-            ap->pendulum_ready_ticks = 0;
-        }
-
         /* Also allow slightly relaxed fallback commit after 1.5 s ONLY once near standoff
          * (never launch prematurely from 2.1 m away, and never stall 15 s at 4.6 cm oblique!). */
         int fallback_ok = (elapsed_ms >= 1500) && fresh_4pt &&
@@ -1197,28 +1107,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                           (fabsf(lat_left) < 0.055f) && (fabsf(rel_z - rel_z_standoff) < 0.050f) &&
                           (fabsf(v_fwd) < 0.38f) && (fabsf(v_left) < 0.18f) && (v_z > -0.08f && v_z < 0.15f);
 
-        if (ap->cfg.flight_test_level == AP_TEST_LEVEL2_STANDOFF) {
-            ap->reason = (ap->commit_ready_s >= 0.08f || fallback_ok)
-                             ? "level2_commit_blocked_ready"
-                             : "level2_standoff_align";
-            break;
-        }
-        if (ap->cfg.flight_test_level == AP_TEST_LEVEL3_SINGLE && ap->session_strikes_completed >= 1) {
-            ap->test_hover_pos[0] = ap->eskf.ego_pos[0];
-            ap->test_hover_pos[1] = ap->eskf.ego_pos[1];
-            ap->test_hover_z_m = clipf(ap->eskf.z_arena_m, 0.55f, 1.35f);
-            ap->test_hover_yaw_deg = msp->yaw_deg;
-            ap->test_hover_anchor_set = 1;
-            set_state(ap, AP_TEST_HOVER_HOLD, now_ms, "level3_single_strike_done");
-            break;
-        }
-
-        if (pend_standoff_ok) {
-            ap->abort_bad_s = 0.0f;
-            ++ap->attack_attempts;
-            ++ap->pendulum_commits;
-            set_state(ap, AP_COMMIT_STRIKE, now_ms, "pendulum_standoff_commit");
-        } else if (ap->commit_ready_s >= 0.08f || fallback_ok) {
+        if (ap->commit_ready_s >= 0.08f || fallback_ok) {
             ap->abort_bad_s = 0.0f;
             ++ap->attack_attempts;
             set_state(ap, AP_COMMIT_STRIKE, now_ms, "commit_gate_green");
@@ -1313,16 +1202,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float bear_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
                                       atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
         compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, bear_yaw_deg, 0.42f, 3.2f, 2.2f, dt_s, out);
-
-        /* Optional Phase 5 strictly bounded +-15% residual hook */
-        if (ap->cfg.residual_policy_enabled && in->residual_valid && r_fwd < 0.45f) {
-            for (int i = 0; i < 4; ++i) {
-                if (isfinite(in->residual_action[i])) {
-                    float delta = clipf(in->residual_action[i], -0.15f, 0.15f);
-                    out->action[i] = clipf(out->action[i] + delta, -1.0f, 1.0f);
-                }
-            }
-        }
 
         if (elapsed_ms >= 2800) {
             set_state(ap, AP_STANDOFF_ALIGN, now_ms, "commit_timeout");
@@ -1568,7 +1447,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 ap->retreat_seen_fresh = 0;
                 ap->retreat_braking_phase = 0;
                 ap->retreat_yaw_calm = (fabsf(wz) < 3.0f) ? 1 : 0;
-                ap->pendulum_ready_ticks = 0;
                 set_state(ap, AP_RETREAT_RESET, now_ms,
                           (elapsed_ms >= 900) ? "arrest_timeout_retreat" : "arrest_escape_ready");
             }
@@ -1593,12 +1471,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->retreat_traveled_m += fmaxf(0.0f, -v_fwd) * dt_s;
 
         int mtf_strong = (ap->eskf.flow_valid && ap->eskf.tof_valid);
-        int allow_pendulum = (ap->cfg.restrike_style == AP_RESTRIKE_PENDULUM) &&
-                             (ap->cfg.flight_test_level == AP_TEST_FULL) &&
-                             mtf_strong;
-        int pend_near_aligned = allow_pendulum && ap->retreat_seen_fresh &&
-                                (fabsf(lat_left) < 0.095f) &&
-                                (fabsf(rel_z - rel_z_standoff) < 0.095f);
         float r_est = ap->retreat_seen_fresh ? r_fwd : fmaxf(r_fwd, 0.14f + ap->retreat_traveled_m);
 
         /* Two-Phase Retreat (solves +14 deg camera blindness during backward pitch!):
@@ -1658,9 +1530,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                     if (!ap->retreat_seen_fresh && v_fwd < -0.35f) {
                         vf_des = fmaxf(vf_des, -0.55f);
                     }
-                } else if (pend_near_aligned) {
-                    /* Smoothly pull through v_fwd=0 with gentle positive pitch for pendulum commit */
-                    vf_des = clipf(0.16f + 1.40f * (r_est - ap->retreat_target_m), 0.06f, 0.55f);
                 } else {
                     vf_des = clipf(1.40f * (r_est - ap->retreat_target_m), -0.25f, 0.55f);
                 }
@@ -1747,68 +1616,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
         int dist_ok = (r_fwd >= ap->retreat_target_m - 0.16f) ||
                       (ap->retreat_traveled_m >= ap->retreat_target_m - 0.10f);
-        if (ap->cfg.flight_test_level == AP_TEST_LEVEL3_SINGLE && ap->session_strikes_completed >= 1) {
-            if ((elapsed_ms >= 450 && dist_ok) || elapsed_ms >= 1300) {
-                ap->test_hover_pos[0] = ap->eskf.ego_pos[0];
-                ap->test_hover_pos[1] = ap->eskf.ego_pos[1];
-                /* Hold current arena height cleanly (works for both floor & hand-launch!) */
-                ap->test_hover_z_m = clipf(ap->eskf.z_arena_m, 0.55f, 1.35f);
-                ap->test_hover_yaw_deg = attack_yaw_deg;
-                ap->test_hover_anchor_set = 1;
-                set_state(ap, AP_TEST_HOVER_HOLD, now_ms, "level3_single_strike_done");
-            }
-            break;
-        }
-
-        /* Optional Pendulum Turnaround Seamless Commit (only in AP_TEST_FULL with healthy MTF02P):
-         * During pitch-forward braking at the turnaround apex (v_fwd crossing 0), the drone is
-         * ALREADY pitched nose-down with clear 4-pt visual lock. If all geometry & covariance
-         * gates are green, accelerate straight into the next strike without pausing to hover! */
-        if (allow_pendulum && ap->retreat_braking_phase && elapsed_ms >= 240 && ap->retreat_seen_fresh) {
-            float sig_fwd_p, sig_lat_p, sig_z_p;
-            target_eskf_uncertainties(&ap->eskf, &sig_fwd_p, &sig_lat_p, &sig_z_p);
-            (void)sig_fwd_p;
-            int p_vis = (now_ms <= ap->eskf.last_vis_ms + 220) &&
-                        (ap->eskf.last_vis_kind == VISION_LAMP_PAIR) &&
-                        (ap->eskf.vis_streak >= 3);
-            int p_rng = (r_fwd >= fmaxf(0.70f, ap->d_standoff_m - 0.22f)) &&
-                        (r_fwd <= ap->d_standoff_m + 0.45f);
-            int p_apex = (v_fwd >= -0.35f) && (v_fwd <= 0.55f);
-            float p_lat_pred = lat_left - v_left * 0.22f;
-            float p_z_err = rel_z - rel_z_standoff;
-            float p_z_pred = p_z_err - v_z * 0.22f;
-            int p_geom = (fabsf(lat_left) < 0.085f && fabsf(p_lat_pred) < 0.050f) &&
-                         (fabsf(p_z_err) < 0.080f && fabsf(p_z_pred) < 0.045f) &&
-                         (fabsf(v_left) < 0.30f) && (v_z > -0.12f && v_z < 0.30f);
-            int p_cov = (sig_lat_p < 0.045f) && (sig_z_p < 0.045f) &&
-                        (tw_avail >= 1.04f) && (cos_tilt >= 0.85f);
-            if (p_vis && p_rng && p_apex && p_geom && p_cov) {
-                ++ap->pendulum_ready_ticks;
-                if (ap->pendulum_ready_ticks >= 2) {
-                    ap->abort_bad_s = 0.0f;
-                    ++ap->attack_attempts;
-                    ++ap->pendulum_commits;
-                    set_state(ap, AP_COMMIT_STRIKE, now_ms, "pendulum_turnaround_commit");
-                    redispatch = 1;
-                    break;
-                }
-            } else {
-                ap->pendulum_ready_ticks = 0;
-            }
-        } else {
-            ap->pendulum_ready_ticks = 0;
-        }
-
-        /* Conservative standoff handoff (also automatic fallback if pendulum apex wasn't centered
-         * or MTF02P is degraded). Only hold inside RETREAT for pendulum turnaround when the drone
-         * is actually near-aligned (< 9.5 cm lateral & vertical); if off-axis (e.g. oblique bounce),
-         * hand off cleanly to AP_STANDOFF_ALIGN with zero extra delay! */
-        int handoff_vel_ok = pend_near_aligned
-                                 ? (v_fwd >= 0.18f || elapsed_ms >= 1450)
-                                 : (v_fwd >= -0.55f || elapsed_ms >= 1150);
+        int handoff_vel_ok = (v_fwd >= -0.55f || elapsed_ms >= 1150);
         int handoff_ready = ap->retreat_braking_phase && dist_ok && ap->retreat_seen_fresh &&
-                            (elapsed_ms >= 260) && (ap->pendulum_ready_ticks == 0) &&
-                            handoff_vel_ok;
+                            (elapsed_ms >= 260) && handoff_vel_ok;
         uint64_t retreat_timeout_ms = ap->retreat_seen_fresh ? 1650 : 1450;
         if (handoff_ready) {
             ap->commit_ready_s = 0.0f;
@@ -1854,13 +1664,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             /* Settle & re-arm normally */
             out->fc_mode = DRONE_FC_MODE_NORMAL;
             if (cos_tilt > 0.82f && gyro_norm < 1.2f && sub_ms >= 650) {
-                if (ap->cfg.flight_test_level == AP_TEST_LEVEL3_SINGLE && ap->session_strikes_completed >= 1) {
-                    set_state(ap, AP_LANDED_DONE, now_ms, "level3_turtle_disarm");
-                } else {
-                    ap->midflight_relaunch = 1;
-                    ap->takeoff_target_z_m = ap->eskf.z_arena_m + 0.55f;
-                    set_state(ap, AP_TAKEOFF_CLIMB, now_ms, "turtle_recovered");
-                }
+                ap->midflight_relaunch = 1;
+                ap->takeoff_target_z_m = ap->eskf.z_arena_m + 0.55f;
+                set_state(ap, AP_TAKEOFF_CLIMB, now_ms, "turtle_recovered");
             } else if (sub_ms >= 1400) {
                 if (ap->turtle_attempts < ap->cfg.max_turtle_attempts && cos_tilt < 0.5f) {
                     ap->turtle_direction = -ap->turtle_direction;
@@ -1894,59 +1700,6 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         } else {
             ap->touchdown_since_ms = 0;
         }
-        break;
-    }
-
-    case AP_TEST_HOVER_HOLD: {
-        if (!ap->test_hover_anchor_set) {
-            ap->test_hover_pos[0] = ap->eskf.ego_pos[0];
-            ap->test_hover_pos[1] = ap->eskf.ego_pos[1];
-            ap->test_hover_z_m = fmaxf(ap->eskf.z_launch_m + 0.50f, ap->eskf.z_arena_m);
-            ap->test_hover_yaw_deg = msp->yaw_deg;
-            ap->test_hover_anchor_set = 1;
-        }
-        float ex = ap->test_hover_pos[0] - ap->eskf.ego_pos[0];
-        float ey = ap->test_hover_pos[1] - ap->eskf.ego_pos[1];
-        float ez = ap->test_hover_z_m - ap->eskf.z_arena_m;
-        float vx_use = ap->eskf.flow_vel_valid ? ap->eskf.flow_vel[0] : ap->eskf.x[3];
-        float vy_use = ap->eskf.flow_vel_valid ? ap->eskf.flow_vel[1] : ap->eskf.x[4];
-        /* Critically/overdamped horizontal law matching flight-proven position_hold.c (v14):
-         * linear gain 2.40 * 0.55 = 1.32 s^-2 position, 2.40 s^-1 velocity (zeta = 1.05),
-         * bounded active control +-1.60 m/s^2 (~9.3 deg physical) + gentle anti-windup I. */
-        float vx_des = clipf(0.55f * ex, -0.55f, 0.55f);
-        float vy_des = clipf(0.55f * ey, -0.55f, 0.55f);
-        float vz_des = clipf(2.20f * ez, -0.50f, 0.55f);
-        float vz_err = vz_des - ap->eskf.x[5];
-        if (elapsed_ms >= 500 && ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
-            float ax_p = 2.40f * (vx_des - vx_use);
-            float ay_p = 2.40f * (vy_des - vy_use);
-            float cx = clipf(ap->hover_ax_trim + 0.35f * ex * dt_s, -1.20f, 1.20f);
-            float cy_t = clipf(ap->hover_ay_trim + 0.35f * ey * dt_s, -1.20f, 1.20f);
-            if ((ax_p + cx <= 1.55f || ex < 0.0f) && (ax_p + cx >= -1.55f || ex > 0.0f))
-                ap->hover_ax_trim = cx;
-            if ((ay_p + cy_t <= 1.55f || ey < 0.0f) && (ay_p + cy_t >= -1.55f || ey > 0.0f))
-                ap->hover_ay_trim = cy_t;
-        }
-        /* Bounded additive vertical hover bias with anti-windup (matches position_hold.c):
-         * absorbs steady-state battery/weight mismatch cleanly without multiplicative k_hat pogo.
-         * Wait 1.0 s after entering AP_TEST_HOVER_HOLD so hand-launch hold never winds it up. */
-        if (elapsed_ms >= 1000 && ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
-            float cand = clipf(ap->hover_az_trim + 1.80f * vz_err * dt_s, -2.20f, 2.20f);
-            float p_term = 4.80f * vz_err;
-            if ((p_term + cand <= 4.5f || vz_err < 0.0f) &&
-                (p_term + cand >= -3.5f || vz_err > 0.0f)) {
-                ap->hover_az_trim = cand;
-            }
-        }
-        float ax = clipf(2.40f * (vx_des - vx_use) + ap->hover_ax_trim, -1.60f, 1.60f);
-        float ay = clipf(2.40f * (vy_des - vy_use) + ap->hover_ay_trim, -1.60f, 1.60f);
-        float az = clipf(4.8f * vz_err + ap->hover_az_trim, -3.5f, 4.5f);
-        /* 0.45 rad (~25.8 deg) total BF-frame tilt cap lets active braking (+-9.3 deg)
-         * remain completely unsaturated even if Betaflight AHRS drifts up to 18-20 deg
-         * under prop vibration while the physical drone stays level; 1.25 rad/s rate cap
-         * matches position_hold.c's smooth 1.2 rad/s attitude slew. */
-        compute_lift_first_action(ap, msp, now_ms, ax, ay, az, ap->test_hover_yaw_deg,
-                                  0.45f, 1.25f, 1.5f, dt_s, out);
         break;
     }
 

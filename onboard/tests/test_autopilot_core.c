@@ -91,270 +91,10 @@ static void test_20m_profile_and_fsm_transitions(void)
     puts("test_20m_profile_and_fsm_transitions PASS");
 }
 
-static void test_phase4_flight_test_gates(void)
-{
-    MspClient msp = {0};
-    msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.95f;
-    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
-
-    Mtf02Sample mtf = {0};
-    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 35;
-
-    AutopilotInput in = {0};
-    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
-    in.msp = &msp; in.mtf = &mtf;
-    AutopilotOutput out;
-
-    /* Level 1: takes off to 0.80 m AGL and stays locked in AP_TEST_HOVER_HOLD forever */
-    {
-        AutopilotConfig cfg;
-        autopilot_config_default(&cfg);
-        cfg.flight_test_level = AP_TEST_LEVEL1_HOVER;
-        cfg.hover_altitude_m = 0.80f;
-        AutopilotCore ap;
-        autopilot_core_reset(&ap, &cfg);
-
-        for (int k = 0; k < 200; ++k) {
-            uint64_t ms = (uint64_t)(k * 14);
-            msp.last_mission_ms = ms;
-            mtf.range_received_ms = ms;
-            if (ap.state == AP_TAKEOFF_CLIMB) {
-                mtf.distance_mm = 820;
-                ap.eskf.z_arena_m = ap.eskf.z_launch_m + 0.80f;
-            }
-            assert(autopilot_core_step(&ap, ms, &in, &out) == 0);
-            assert(ap.state != AP_LONG_RANGE_FUNNEL && ap.state != AP_STANDOFF_ALIGN &&
-                   ap.state != AP_COMMIT_STRIKE);
-        }
-        assert(ap.state == AP_TEST_HOVER_HOLD);
-        assert(fabsf(ap.test_hover_z_m - (ap.eskf.z_launch_m + 0.80f)) < 0.02f);
-        assert(out.rc_valid == 1);
-    }
-
-    /* Level 2: standoff aligns cleanly but NEVER enters AP_COMMIT_STRIKE */
-    {
-        AutopilotConfig cfg;
-        autopilot_config_default(&cfg);
-        cfg.flight_test_level = AP_TEST_LEVEL2_STANDOFF;
-        AutopilotCore ap;
-        autopilot_core_reset(&ap, &cfg);
-        mtf.distance_mm = 1000;
-        mtf.range_received_ms = 1000;
-        msp.last_mission_ms = 1000;
-
-        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
-        ap.state = AP_STANDOFF_ALIGN;
-        ap.state_entered_ms = 1000;
-        ap.eskf.calib_done = 1;
-        ap.eskf.target_locked = 1;
-        ap.eskf.last_vis_kind = VISION_LAMP_PAIR;
-        ap.eskf.z_arena_m = 1.00f;
-        ap.eskf.h_agl_m = 1.00f;
-        ap.eskf.prev_raw_tof_m = 1.00f;
-        ap.eskf.armor_yaw_rad = 3.14159265f;
-
-        for (int k = 1; k <= 40; ++k) {
-            uint64_t ms = 1000 + (uint64_t)(k * 14);
-            ap.eskf.last_vis_ms = ms;
-            ap.eskf.x[0] = ap.d_standoff_m;
-            ap.eskf.x[1] = 0.0f;
-            ap.eskf.x[2] = 0.010f;
-            ap.eskf.x[3] = 0.0f;
-            ap.eskf.x[4] = 0.0f;
-            ap.eskf.x[5] = 0.0f;
-            memset(ap.eskf.P, 0, sizeof(ap.eskf.P));
-            ap.eskf.P[0][0] = 0.0001f;
-            ap.eskf.P[1][1] = 0.0001f;
-            ap.eskf.P[2][2] = 0.0001f;
-            msp.last_mission_ms = ms;
-            mtf.distance_mm = 1000;
-            mtf.range_received_ms = ms;
-            assert(autopilot_core_step(&ap, ms, &in, &out) == 0);
-            assert(ap.state == AP_STANDOFF_ALIGN);
-        }
-        assert(strcmp(ap.reason, "level2_commit_blocked_ready") == 0);
-    }
-
-    /* Level 3: allows 1 strike -> arrest -> retreat -> safe AP_TEST_HOVER_HOLD (blocks 2nd strike) */
-    {
-        AutopilotConfig cfg;
-        autopilot_config_default(&cfg);
-        cfg.flight_test_level = AP_TEST_LEVEL3_SINGLE;
-        AutopilotCore ap;
-        autopilot_core_reset(&ap, &cfg);
-
-        assert(autopilot_core_step(&ap, 0, &in, &out) == 0);
-        ap.eskf.calib_done = 1;
-        ap.eskf.target_locked = 1;
-        ap.eskf.last_vis_kind = VISION_LAMP_PAIR;
-        ap.eskf.armor_yaw_rad = 3.14159265f;
-        ap.state = AP_COMMIT_STRIKE;
-        ap.state_entered_ms = 1000;
-        ap.eskf.x[0] = 0.50f;
-        ap.eskf.x[3] = 1.80f;
-
-        /* Trigger impact */
-        msp.mission_forward_decel_peak_g = 1.5f;
-        msp.last_mission_ms = 1200;
-        mtf.distance_mm = 1000;
-        mtf.range_received_ms = 1200;
-        assert(autopilot_core_step(&ap, 1200, &in, &out) == 0);
-        assert(ap.state == AP_IMPACT_ARREST);
-        assert(ap.session_strikes_completed == 1);
-
-        /* Recover from arrest -> RETREAT_RESET */
-        msp.mission_forward_decel_peak_g = 0.0f;
-        assert(autopilot_core_step(&ap, 1400, &in, &out) == 0);
-        assert(ap.state == AP_RETREAT_RESET);
-
-        /* Complete retreat -> AP_TEST_HOVER_HOLD (NOT STANDOFF_ALIGN / COMMIT) */
-        ap.retreat_traveled_m = 1.20f;
-        assert(autopilot_core_step(&ap, 2000, &in, &out) == 0);
-        assert(ap.state == AP_TEST_HOVER_HOLD);
-        assert(strcmp(ap.reason, "level3_single_strike_done") == 0);
-    }
-
-    puts("test_phase4_flight_test_gates PASS");
-}
-
-static void test_level1_stability_and_horiz_floor(void)
+static void test_commit_gate_and_strike_controls(void)
 {
     AutopilotConfig cfg;
     autopilot_config_default(&cfg);
-    cfg.flight_test_level = AP_TEST_LEVEL1_HOVER;
-    cfg.hover_altitude_m = 0.80f;
-    AutopilotCore ap;
-    autopilot_core_reset(&ap, &cfg);
-
-    MspClient msp = {0};
-    msp.attitude_valid = 1;
-    msp.imu_valid = 1;
-    msp.battery_valid = 1;
-    msp.battery_cells = 1;
-    msp.battery_volts = 3.15f; /* low 1S sag where f_z hits ceiling */
-    msp.mission_supported = 1;
-    msp.mission_accel_g[2] = 1.0f;
-    msp.mission_impact_peak_g = 3.6f; /* realistic 45 mm prop vibration */
-    msp.mission_forward_decel_peak_g = 0.20f;
-
-    Mtf02Sample mtf = {0};
-    mtf.range_valid = 1;
-    mtf.range_quality = 255;
-    mtf.distance_mm = 300;
-    mtf.range_received_ms = 1000;
-
-    AutopilotInput in = {0};
-    in.human_arm = 1;
-    in.human_override = 1;
-    in.fc_armed = 1;
-    in.interlock_ok = 1;
-    in.msp = &msp;
-    in.mtf = &mtf;
-    AutopilotOutput out;
-
-    /* 1. Low-battery climb in AP_TEST_HOVER_HOLD with large trim bias & pos drift
-     * MUST NOT zero out horizontal roll/pitch correction! */
-    assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
-    ap.state = AP_TEST_HOVER_HOLD;
-    ap.state_entered_ms = 1000;
-    ap.test_hover_anchor_set = 1;
-    ap.test_hover_pos[0] = 0.0f;
-    ap.test_hover_pos[1] = 0.0f;
-    ap.test_hover_z_m = 0.833f;
-    ap.eskf.z_arena_m = 0.30f;
-    ap.eskf.h_agl_m = 0.30f;
-    ap.eskf.ego_pos[0] = -0.60f;
-    ap.eskf.ego_pos[1] = -0.50f;
-    ap.eskf.x[3] = -0.80f;
-    ap.eskf.x[4] = -0.80f;
-    ap.eskf.x[6] = -1.20f;
-    ap.eskf.x[7] = -1.20f;
-    ap.eskf.x[8] = 0.75f;
-    msp.last_mission_ms = 1014;
-    mtf.range_received_ms = 1014;
-    assert(autopilot_core_step(&ap, 1014, &in, &out) == 0);
-    /* Must command positive pitch (forward) and negative roll (left) to counter drift! */
-    assert(out.action[2] > 0.05f);
-    assert(out.action[1] < -0.05f);
-    /* And must respect 8% mixer headroom (thrust <= 0.92 * f_max @ 3.15V -> ~1.53 N) */
-    float f_max_315 = 2.05f * (3.15f / 3.5f) * (3.15f / 3.5f);
-    assert(out.thrust_n <= 0.93f * f_max_315);
-
-    /* 2. Under 5 Hz roll oscillation, osc_lag_idx must rise and damp gain */
-    for (int k = 0; k < 25; ++k) {
-        uint64_t ms = 1028 + (uint64_t)(k * 14);
-        float phase = (float)k * 0.45f; /* ~5 Hz at 70 Hz */
-        msp.roll_deg = 6.0f * sinf(phase);
-        msp.rates_rad_s[0] = 2.2f * cosf(phase);
-        msp.last_mission_ms = ms;
-        mtf.range_received_ms = ms;
-        assert(autopilot_core_step(&ap, ms, &in, &out) == 0);
-    }
-    assert(ap.osc_lag_idx > 0.25f);
-
-    /* 3. Vibration imp_g = 3.6 g with fwd_g = 0.20 g must NOT trigger false impact in COMMIT */
-    ap.state = AP_COMMIT_STRIKE;
-    ap.state_entered_ms = 2000;
-    ap.eskf.target_locked = 1;
-    ap.eskf.x[0] = 0.58f;
-    ap.eskf.x[1] = 0.0f;
-    ap.eskf.x[2] = 0.0f;
-    ap.eskf.x[3] = 1.6f;
-    ap.eskf.armor_yaw_rad = 3.14159265f;
-    msp.roll_deg = 0.0f;
-    msp.pitch_deg = 12.0f;
-    msp.rates_rad_s[0] = 0.2f;
-    msp.rates_rad_s[1] = 0.2f;
-    msp.rates_rad_s[2] = 0.0f;
-    msp.mission_impact_peak_g = 3.6f;
-    msp.mission_forward_decel_peak_g = 0.20f;
-    msp.last_mission_ms = 2200;
-    mtf.range_received_ms = 2200;
-    assert(autopilot_core_step(&ap, 2200, &in, &out) == 0);
-    assert(ap.state == AP_COMMIT_STRIKE);
-
-    /* 4. Severe Betaflight AHRS drift (-17 deg roll, +9 deg pitch, ba=(-1.1, -3.2))
-     * at 3.30 V while drifting right (pos_y=-0.4 m, vy=-0.6 m/s) MUST NOT clamp at
-     * 18 deg and MUST command active left recovery roll (action[1] < -0.02)! */
-    ap.state = AP_TEST_HOVER_HOLD;
-    ap.state_entered_ms = 2300;
-    ap.test_hover_anchor_set = 1;
-    ap.test_hover_pos[0] = 0.0f;
-    ap.test_hover_pos[1] = 0.0f;
-    ap.test_hover_z_m = 0.93f;
-    ap.eskf.z_arena_m = 0.93f;
-    ap.eskf.h_agl_m = 0.93f;
-    ap.eskf.ego_pos[0] = 0.0f;
-    ap.eskf.ego_pos[1] = -0.40f;
-    ap.eskf.flow_vel_valid = 1;
-    ap.eskf.flow_vel[0] = 0.0f;
-    ap.eskf.flow_vel[1] = -0.60f;
-    ap.eskf.x[6] = -1.10f;
-    ap.eskf.x[7] = -3.20f;
-    ap.eskf.x[8] = 0.96f;
-    msp.battery_volts = 3.30f;
-    ap.battery_filtered_v = 3.30f;
-    msp.roll_deg = -16.8f;
-    msp.pitch_deg = 8.8f;
-    msp.rates_rad_s[0] = 0.0f;
-    msp.rates_rad_s[1] = 0.0f;
-    msp.rates_rad_s[2] = 0.0f;
-    msp.mission_impact_peak_g = 1.2f;
-    msp.last_mission_ms = 2314;
-    mtf.distance_mm = 930;
-    mtf.range_received_ms = 2314;
-    assert(autopilot_core_step(&ap, 2314, &in, &out) == 0);
-    assert(out.action[1] < -0.02f);
-
-    puts("test_level1_stability_and_horiz_floor PASS");
-}
-
-static void test_level3_commit_gate_and_strike_controls(void)
-{
-    AutopilotConfig cfg;
-    autopilot_config_default(&cfg);
-    cfg.flight_test_level = AP_TEST_LEVEL3_SINGLE;
     cfg.strike_speed_m_s = 1.20f;
     cfg.aim_altitude_m = 1.06f;
 
@@ -467,10 +207,10 @@ static void test_level3_commit_gate_and_strike_controls(void)
     assert(autopilot_core_step(&ap, 6200, &in, &out) == 0);
     assert(fabsf(out.action[2]) < 0.05f);
 
-    puts("test_level3_commit_gate_and_strike_controls PASS");
+    puts("test_commit_gate_and_strike_controls PASS");
 }
 
-static void test_escape_arrest_and_dual_restrike_styles(void)
+static void test_escape_arrest_and_retreat_handoff(void)
 {
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
@@ -597,12 +337,10 @@ static void test_escape_arrest_and_dual_restrike_styles(void)
         assert(out.action[2] > 0.05f); /* positive pitch-forward braking tilts +14 deg camera onto armor! */
     }
 
-    /* 4. Dual restrike styles: CONSERVATIVE -> STANDOFF_ALIGN, PENDULUM -> direct COMMIT_STRIKE,
-     *    and PENDULUM with weak MTF02P (!flow_valid) MUST auto-fallback to STANDOFF_ALIGN! */
-    for (int mode = 0; mode < 3; ++mode) {
+    /* 4. Retreat braking handoff cleanly enters verified STANDOFF_ALIGN */
+    {
         AutopilotConfig cfg;
         autopilot_config_default(&cfg);
-        cfg.restrike_style = (mode == 0) ? AP_RESTRIKE_CONSERVATIVE : AP_RESTRIKE_PENDULUM;
         AutopilotCore ap;
         autopilot_core_reset(&ap, &cfg);
         assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
@@ -620,15 +358,11 @@ static void test_escape_arrest_and_dual_restrike_styles(void)
         ap.eskf.z_arena_m = 1.04f;
         ap.eskf.h_agl_m = 1.04f;
         ap.eskf.tof_valid = 1;
-        ap.eskf.flow_valid = (mode == 2) ? 0 : 1; /* mode 2 = weak MTF02P! */
+        ap.eskf.flow_valid = 1;
         msp.roll_deg = 0.0f;
         msp.pitch_deg = 4.0f;
         msp.rates_rad_s[0] = msp.rates_rad_s[1] = msp.rates_rad_s[2] = 0.0f;
         Mtf02Sample mtf_local = mtf;
-        if (mode == 2) {
-            mtf_local.valid = 0;
-            mtf_local.flow_quality = 0;
-        }
         in.mtf = &mtf_local;
 
         for (int k = 0; k < 4; ++k) {
@@ -644,28 +378,16 @@ static void test_escape_arrest_and_dual_restrike_styles(void)
             ap.eskf.P[0][0] = 0.0002f;
             ap.eskf.P[1][1] = 0.0002f;
             ap.eskf.P[2][2] = 0.0002f;
-            if (mode == 2) {
-                ap.eskf.flow_valid = 0;
-                ap.eskf.last_flow_ms = 0;
-            }
             msp.last_mission_ms = ms;
             mtf_local.range_received_ms = ms;
-            mtf_local.received_ms = (mode == 2) ? 0 : ms;
+            mtf_local.received_ms = ms;
             assert(autopilot_core_step(&ap, ms, &in, &out) == 0);
             if (ap.state != AP_RETREAT_RESET) break;
         }
-        if (mode == 0) {
-            assert(ap.state == AP_STANDOFF_ALIGN && ap.pendulum_commits == 0);
-        } else if (mode == 1) {
-            assert(ap.state == AP_COMMIT_STRIKE && ap.pendulum_commits == 1);
-            assert(strcmp(ap.reason, "pendulum_turnaround_commit") == 0);
-        } else {
-            /* Weak MTF02P MUST auto-fallback to verified STANDOFF_ALIGN even in pendulum mode! */
-            assert(ap.state == AP_STANDOFF_ALIGN && ap.pendulum_commits == 0);
-        }
+        assert(ap.state == AP_STANDOFF_ALIGN);
     }
 
-    puts("test_escape_arrest_and_dual_restrike_styles PASS");
+    puts("test_escape_arrest_and_retreat_handoff PASS");
 }
 
 static void test_real_flight_impact_damping_and_speed_lead(void)
@@ -887,10 +609,8 @@ int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
     test_20m_profile_and_fsm_transitions();
-    test_phase4_flight_test_gates();
-    test_level1_stability_and_horiz_floor();
-    test_level3_commit_gate_and_strike_controls();
-    test_escape_arrest_and_dual_restrike_styles();
+    test_commit_gate_and_strike_controls();
+    test_escape_arrest_and_retreat_handoff();
     test_real_flight_impact_damping_and_speed_lead();
     test_anchored_lost_vision_research_and_calm_retreat();
     return 0;

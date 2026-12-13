@@ -3,7 +3,7 @@
 #define main drone_program_main
 #define ioctl test_ioctl
 #define select test_select
-#include "drone_shadow.c"
+#include "../drone_shadow.c"
 #undef main
 #undef ioctl
 #undef select
@@ -81,34 +81,6 @@ static void cached_target_test(void)
     assert(g.loss_latched && !g.acquired);
 }
 
-static void low_flow_visual_return_test(void)
-{
-    for(unsigned fault=0;fault<4;++fault) {
-        TargetGuard guard={0};PositionHold hold={0};HoldSwitch sw={0};
-        for(uint64_t t=1000;t<=1200;t+=40)target_guard_observe(&guard,t,1,160);
-        target_guard_sent(&guard);
-        for(uint64_t t=1220;t<=2000;t+=20)target_guard_observe(&guard,t,0,160);
-        assert(guard.loss_latched);
-        for(uint64_t t=2020;t<=2220;t+=20)target_guard_observe(&guard,t,1,160);
-        assert(guard.valid_streak>=5 && guard.loss_latched && !guard.acquired);
-        hold.active=1;hold.awaiting_flow_entry=1;hold.mode=HOLD_ALTITUDE_ONLY;
-        hold.horizontal_mode=HOLD_HORIZONTAL_LEVEL; /* low-quality ground flow */
-        if(fault==1)position_hold_request_landing(&hold,2200,"height_reference_landing");
-        if(fault==2)hold.range_fault=1;
-        hold_rearm_visual_target(&hold,&guard,2220,fault!=3,0,160);
-        assert(guard.loss_latched); /* transient target cannot clear it */
-        hold_rearm_visual_target(&hold,&guard,2220,fault!=3,1,160);
-        if(!fault) {
-            assert(!guard.loss_latched && !target_guard_block_reason(&guard));
-            assert(!position_hold_select(&sw,2220,1,1,1,0,hold.active));
-        } else {
-            assert(guard.loss_latched && !guard.acquired);
-            if(fault==1)assert(hold.landing_active && hold.range_fault);
-        }
-    }
-    puts("visual return PASS: stable target resumes despite missing ground flow; transient target, landing, height fault and ineligible output cannot clear latch");
-}
-
 static void camera_fault_landing_test(void)
 {
     int fault=0;uint64_t last=1000000;
@@ -120,9 +92,12 @@ static void camera_fault_landing_test(void)
     assert(!camera_progress(&fault,1,3120000,&last) && fault);
     fault=0;assert(!camera_progress(&fault,-1,3130000,&last) && fault);
 
-    PositionHold hold={0};FlightSafety safety={0};ControlHandoff handoff={0};
+    AutopilotConfig cfg;
+    autopilot_config_default(&cfg);
+    AutopilotCore ap;
+    autopilot_core_reset(&ap, &cfg);
     unsigned sends=0;fault=0;last=1000000;
-    for(uint64_t now=1000;now<=5000;now+=20) {
+    for(uint64_t now=1000;now<=4000;now+=20) {
         MspClient m={0};memcpy(m.fc_variant,"BTFL",5);
         m.fc_major=26;m.fc_minor=6;m.fc_patch=2;m.api_major=1;m.api_minor=48;
         m.attitude_valid=m.imu_valid=m.snapshot_supported=m.bf_custom_snapshot=1;
@@ -134,24 +109,20 @@ static void camera_fault_landing_test(void)
         for(int a=0;a<3;++a){m.bf_rc_rates[a]=7;m.rates[a]=67;m.bf_rate_limit[a]=1998;}
         int new_image=camera_progress(&fault,now<1800 || now>=3500?1:0,now*1000,&last);
         if(now>2780)assert(fault && !new_image);
-        Mtf02Sample sample={.valid=1,.received_ms=now,.range_received_ms=now,
+        Mtf02Sample sample={.valid=1,.range_valid=1,.received_ms=now,.range_received_ms=now,
             .distance_mm=1000,.range_quality=255,.flow_quality=110,.flow_delta_ms=20};
-        float w[3],g[3],action[4],safe[4],applied[4];uint16_t rc[4];
+        AutopilotInput in={.human_arm=1,.human_override=1,.fc_armed=1,.interlock_ok=1,
+            .camera_fault=fault,.mtf_alignment=8,.msp=&m,.mtf=&sample};
+        AutopilotOutput out={0};
+        uint16_t rc[4];float applied[4];
         assert(!control_block_reason(&m,5,now,1));
-        if(fault)position_hold_request_landing(&hold,now,"camera_fault_landing");
-        assert(!position_hold_step(&hold,&sample,now,&m,8,0,w));
-        flight_gravity(m.roll_deg,m.pitch_deg,g);
-        action[0]=2*hold.thrust_n/FLIGHT_MAX_THRUST_N-1;
-        for(int a=0;a<3;++a)action[a+1]=w[a]/FLIGHT_MAX_RATE_RAD_S;
-        assert(!flight_safety_apply(&safety,now,g,m.rates_rad_s,(float[2]){0},0,
-                                   FLIGHT_SAFETY_POSITION_HOLD,action,safe));
-        assert(!flight_map_action(&m,safe,rc,applied));
-        assert(rc[3]>1400 && control_handoff_allow(&handoff,1) && !handoff.released);
-        handoff.commanded=1;++sends;
-        if(fault)assert(hold.landing_active && !strcmp(hold.landing_reason,"camera_fault_landing"));
+        assert(autopilot_core_step(&ap,now,&in,&out)==0 && out.rc_valid);
+        assert(!flight_map_action(&m,out.action,rc,applied));
+        ++sends;
+        if(fault)assert(ap.state==AP_LOW_BAT_LAND && !strcmp(ap.reason,"camera_fault_land"));
     }
-    assert(sends==201 && hold.landing_active && !hold.landed && !handoff.released);
-    puts("camera stall PASS: >1s image loss, recovered images excluded, mapped landing RC continues without handback");
+    assert(sends==151 && ap.state==AP_LOW_BAT_LAND);
+    puts("camera stall PASS: >1s image loss triggers autopilot camera_fault_land cleanly");
 }
 
 int main(void)
@@ -159,7 +130,6 @@ int main(void)
     camera_fault_landing_test();
     queued_capture_test();
     cached_target_test();
-    low_flow_visual_return_test();
     CameraWorker worker;CameraResult r={0};SyntheticCamera producer={.delay_us=60000};
     uint8_t *image=malloc(FRAME_BYTES);assert(image);
     assert(!camera_worker_start(&worker,FRAME_BYTES,synthetic_camera,&producer));

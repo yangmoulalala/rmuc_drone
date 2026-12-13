@@ -19,18 +19,6 @@ typedef enum {
 } AutopilotMissionProfile;
 
 typedef enum {
-    AP_TEST_FULL = 0,            /* Full autonomous loop (Level 4-5 / competition) */
-    AP_TEST_LEVEL1_HOVER = 1,    /* Level 1: takeoff & permanently hold hover (0.80 m default) */
-    AP_TEST_LEVEL2_STANDOFF = 2, /* Level 2: search & standoff align, hard-block COMMIT_STRIKE */
-    AP_TEST_LEVEL3_SINGLE = 3    /* Level 3: allow 1 strike -> arrest -> retreat -> safe hover hold */
-} AutopilotFlightTestLevel;
-
-typedef enum {
-    AP_RESTRIKE_CONSERVATIVE = 0, /* Retreat + pitch-forward catch -> brief verified STANDOFF_ALIGN */
-    AP_RESTRIKE_PENDULUM = 1      /* Seamless turnaround commit from braking apex when all gates green & MTF healthy */
-} AutopilotRestrikeStyle;
-
-typedef enum {
     AP_IDLE = 0,
     AP_PREFLIGHT_CALIB = 1,
     AP_TAKEOFF_CLIMB = 2,
@@ -44,8 +32,7 @@ typedef enum {
     AP_GROUND_TURTLE = 10,
     AP_LOW_BAT_LAND = 11,
     AP_LANDED_DONE = 12,
-    AP_FAULT_DISARM = 13,
-    AP_TEST_HOVER_HOLD = 14
+    AP_FAULT_DISARM = 13
 } AutopilotState;
 
 typedef struct {
@@ -67,10 +54,6 @@ typedef struct {
     float low_battery_volts;       /* Low-battery landing threshold (default 2.80 V) */
     unsigned max_turtle_attempts;  /* Max CrashFlip self-righting attempts (default 3) */
     int target_color;              /* 0=red, 1=blue */
-    int residual_policy_enabled;   /* Phase 5 optional bounded residual hook (default 0) */
-    AutopilotFlightTestLevel flight_test_level; /* Phase 4 progressive safety gate (default AP_TEST_FULL) */
-    AutopilotRestrikeStyle restrike_style;      /* Post-impact turnaround style (conservative vs pendulum) */
-    float hover_altitude_m;        /* Level 1 hover target AGL (m, default 0.80 if <= 0) */
     unsigned waypoint_count;
     MissionWaypoint waypoints[AUTOPILOT_MAX_WAYPOINTS];
 } AutopilotConfig;
@@ -87,9 +70,6 @@ typedef struct {
     const MspClient *msp;
     const Mtf02Sample *mtf;
     const TargetMeasurement *vision;
-    /* Optional Phase 5 bounded residual action [-1..1] (ignored unless residual_policy_enabled) */
-    int residual_valid;
-    float residual_action[4];
 } AutopilotInput;
 
 typedef struct {
@@ -150,8 +130,6 @@ typedef struct {
     int retreat_aborted_to_funnel;
     int retreat_braking_phase;
     int retreat_yaw_calm;
-    unsigned pendulum_ready_ticks;
-    unsigned pendulum_commits;
 
     /* Impact & counters */
     unsigned impact_count;
@@ -160,13 +138,7 @@ typedef struct {
     unsigned session_strikes_completed;
     int last_impact_succeeded;
 
-    /* Phase 4 flight-test hover hold anchor & additive hover trims */
-    float test_hover_pos[2];
-    float test_hover_z_m;
-    float test_hover_yaw_deg;
-    int test_hover_anchor_set;
-    float hover_ax_trim;
-    float hover_ay_trim;
+    /* Additive vertical hover trim */
     float hover_az_trim;
 
     /* Outer-loop delay-lag oscillation detector (matches position_hold.c) */
@@ -198,8 +170,6 @@ void autopilot_apply_profile_defaults(AutopilotConfig *cfg, AutopilotMissionProf
 void autopilot_core_reset(AutopilotCore *ap, const AutopilotConfig *cfg);
 void autopilot_core_update_config(AutopilotCore *ap, const AutopilotConfig *cfg);
 const char *autopilot_state_name(AutopilotState state);
-const char *autopilot_flight_test_level_name(AutopilotFlightTestLevel level);
-const char *autopilot_restrike_style_name(AutopilotRestrikeStyle style);
 
 /* Compute adaptive standoff distance & available T/W for a desired strike speed. */
 float autopilot_compute_standoff(float strike_speed_m_s, float k_hat, float battery_v,

@@ -29,25 +29,16 @@ if [ -r /oem/drone/runtime_params ]; then
     while IFS='=' read -r param_k param_v; do
         case "$param_k" in
             ''|'#'*) continue ;;
-            mission_enabled) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission ;;
-            hold_altitude) [ -n "${param_v:-}" ] && set -- "$@" --hold-altitude "$param_v" ;;
-            takeoff_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-takeoff-alt "$param_v" ;;
-            aim_altitude) [ -n "${param_v:-}" ] && set -- "$@" --mission-aim-alt "$param_v" ;;
-            approach_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-speed "$param_v" ;;
+            takeoff_altitude) [ -n "${param_v:-}" ] && set -- "$@" --takeoff-alt "$param_v" ;;
+            aim_altitude) [ -n "${param_v:-}" ] && set -- "$@" --aim-alt "$param_v" ;;
             strike_speed_m_s) [ -n "${param_v:-}" ] && set -- "$@" --strike-speed "$param_v" ;;
             cruise_speed_m_s) [ -n "${param_v:-}" ] && set -- "$@" --cruise-speed "$param_v" ;;
             mission_profile) [ -n "${param_v:-}" ] && set -- "$@" --mission-profile "$param_v" ;;
             route_waypoints) [ -n "${param_v:-}" ] && set -- "$@" --waypoints "$param_v" ;;
-            search_yaw_rate) [ -n "${param_v:-}" ] && set -- "$@" --mission-search-yaw "$param_v" ;;
-            retreat_dist) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-dist "$param_v" ;;
-            retreat_speed) [ -n "${param_v:-}" ] && set -- "$@" --mission-retreat-speed "$param_v" ;;
-            low_battery) [ -n "${param_v:-}" ] && set -- "$@" --mission-low-battery "$param_v" ;;
-            impact_g) [ -n "${param_v:-}" ] && set -- "$@" --mission-impact-g "$param_v" ;;
-            max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --mission-max-turtle "$param_v" ;;
-            use_s55_approach) [ "${param_v:-0}" = "1" ] && set -- "$@" --mission-use-s55 ;;
-            route_mode) [ -n "${param_v:-}" ] && set -- "$@" --mission-route "$param_v" ;;
-            flight_test_level) [ -n "${param_v:-}" ] && set -- "$@" --flight-test-level "$param_v" ;;
-            restrike_style) [ -n "${param_v:-}" ] && set -- "$@" --restrike-style "$param_v" ;;
+            retreat_speed) [ -n "${param_v:-}" ] && set -- "$@" --retreat-speed "$param_v" ;;
+            low_battery) [ -n "${param_v:-}" ] && set -- "$@" --low-battery "$param_v" ;;
+            impact_g) [ -n "${param_v:-}" ] && set -- "$@" --impact-g "$param_v" ;;
+            max_turtle) [ -n "${param_v:-}" ] && set -- "$@" --max-turtle "$param_v" ;;
             target_color) [ -n "${param_v:-}" ] && set -- "$@" --target-color "$param_v" ;;
         esac
     done < /oem/drone/runtime_params

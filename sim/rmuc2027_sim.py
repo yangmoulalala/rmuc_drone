@@ -10,12 +10,9 @@ Combines:
     distortion, physical mounting randomization, 3-frame (~42ms) pipeline
     latency, & realistic red-LED optical bloom
   - ACTUAL compiled onboard C vision stack (vision_detect_nv12 +
-    camera_measure_target + camera_sensor_to_policy_uv)
-  - ACTUAL compiled onboard C dual-mode control stack:
-      * mode="mission"  : mission_control.c + vertical_estimator.c +
-                          control_guard.c + flight_control.c (with optional s55)
-      * mode="s55_hold" : position_hold.c + flight_policy.c (s55 temporal MLP)
-                          + flight_safety.c + terminal_coast
+    camera_build_target_measurement)
+  - ACTUAL compiled onboard C unified autopilot stack (autopilot_core.c +
+    target_eskf.c + flight_control.c + flight_safety.c, 100% shared with real drone)
   - Exact Betaflight 2026.6.2 arming/interlock/CrashFlip/Mahony-AHRS/1 kHz
     pre-LPF IMU (20ms telemetry delay + mounting error) & momentum-theory
     1S 550mAh Coulomb-counting battery model (~2 min real hover endurance).
@@ -42,19 +39,71 @@ from sim.drone_profile import (
     load_profile_dict,
     sample_drone_hardware,
 )
-from sim.mission_sim import (
-    BF_FLAG_ANGLE,
-    BF_FLAG_ARM_SWITCH,
-    BF_FLAG_CRASH_DETECTED,
-    BF_FLAG_CRASHFLIP,
-    BF_FLAG_THROTTLE,
-    R_to_euler_deg,
-    STATE_NAMES,
-    euler_to_quat,
-    quat_exp,
-    quat_mul,
-    quat_to_R,
-)
+# Betaflight armingDisableFlags bits
+BF_FLAG_ANGLE = 1 << 7
+BF_FLAG_THROTTLE = 1 << 9
+BF_FLAG_CRASH_DETECTED = 1 << 16
+BF_FLAG_ARM_SWITCH = 1 << 20
+BF_FLAG_CRASHFLIP = 1 << 25
+
+
+def quat_to_R(q: np.ndarray) -> np.ndarray:
+    w, x, y, z = q
+    n = max(1e-12, w * w + x * x + y * y + z * z)
+    s = 2.0 / n
+    xx, yy, zz = x * x * s, y * y * s, z * z * s
+    xy, xz, yz = x * y * s, x * z * s, y * z * s
+    wx, wy, wz = w * x * s, w * y * s, w * z * s
+    return np.array([
+        [1.0 - (yy + zz), xy - wz, xz + wy],
+        [xy + wz, 1.0 - (xx + zz), yz - wx],
+        [xz - wy, yz + wx, 1.0 - (xx + yy)],
+    ], dtype=np.float64)
+
+
+def quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return np.array([
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ], dtype=np.float64)
+
+
+def quat_exp(w: np.ndarray, dt: float) -> np.ndarray:
+    norm_w = float(np.linalg.norm(w))
+    ang = norm_w * dt
+    if ang < 1e-7:
+        return np.array([1.0, 0.5 * w[0] * dt, 0.5 * w[1] * dt, 0.5 * w[2] * dt], dtype=np.float64)
+    axis = w / norm_w
+    s = math.sin(0.5 * ang)
+    return np.array([math.cos(0.5 * ang), axis[0] * s, axis[1] * s, axis[2] * s], dtype=np.float64)
+
+
+def euler_to_quat(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
+    r = math.radians(roll_deg) * 0.5
+    p = math.radians(pitch_deg) * 0.5
+    y = math.radians(-yaw_deg) * 0.5
+    qr = np.array([math.cos(r), math.sin(r), 0.0, 0.0])
+    qp = np.array([math.cos(p), 0.0, math.sin(p), 0.0])
+    qy = np.array([math.cos(y), 0.0, 0.0, math.sin(y)])
+    q = quat_mul(quat_mul(qy, qp), qr)
+    return q / np.linalg.norm(q)
+
+
+def R_to_euler_deg(R: np.ndarray) -> tuple[float, float, float]:
+    sin_p = float(np.clip(-R[2, 0], -1.0, 1.0))
+    pitch = math.asin(sin_p)
+    roll = math.atan2(R[2, 1], R[2, 2])
+    yaw_ccw = math.atan2(R[1, 0], R[0, 0])
+    yaw_cw = -math.degrees(yaw_ccw)
+    while yaw_cw < 0.0:
+        yaw_cw += 360.0
+    while yaw_cw >= 360.0:
+        yaw_cw -= 360.0
+    return math.degrees(roll), math.degrees(pitch), yaw_cw
 from sim.rmuc2027_map import (
     CAT_BASE_MINUS_X,
     CAT_BASE_MINUS_X_ARMOR,
@@ -174,8 +223,6 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float),
     ]
     lib.full_sim_ctrl_set_params.restype = None
-    lib.full_sim_ctrl_set_restrike_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    lib.full_sim_ctrl_set_restrike_style.restype = None
     lib.full_sim_ctrl_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_ctrl_destroy.restype = None
     lib.full_sim_ctrl_step.argtypes = [
@@ -359,8 +406,6 @@ class RMUC2027World:
 @dataclass
 class RMUC2027SimConfig:
     preset: str = "cross_arena_pad2_to_base_plus_x"
-    control_mode: str = "mission"          # "mission" (--mission) or "s55_hold" (position_hold + s55)
-    use_s55_in_mission: bool = False
     add_vertical_boards: bool = True       # True: 135x125mm target board on Base; False: raw CAD Base armor
     armor_hit_width_m: float | None = None   # None -> profile target_width_m (0.135 m)
     armor_hit_height_m: float | None = None  # None -> profile target_height_m (0.125 m)
@@ -373,30 +418,23 @@ class RMUC2027SimConfig:
     start_soc_override: float | None = None
     spawn_pos: tuple[float, float, float] | None = None
     spawn_euler_deg: tuple[float, float, float] | None = None
-    hold_altitude_m: float = 0.0           # 0 = auto; >0 = hover altitude after losing target
     takeoff_altitude_m: float = 0.40
-    aim_altitude_m: float = 1.06           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
-    approach_speed_m_s: float = 2.00
-    strike_speed_m_s: float = 2.00         # User-configurable target strike speed (1.0..3.2 m/s)
+    aim_altitude_m: float = 1.05           # 0 = auto track visual target Z; >=0.30 = explicit armor strike Z
+    strike_speed_m_s: float = 1.45         # User-configurable target strike speed (1.0..3.2 m/s)
     cruise_speed_m_s: float = 2.60         # Cross-arena corridor cruise speed (1.2..3.5 m/s)
     mission_profile: str | None = None     # None -> inferred from preset
     route_waypoints: list[list[float]] = field(default_factory=list)
-    search_yaw_rate_deg_s: float = 72.0
-    retreat_dist_m: float = 1.05
     retreat_speed_m_s: float = 1.40
     min_clearance_agl_m: float = 0.45
     low_battery_volts: float | None = None  # None -> profile default (2.80 V)
     impact_fwd_decel_g: float = 1.00
     max_turtle_attempts: int = 3
-    restrike_style: str = "conservative"   # "conservative" | "pendulum"
     target_color: str = "red"
     enable_green_beacon: bool = True       # Base green guide light (~10-20 cm above armor, within ~1 m, moving)
     disable_mtf_flow: bool = False         # Fault-injection: disable MTF02P optical flow
     disable_mtf_tof: bool = False          # Fault-injection: disable MTF02P ToF rangefinder
     human_arm: bool = True
     human_override: bool = True
-    pilot_waypoints: list[tuple[float, float, float]] = field(default_factory=list)
-    pilot_handover_on_vision: bool = True
 
 
 class RMUC2027Session:
@@ -471,8 +509,6 @@ class RMUC2027Session:
             wp_cnt,
             wps_flat,
         )
-        rs_int = 1 if str(self.cfg.restrike_style).strip().lower() in ("pendulum", "1") else 0
-        self.world.lib_ctrl.full_sim_ctrl_set_restrike_style(self.ctrl_handle, rs_int)
         self.world.lib_ctrl.full_sim_vision_set_color(self.world.vision_ctx, col_int)
         if self.world.renderer is not None and self.hw_real is not None:
             self.world.renderer.set_camera_extrinsics(
@@ -713,13 +749,6 @@ class RMUC2027Session:
             [(0.0, init_cmd_T, np.zeros(3), 0, 1500, 1500)]
         )
 
-        # Optional pilot manual-mode waypoints
-        self.pilot_waypoints = [np.array(wp, dtype=np.float64) for wp in self.cfg.pilot_waypoints]
-        self.pilot_wp_idx = 0
-        if self.pilot_waypoints:
-            self.human_override = 0
-        self.manual_target_yaw: float | None = None
-
         # Telemetry & event logs
         self.last_out = FullSimStepOut()
         self.last_vis = FullSimVisionOut()
@@ -816,56 +845,6 @@ class RMUC2027Session:
         assert self.battery is not None
         self.battery.force_low_soc(0.06)
         self.events.append({"t_s": round(self.t_s, 2), "event": "fault_inject_low_battery_soc6pct"})
-
-    def set_pilot_waypoint(self, x: float, y: float, z: float, yaw_deg: float | None = None) -> None:
-        self.human_override = 0
-        self.pilot_waypoints = [np.array([x, y, z], dtype=np.float64)]
-        self.pilot_wp_idx = 0
-        self.manual_target_yaw = yaw_deg
-
-    def _compute_pilot_assist_cmd(self, R: np.ndarray, yaw_deg: float) -> tuple[float, np.ndarray]:
-        hw = self.hw_real
-        assert hw is not None
-        wp = self.pilot_waypoints[self.pilot_wp_idx]
-        err = wp - self.p
-        dist_xy = float(math.hypot(err[0], err[1]))
-        if self.manual_target_yaw is not None:
-            des_yaw = self.manual_target_yaw
-        elif dist_xy > 0.35:
-            des_yaw = (-math.degrees(math.atan2(err[1], err[0]))) % 360.0
-        else:
-            to_base = self.target_armor_center - self.p
-            des_yaw = (-math.degrees(math.atan2(to_base[1], to_base[0]))) % 360.0
-
-        v_des_xy = np.clip(err[:2] * 1.35, -2.2, 2.2)
-        v_xy_norm = float(np.linalg.norm(v_des_xy))
-        if v_xy_norm > 2.2:
-            v_des_xy *= 2.2 / v_xy_norm
-        v_des_z = float(np.clip(err[2] * 1.6, -0.9, 1.1))
-        a_des_w = np.array([
-            float(np.clip((v_des_xy[0] - self.v[0]) * 2.4, -3.8, 3.8)),
-            float(np.clip((v_des_xy[1] - self.v[1]) * 2.4, -3.8, 3.8)),
-            float(np.clip((v_des_z - self.v[2]) * 3.5 + 9.81, 3.5, 19.0)),
-        ])
-        yr = math.radians(-yaw_deg)
-        cy, sy = math.cos(yr), math.sin(yr)
-        a_fwd = cy * a_des_w[0] + sy * a_des_w[1]
-        a_left = -sy * a_des_w[0] + cy * a_des_w[1]
-        des_pitch = float(np.clip(math.atan2(a_fwd, 9.81), -0.35, 0.35))
-        des_roll = float(np.clip(math.atan2(-a_left, 9.81), -0.35, 0.35))
-
-        roll_now, pitch_now, _ = R_to_euler_deg(R)
-        r_err = des_roll - math.radians(roll_now)
-        p_err = des_pitch - math.radians(pitch_now)
-        y_err_cw = ((des_yaw - yaw_deg + 180.0) % 360.0) - 180.0
-        w_cmd = np.array([
-            float(np.clip(6.0 * r_err - 0.25 * self.w[0], -3.5, 3.5)),
-            float(np.clip(6.0 * p_err - 0.25 * self.w[1], -3.5, 3.5)),
-            float(np.clip(-2.6 * math.radians(y_err_cw) - 0.25 * self.w[2], -2.0, 2.0)),
-        ], dtype=np.float64)
-        cos_t = max(0.55, float(R[2, 2]))
-        T_cmd = float(np.clip(hw.mass_kg * a_des_w[2] / cos_t, 0.0, hw.max_thrust_n * 0.92))
-        return T_cmd, w_cmd
 
     def _estimate_surface_flow_quality(self, hit_cat: int) -> int:
         hw = self.hw_real
@@ -1024,30 +1003,6 @@ class RMUC2027Session:
             vis_new_frame, vis_valid, vis_u, vis_v, vis_range, vis_lamp_px = 0, 0, 0.0, 0.0, 30.0, 0.0
             self.last_vis = FullSimVisionOut()
 
-        # Optional pilot waypoint progression & autonomous AUX2 handover
-        if not self.human_override and self.pilot_waypoints:
-            wp = self.pilot_waypoints[self.pilot_wp_idx]
-            dist_wp = float(np.linalg.norm(wp - self.p))
-            if dist_wp < 0.40:
-                if self.pilot_wp_idx + 1 < len(self.pilot_waypoints):
-                    self.pilot_wp_idx += 1
-                else:
-                    self.pilot_waypoints.clear()
-                    self.human_override = 1
-                    self.events.append({"t_s": round(self.t_s, 2), "event": "pilot_handover_override_on"})
-            elif (
-                self.cfg.pilot_handover_on_vision
-                and vis_valid
-                and self.last_vis.lamp_pair == 1
-                and self.pilot_wp_idx == len(self.pilot_waypoints) - 1
-                and dist_wp < 0.65
-                and vis_range < 2.80
-                and float(np.linalg.norm(self.v)) < 0.90
-            ):
-                self.pilot_waypoints.clear()
-                self.human_override = 1
-                self.events.append({"t_s": round(self.t_s, 2), "event": "vision_lock_handover_override_on"})
-
         # 3. Real 3D MTF02P ToF Raycast (with mounting offset/tilt + spikes) + 49 Hz Optical Flow
         range_new = 0
         flow_new = 0
@@ -1187,11 +1142,6 @@ class RMUC2027Session:
                 ], dtype=np.float64)
                 raw_roll = 1500
                 raw_pitch = 1500
-        elif not interlock_ok and self.fc_armed and self.pilot_waypoints:
-            T_cmd, w_cmd = self._compute_pilot_assist_cmd(R, yaw_deg)
-            self.last_rc_throttle = 1520
-            raw_roll = 1500
-            raw_pitch = 1500
         else:
             self.last_rc_throttle = 1000
             T_cmd = 0.0
@@ -1475,7 +1425,6 @@ class RMUC2027Session:
             "step": self.step_idx,
             "seed": int(self.resolved_seed),
             "seed_locked": bool(self.cfg.seed_locked),
-            "control_mode": self.cfg.control_mode,
             "preset": self.cfg.preset,
             "pos": [round(float(x), 3) for x in self.p],
             "vel": [round(float(x), 3) for x in self.v],
@@ -1511,7 +1460,6 @@ class RMUC2027Session:
             "reason": out.reason.decode("utf-8", errors="ignore"),
             "strike_speed_m_s": round(float(self.cfg.strike_speed_m_s), 2),
             "cruise_speed_m_s": round(float(self.cfg.cruise_speed_m_s), 2),
-            "restrike_style": str(self.cfg.restrike_style),
             "d_standoff_m": round(float(out.d_standoff_m), 3),
             "speed_capped_by_tw": bool(out.speed_capped_by_tw),
             "impact_speed_est_m_s": round(float(out.impact_speed_est_m_s), 3),
@@ -1551,7 +1499,6 @@ class RMUC2027Session:
             },
             "mtf_flow_disabled": bool(self.cfg.disable_mtf_flow),
             "mtf_tof_disabled": bool(self.cfg.disable_mtf_tof),
-            "pilot_waypoints_remaining": len(self.pilot_waypoints) - self.pilot_wp_idx if self.pilot_waypoints else 0,
             "base_hits": self.base_hits[-10:],
             "base_miss_hits": self.base_miss_hits[-10:],
             "events": self.events[-18:],
