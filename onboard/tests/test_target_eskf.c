@@ -595,6 +595,321 @@ static void test_post_impact_flow_blank_and_sloped_skirt_descent(void)
            e.x[3], e2.terrain_z_m, e2.z_arena_m);
 }
 
+static void test_ahrs_bias_learning_and_close_yaw_relaxation(void)
+{
+    /* Reproduce real Flight 2 deadlock:
+     *  1. Drone hovers physically stationary (flow=0, f_body=[0,0,1g]) with -3.0 deg Betaflight
+     *     AHRS roll bias (+0.513 m/s^2 phantom left tilt accel) while 0x2F31 is active.
+     *     ESKF b_a_y (x[7]) MUST converge to ~-0.51 m/s^2 (NOT pulled back to -0.14 by f_w=0!).
+     *  2. With armor_yaw_rad initially frozen 20 deg off the sightline at r=0.85 m while
+     *     calmly hovering with centered armor, armor_yaw_rad MUST relax so lat_left -> 0! */
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 1.05f, 1.06f);
+    e.calib_done = 1;
+    e.z_arena_m = 1.05f;
+    e.h_agl_m = 1.05f;
+    e.tof_initialized = 1;
+    e.tof_valid = 1;
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.mission_supported = 1;
+    msp.roll_deg = -3.0f; /* -3 deg AHRS roll offset -> a_tilt_y = +g*sin(3 deg) = +0.513 m/s^2 */
+    msp.pitch_deg = 2.0f; /* +2 deg AHRS pitch offset -> a_tilt_x = +g*sin(2 deg) = +0.342 m/s^2 */
+    msp.mission_accel_g[0] = 0.0f; /* Physically level hover -> body horizontal specific force = 0 */
+    msp.mission_accel_g[1] = 0.0f;
+    msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1;
+    mtf.range_quality = 255;
+    mtf.distance_mm = 1050;
+    mtf.valid = 1;
+    mtf.flow_quality = 115;
+    mtf.flow_delta_ms = 20;
+    mtf.flow_delta_us = 20000ULL;
+
+    for (int k = 1; k <= 180; ++k) { /* ~2.5 s at 70 Hz */
+        uint64_t ms = (uint64_t)(k * 14);
+        msp.last_mission_ms = ms;
+        mtf.range_received_ms = ms;
+        mtf.received_ms = ms;
+        mtf.received_us = ms * 1000ULL;
+        target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.0142857f, &msp, &mtf, 0, 0.0f, 1, 1);
+    }
+    assert(fabsf(e.x[6] + 0.342f) < 0.08f);
+    assert(fabsf(e.x[7] + 0.513f) < 0.08f);
+
+    /* Part 2: Close-range centered hover at r=0.85 m with armor_yaw_rad stale by 20 deg */
+    TargetEskf e2;
+    target_eskf_init(&e2, 0.0f, 1.05f, 1.06f);
+    e2.calib_done = 1;
+    e2.z_arena_m = 1.05f;
+    e2.h_agl_m = 1.05f;
+    e2.tof_initialized = 1;
+    e2.tof_valid = 1;
+    e2.target_locked = 1;
+    e2.vis_updates = 30;
+    e2.last_vis_ms = 1000;
+    e2.x[0] = 0.85f;
+    e2.x[1] = 0.0f;
+    e2.x[2] = 0.01f;
+    e2.armor_yaw_rad = 3.14159265f - 0.35f; /* 20 deg off true straight-ahead normal (pi) */
+
+    MspClient msp2 = {0};
+    msp2.attitude_valid = 1;
+    msp2.imu_valid = 1;
+    TargetMeasurement meas;
+    build_synthetic_measurement(0.85f, 0.0f, 0.01f, VISION_LAMP_PAIR, &meas);
+    for (int k = 1; k <= 120; ++k) { /* ~1.7 s at 70 Hz with normal predict + vision */
+        uint64_t ms = 1000 + (uint64_t)(k * 14);
+        target_eskf_push_thrust(&e2, HARDWARE_MASS_KG * 9.81f, 0.0142857f);
+        target_eskf_predict_and_fuse_sensors(&e2, ms, 0.0142857f, &msp2, NULL, 0, 0.0f, 1, 1);
+        assert(target_eskf_update_vision(&e2, ms, &msp2, &meas) == 1);
+    }
+    float rf, ll, rz;
+    target_eskf_rel_in_attack_frame(&e2, &rf, &ll, &rz, NULL, NULL, NULL);
+    assert(fabsf(ll) < 0.055f);
+    printf("test_ahrs_bias_learning_and_close_yaw_relaxation PASS (ba=[%.2f,%.2f] lat=%.3f)\n",
+           e.x[6], e.x[7], ll);
+}
+
+static float wrap_rad_test(float a)
+{
+    while (a > 3.14159265f) a -= 6.28318531f;
+    while (a < -3.14159265f) a += 6.28318531f;
+    return a;
+}
+
+static void build_rotated_armor_measurement(float p_rel_x, float p_rel_y, float p_rel_z,
+                                            float drone_yaw_ccw_rad, float armor_yaw_rad,
+                                            float bloom_scale_y, TargetMeasurement *m)
+{
+    memset(m, 0, sizeof(*m));
+    const float hw = CAMERA_TARGET_WIDTH_M * 0.5f;
+    const float hl = CAMERA_LAMP_LENGTH_M * 0.5f * bloom_scale_y;
+    const float sx[4] = {-1.0f, -1.0f, +1.0f, +1.0f};
+    const float sz[4] = {+1.0f, -1.0f, +1.0f, -1.0f};
+    float ra0 = -sinf(armor_yaw_rad), ra1 = cosf(armor_yaw_rad);
+    float cy = cosf(drone_yaw_ccw_rad), sy = sinf(drone_yaw_ccw_rad);
+    for (int k = 0; k < 4; ++k) {
+        float wx = p_rel_x + sx[k] * hw * ra0;
+        float wy = p_rel_y + sx[k] * hw * ra1;
+        float wz = p_rel_z + sz[k] * hl;
+        /* World FLU -> Body FLU (pure yaw rotation R_wb^T) */
+        float bx = cy * wx + sy * wy - CAMERA_OFFSET_X_M;
+        float by = -sy * wx + cy * wy;
+        float bz = wz - CAMERA_OFFSET_Z_M;
+        float xc = -by;
+        float yc = CAMERA_TILT_SIN * bx - CAMERA_TILT_COS * bz;
+        float zc = CAMERA_TILT_COS * bx + CAMERA_TILT_SIN * bz;
+        assert(zc > 0.1f);
+        m->pts_norm[k][0] = xc / zc;
+        m->pts_norm[k][1] = yc / zc;
+    }
+    {
+        float bx = cy * p_rel_x + sy * p_rel_y - CAMERA_OFFSET_X_M;
+        float by = -sy * p_rel_x + cy * p_rel_y;
+        float bz = p_rel_z - CAMERA_OFFSET_Z_M;
+        float xc = -by;
+        float yc = CAMERA_TILT_SIN * bx - CAMERA_TILT_COS * bz;
+        float zc = CAMERA_TILT_COS * bx + CAMERA_TILT_SIN * bz;
+        m->center_norm[0] = xc / zc;
+        m->center_norm[1] = yc / zc;
+    }
+    m->valid = 1;
+    m->kind = VISION_LAMP_PAIR;
+    m->range_m = sqrtf(p_rel_x * p_rel_x + p_rel_y * p_rel_y + p_rel_z * p_rel_z);
+    m->sigma_px = 1.6f;
+    m->score = 100.0f;
+}
+
+static void test_10state_armor_yaw_multi_hit_drift_and_bloom_immunity(void)
+{
+    /* 1. Bloom immunity while head-on (+4% vertical LED glow bloom at r=0.90 m):
+     *    armor_yaw_rad MUST stay within 2.5 deg of true pi (ZERO +-15 deg bifurcation!). */
+    TargetEskf e_bloom;
+    target_eskf_init(&e_bloom, 0.0f, 1.05f, 1.06f);
+    e_bloom.calib_done = 1;
+    e_bloom.z_arena_m = 1.05f;
+    e_bloom.h_agl_m = 1.05f;
+    e_bloom.tof_initialized = 1;
+    e_bloom.tof_valid = 1;
+    e_bloom.target_locked = 1;
+    e_bloom.target_anchored = 1;
+    e_bloom.vis_updates = 20;
+    e_bloom.last_vis_ms = 1000;
+    e_bloom.x[0] = 0.90f; e_bloom.x[1] = 0.0f; e_bloom.x[2] = 0.01f;
+    e_bloom.armor_yaw_rad = 3.14159265f;
+    e_bloom.x[9] = 3.14159265f;
+    e_bloom.P[9][9] = 0.20f;
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    TargetMeasurement m_bloom;
+    build_rotated_armor_measurement(0.90f, 0.0f, 0.01f, 0.0f, 3.14159265f, 1.04f, &m_bloom);
+    for (int k = 1; k <= 120; ++k) {
+        assert(target_eskf_update_vision(&e_bloom, 1000 + (uint64_t)(k * 14), &msp, &m_bloom) == 1);
+    }
+    float bloom_err_deg = fabsf(wrap_rad_test(e_bloom.armor_yaw_rad - 3.14159265f)) * 57.29578f;
+    assert(bloom_err_deg < 2.5f);
+
+    /* 2. Reproduce real 12-hit flight: Betaflight yaw drifts -3.5 deg per impact x 12 hits = -42 deg
+     *    total (so apparent armor normal in Launch-Local FLU rotates +42 deg!).
+     *    After each impact, drone backs out to r=0.85 m along old heading and sees the rotated board;
+     *    10-state ESKF MUST track the true armor normal within < 5 deg AND keep range error < 4 cm! */
+    TargetEskf e_drift;
+    target_eskf_init(&e_drift, 0.0f, 1.05f, 1.06f);
+    e_drift.calib_done = 1;
+    e_drift.z_arena_m = 1.05f;
+    e_drift.h_agl_m = 1.05f;
+    e_drift.tof_initialized = 1;
+    e_drift.tof_valid = 1;
+    e_drift.target_locked = 1;
+    e_drift.vis_updates = 20;
+    e_drift.x[0] = 0.85f; e_drift.x[1] = 0.0f; e_drift.x[2] = 0.01f;
+    e_drift.armor_yaw_rad = 3.14159265f;
+    e_drift.x[9] = 3.14159265f;
+    e_drift.last_vis_ms = 1000;
+
+    uint64_t ms = 1000;
+    float true_armor_yaw = 3.14159265f;
+    for (int hit = 1; hit <= 12; ++hit) {
+        e_drift.last_ms = ms;
+        target_eskf_on_impact(&e_drift, 0.0f);
+        /* Every impact shifts apparent armor normal by +3.5 deg (Betaflight -3.5 deg yaw drift) */
+        true_armor_yaw = wrap_rad_test(true_armor_yaw + 3.5f * 0.01745329f);
+        /* Drone retreats to 0.85 m directly along its PREVIOUSLY estimated normal (so it views the
+         * drifted board at an obliquity equal to the new step drift, then converges!) */
+        float obs_yaw = e_drift.armor_yaw_rad;
+        float px = -0.85f * cosf(obs_yaw);
+        float py = -0.85f * sinf(obs_yaw);
+        float drone_ccw = wrap_rad_test(obs_yaw + 3.14159265f);
+        msp.yaw_deg = -drone_ccw * 57.29578f;
+        e_drift.x[0] = px; e_drift.x[1] = py; /* simulated retreat to 0.85 m */
+        TargetMeasurement m_hit;
+        build_rotated_armor_measurement(px, py, 0.01f, drone_ccw, true_armor_yaw, 1.0f, &m_hit);
+        for (int f = 0; f < 65; ++f) { /* ~0.9 s standoff view */
+            ms += 14;
+            assert(target_eskf_update_vision(&e_drift, ms, &msp, &m_hit) == 1);
+        }
+    }
+    float drift_err_deg = fabsf(wrap_rad_test(e_drift.armor_yaw_rad - true_armor_yaw)) * 57.29578f;
+    float r_est_final = hypotf(e_drift.x[0], e_drift.x[1]);
+    assert(drift_err_deg < 5.0f);
+    assert(fabsf(r_est_final - 0.85f) < 0.04f);
+
+    /* 3. Saddle-point escape: anchored drone sits at theta_est=0 (w_hx_yaw=0), while target is
+     *    actually rotated +30 deg! Hy[9] (L-vs-R lamp height) MUST break symmetry with the right
+     *    sign, ramp in Hx[9], and lock within < 5 deg of +30 deg! */
+    TargetEskf e_sad;
+    target_eskf_init(&e_sad, 0.0f, 1.05f, 1.06f);
+    e_sad.calib_done = 1;
+    e_sad.z_arena_m = 1.05f; e_sad.h_agl_m = 1.05f;
+    e_sad.tof_initialized = 1; e_sad.tof_valid = 1;
+    e_sad.target_locked = 1; e_sad.target_anchored = 1;
+    e_sad.vis_updates = 20; e_sad.last_vis_ms = 1000;
+    e_sad.x[0] = 0.85f; e_sad.x[1] = 0.0f; e_sad.x[2] = 0.01f;
+    e_sad.armor_yaw_rad = 3.14159265f; e_sad.x[9] = 3.14159265f;
+    e_sad.P[9][9] = 0.20f;
+    msp.yaw_deg = 0.0f;
+    float true_sad = wrap_rad_test(3.14159265f + 30.0f * 0.01745329f);
+    TargetMeasurement m_sad;
+    build_rotated_armor_measurement(0.85f, 0.0f, 0.01f, 0.0f, true_sad, 1.0f, &m_sad);
+    for (int f = 1; f <= 150; ++f) {
+        assert(target_eskf_update_vision(&e_sad, 1000 + (uint64_t)(f * 14), &msp, &m_sad) == 1);
+    }
+    float sad_err_deg = fabsf(wrap_rad_test(e_sad.armor_yaw_rad - true_sad)) * 57.29578f;
+    assert(sad_err_deg < 5.0f);
+    printf("test_10state_armor_yaw_multi_hit_drift_and_bloom_immunity PASS "
+           "(bloom_err=%.2fd 12hit_err=%.2fd r=%.3fm saddle_err=%.2fd)\n",
+           bloom_err_deg, drift_err_deg, r_est_final, sad_err_deg);
+}
+
+static void test_orthogonal_4pt_roll_tilt_and_altitude_anchor(void)
+{
+    /* 1. Real-flight Hit #4 / Hit #11 regression:
+     *    With large post-impact/stale covariance P=diag(0.35,0.35,0.25) and a 6 px left-lamp
+     *    horizontal roll-lag/rolling-shutter tilt (top +3 px, bot -3 px), sequential k=0..3
+     *    previously teleported x from 0.85 m to 1.59 m (or -0.15 m!) and rejected the right lamp.
+     *    Orthogonalized (u_c, v_c, d_u, d_v) with inverse-span linearization MUST stay < 2 cm! */
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 1.05f, 1.05f);
+    e.calib_done = 1;
+    e.z_arena_m = 0.78f; e.h_agl_m = 0.78f;
+    e.tof_initialized = 1; e.tof_valid = 1;
+    e.target_locked = 1; e.target_anchored = 1;
+    e.vis_updates = 25; e.last_vis_ms = 2000;
+    e.x[0] = 0.80f; e.x[1] = 0.0f; e.x[2] = 0.27f;
+    e.armor_yaw_rad = 3.14159265f; e.x[9] = 3.14159265f;
+    e.P[0][0] = 0.35f; e.P[1][1] = 0.35f; e.P[2][2] = 0.25f;
+
+    MspClient msp;
+    memset(&msp, 0, sizeof(msp));
+    msp.attitude_valid = 1;
+    msp.pitch_deg = 14.0f;
+    msp.rates_rad_s[0] = -1.1f;
+
+    TargetMeasurement m;
+    /* Build 4-pt measurement at true p_rel=[0.80, 0.0, 0.27], pitch=+14 deg */
+    build_rotated_armor_measurement(0.80f, 0.0f, 0.27f, 0.0f, 3.14159265f, 1.0f, &m);
+    /* Inject pitch=+14 deg camera-frame projection manually via existing helper?
+     * Even cleaner: test at pitch=0 with p_rel=[0.80, 0.0, 0.27] AND inject +-3 px L-lamp tilt! */
+    msp.pitch_deg = 0.0f;
+    m.pts_norm[0][0] += 3.0f / CAMERA_FX;
+    m.pts_norm[1][0] -= 3.0f / CAMERA_FX;
+    assert(target_eskf_update_vision(&e, 2014, &msp, &m) == 1);
+    float err_roll = sqrtf((e.x[0] - 0.80f) * (e.x[0] - 0.80f) +
+                           e.x[1] * e.x[1] +
+                           (e.x[2] - 0.27f) * (e.x[2] - 0.27f));
+    assert(err_roll < 0.02f);
+
+    /* 2. Exact inverse-span 1-step convergence from +45% far and -40% close initial range */
+    TargetEskf e_far = e;
+    e_far.x[0] = 0.80f * 1.45f; e_far.x[1] = 0.0f; e_far.x[2] = 0.27f * 1.45f;
+    e_far.P[0][0] = 0.35f; e_far.P[1][1] = 0.35f; e_far.P[2][2] = 0.25f;
+    TargetMeasurement m_clean;
+    build_rotated_armor_measurement(0.80f, 0.0f, 0.27f, 0.0f, 3.14159265f, 1.0f, &m_clean);
+    assert(target_eskf_update_vision(&e_far, 2028, &msp, &m_clean) == 1);
+    assert(fabsf(e_far.x[0] - 0.80f) < 0.03f);
+
+    TargetEskf e_near = e;
+    e_near.x[0] = 0.80f * 0.60f; e_near.x[1] = 0.0f; e_near.x[2] = 0.27f * 0.60f;
+    e_near.P[0][0] = 0.35f; e_near.P[1][1] = 0.35f; e_near.P[2][2] = 0.25f;
+    assert(target_eskf_update_vision(&e_near, 2028, &msp, &m_clean) == 1);
+    assert(fabsf(e_near.x[0] - 0.80f) < 0.03f);
+
+    /* 3. Blind-vision x[2] altitude anchor & open-floor terrain_z_m immunity:
+     *    When ToF rises to 1.45 m with NO vision for 2 s, x[2] MUST track (1.05 - 1.45) = -0.40 m
+     *    (never staying at 0.00 and causing a runaway climb!), and terrain_z_m MUST stay 0.0! */
+    TargetEskf e_alt;
+    target_eskf_init(&e_alt, 0.0f, 1.05f, 1.05f);
+    e_alt.calib_done = 1;
+    e_alt.z_arena_m = 1.45f; e_alt.h_agl_m = 1.45f;
+    e_alt.tof_initialized = 1; e_alt.tof_valid = 1;
+    e_alt.prev_raw_tof_m = 1.45f; e_alt.has_prev_raw_tof = 1;
+    e_alt.target_locked = 1; e_alt.target_anchored = 1;
+    e_alt.last_vis_ms = 1000;
+    e_alt.x[0] = 0.90f; e_alt.x[1] = 0.0f; e_alt.x[2] = 0.02f; /* drifted open-loop! */
+    e_alt.armor_yaw_rad = 3.14159265f; e_alt.x[9] = 3.14159265f;
+    Mtf02Sample mtf;
+    memset(&mtf, 0, sizeof(mtf));
+    mtf.range_valid = 1; mtf.range_quality = 100; mtf.distance_mm = 1450;
+    for (int i = 1; i <= 100; ++i) {
+        uint64_t t = 2000 + (uint64_t)(i * 20);
+        mtf.range_received_ms = t;
+        target_eskf_predict_and_fuse_sensors(&e_alt, t, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e_alt.terrain_z_m < 0.01f);
+    assert(fabsf(e_alt.x[2] - (1.05f - 1.45f)) < 0.04f);
+
+    printf("test_orthogonal_4pt_roll_tilt_and_altitude_anchor PASS "
+           "(roll_err=%.1fmm far_x=%.3f near_x=%.3f blind_rz=%.3f)\n",
+           err_roll * 1000.0f, e_far.x[0], e_near.x[0], e_alt.x[2]);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -605,5 +920,8 @@ int main(void)
     test_khat_vibration_and_saturation_immunity();
     test_cam_magic_and_weak_mtf_green_resilience();
     test_post_impact_flow_blank_and_sloped_skirt_descent();
+    test_ahrs_bias_learning_and_close_yaw_relaxation();
+    test_10state_armor_yaw_multi_hit_drift_and_bloom_immunity();
+    test_orthogonal_4pt_roll_tilt_and_altitude_anchor();
     return 0;
 }

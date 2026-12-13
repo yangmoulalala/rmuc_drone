@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define ESKF_DIM 9
+#define ESKF_DIM 10
 #define ESKF_CMD_QUEUE_LEN 8
 
 typedef struct {
@@ -25,8 +25,8 @@ typedef struct {
 /* Unified Layer 2 estimator:
  *  1) Cross-arena terrain-step-immune odometry (z_arena / h_agl separation,
  *     preflight gyro-bias calibration, X/Y calibrated optical flow + tilt-drag).
- *  2) 9-state target-relative pixel-space ESKF:
- *     x = [p_rel(0..2), v_ego(3..5), b_a(6..7), k_hat(8)]
+ *  2) 10-state target-relative pixel-space ESKF:
+ *     x = [p_rel(0..2), v_ego(3..5), b_a(6..7), k_hat(8), armor_yaw(9)]
  *     in Launch-Local FLU (+X launch nose, +Y launch left, +Z arena up).
  */
 typedef struct {
@@ -71,7 +71,7 @@ typedef struct {
     uint8_t last_flow_quality;
     uint64_t last_flow_ms;
 
-    /* 9-state ESKF: [p_rel_x, p_rel_y, p_rel_z, vx, vy, vz, bax, bay, k_hat] */
+    /* 10-state ESKF: [p_rel_x, p_rel_y, p_rel_z, vx, vy, vz, bax, bay, k_hat, armor_yaw_rad] */
     float x[ESKF_DIM];
     float P[ESKF_DIM][ESKF_DIM];
 

@@ -668,6 +668,176 @@ static void test_escape_arrest_and_dual_restrike_styles(void)
     puts("test_escape_arrest_and_dual_restrike_styles PASS");
 }
 
+static void test_real_flight_impact_damping_and_speed_lead(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.44f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1050;
+    mtf.valid = 1; mtf.flow_quality = 110;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+
+    /* 1. Flight 1 pitch-down overshoot regression: at pitch=+19 deg & v_fwd=1.38 m/s with
+     *    strike_speed=1.45 m/s, 45 ms pitch lead predicts v_fwd_pred=1.52 > 1.47 and MUST
+     *    begin pitching back immediately instead of holding +19 deg into 2.33 m/s! */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        cfg.strike_speed_m_s = 1.45f;
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_COMMIT_STRIKE;
+        ap.state_entered_ms = 2000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.x[0] = 0.55f;
+        ap.eskf.x[3] = 1.38f;
+        msp.pitch_deg = 19.0f;
+        msp.last_mission_ms = 2100;
+        mtf.range_received_ms = 2100;
+        mtf.received_ms = 2100;
+        mtf.flow_rate_y_rad_s = -1.38f / 1.05f; /* consistent with v_fwd = +1.38 m/s */
+        assert(autopilot_core_step(&ap, 2100, &in, &out) == 0);
+        assert(out.action[2] < -0.10f); /* must pitch back proactively! */
+        mtf.flow_rate_y_rad_s = 0.0f;
+    }
+
+    /* 2. Flight 1 AP_IMPACT_ARREST whip-back & low-thrust collapse regression:
+     *    (a) At pitch=+24 deg, wy=-5.2 rad/s, wz=+9.5 rad/s, damped PD must actively brake
+     *        the -5.2 rad/s whip-back (positive pitch rate command) instead of fueling it!
+     *    (b) At pitch=-58 deg (danger=1), thrust MUST remain >= 0.52*mg (never 0.37 N free-fall!). */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_IMPACT_ARREST;
+        ap.state_entered_ms = 2000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.target_anchored = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.z_arena_m = 1.05f;
+        ap.eskf.h_agl_m = 1.05f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = 1;
+
+        msp.roll_deg = 5.0f;
+        msp.pitch_deg = 24.0f;
+        msp.yaw_deg = 120.0f;
+        msp.rates_rad_s[0] = 0.0f;
+        msp.rates_rad_s[1] = -5.2f;
+        msp.rates_rad_s[2] = 9.5f;
+        msp.last_mission_ms = 2120;
+        mtf.range_received_ms = 2120;
+        mtf.received_ms = 2120;
+        assert(autopilot_core_step(&ap, 2120, &in, &out) == 0);
+        assert(out.action[2] > 0.02f); /* actively braking -5.2 rad/s pitch whip-back! */
+
+        msp.roll_deg = 10.0f;
+        msp.pitch_deg = -58.0f;
+        msp.rates_rad_s[0] = 6.0f;
+        msp.rates_rad_s[1] = -4.5f;
+        msp.rates_rad_s[2] = 6.5f;
+        msp.last_mission_ms = 2200;
+        mtf.range_received_ms = 2200;
+        mtf.received_ms = 2200;
+        assert(autopilot_core_step(&ap, 2200, &in, &out) == 0);
+        float mg = HARDWARE_MASS_KG * 9.81f;
+        assert(out.thrust_n >= 0.51f * mg); /* preserves Betaflight 1S attitude torque! */
+    }
+
+    puts("test_real_flight_impact_damping_and_speed_lead PASS");
+}
+
+static void test_anchored_lost_vision_research_and_calm_retreat(void)
+{
+    /* 1. Flight 1 post-Hit-4 regression:
+     *    Even when target_anchored == 1, if vision is stale (> 350 ms) while h=1.45 m > 1.05 m,
+     *    AP_STANDOFF_ALIGN MUST command descent back to ~1.05 m (thrust < mg) even if open-loop
+     *    eskf.x[2] drifted to +0.02, AND after > 2200 ms without vision it MUST drop back to
+     *    AP_LONG_RANGE_FUNNEL ("standoff_anchored_research") instead of hovering blindly forever! */
+    AutopilotConfig cfg;
+    autopilot_config_default(&cfg);
+    cfg.profile = AP_PROFILE_LOCAL_FLOOR;
+    cfg.aim_altitude_m = 1.05f;
+    AutopilotCore ap;
+    autopilot_core_reset(&ap, &cfg);
+
+    MspClient msp;
+    memset(&msp, 0, sizeof(msp));
+    msp.attitude_valid = 1;
+    msp.battery_valid = 1;
+    msp.battery_volts = 3.60f;
+    msp.rc_count = 8;
+
+    Mtf02Sample mtf;
+    memset(&mtf, 0, sizeof(mtf));
+    mtf.valid = 1;
+    mtf.range_valid = 1;
+    mtf.range_quality = 100;
+    mtf.flow_quality = 90;
+    mtf.distance_mm = 1450;
+
+    AutopilotInput in;
+    memset(&in, 0, sizeof(in));
+    in.human_arm = 1;
+    in.human_override = 1;
+    in.fc_armed = 1;
+    in.interlock_ok = 1;
+    in.mtf_alignment = 8;
+    in.msp = &msp;
+    in.mtf = &mtf;
+
+    AutopilotOutput out;
+    assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+    ap.state = AP_STANDOFF_ALIGN;
+    ap.state_entered_ms = 2000;
+    ap.eskf.calib_done = 1;
+    ap.eskf.target_locked = 1;
+    ap.eskf.target_anchored = 1;
+    ap.eskf.last_vis_ms = 2000;
+    ap.eskf.armor_yaw_rad = 3.14159265f;
+    ap.eskf.x[9] = 3.14159265f;
+    ap.eskf.x[0] = 0.90f;
+    ap.eskf.x[1] = 0.0f;
+    ap.eskf.x[2] = 0.02f; /* drifted open-loop! */
+    ap.eskf.z_arena_m = 1.45f;
+    ap.eskf.h_agl_m = 1.45f;
+    ap.eskf.prev_raw_tof_m = 1.45f;
+    ap.eskf.has_prev_raw_tof = 1;
+    ap.eskf.tof_initialized = 1;
+    ap.eskf.tof_valid = 1;
+    ap.eskf.flow_valid = 1;
+    ap.eskf.target_world_anchor[2] = 1.05f;
+
+    /* At t=2600 ms (600 ms without vision): stays in standoff, descends toward 1.05 m */
+    mtf.range_received_ms = 2600;
+    mtf.received_ms = 2600;
+    assert(autopilot_core_step(&ap, 2600, &in, &out) == 0);
+    assert(ap.state == AP_STANDOFF_ALIGN);
+    float mg = HARDWARE_MASS_KG * 9.81f;
+    assert(out.thrust_n < 0.92f * mg);
+
+    /* At t=4300 ms (> 2200 ms without vision): drops back to AP_LONG_RANGE_FUNNEL scan! */
+    mtf.range_received_ms = 4300;
+    mtf.received_ms = 4300;
+    assert(autopilot_core_step(&ap, 4300, &in, &out) == 0);
+    assert(ap.state == AP_LONG_RANGE_FUNNEL);
+
+    puts("test_anchored_lost_vision_research_and_calm_retreat PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -676,5 +846,7 @@ int main(void)
     test_level1_stability_and_horiz_floor();
     test_level3_commit_gate_and_strike_controls();
     test_escape_arrest_and_dual_restrike_styles();
+    test_real_flight_impact_damping_and_speed_lead();
+    test_anchored_lost_vision_research_and_calm_retreat();
     return 0;
 }

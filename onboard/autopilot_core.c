@@ -902,7 +902,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
     case AP_LONG_RANGE_FUNNEL: {
         int fresh_vis = ap->eskf.target_locked && (now_ms <= ap->eskf.last_vis_ms + 650);
-        float z_aim = (ap->cfg.aim_altitude_m >= 0.30f) ? (ap->cfg.aim_altitude_m - 0.10f) : 0.96f;
+        float z_aim_base = (ap->cfg.aim_altitude_m >= 0.30f) ? ap->cfg.aim_altitude_m : 1.05f;
+        float z_aim = ap->eskf.target_anchored ? (z_aim_base - 0.03f) : (z_aim_base - 0.10f);
 
         if (fresh_vis) {
             float r_xy = hypotf(ap->eskf.x[0], ap->eskf.x[1]);
@@ -1046,11 +1047,18 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_STANDOFF_ALIGN: {
-        /* If visual lock is lost for > 1.6 s and not anchored, drop back to funnel scan
-         * centered toward launch/Base heading (never backwards at 180 deg!). */
-        if (!ap->eskf.target_locked || (!ap->eskf.target_anchored && now_ms > ap->eskf.last_vis_ms + 1600)) {
+        /* If visual lock is lost (> 1.6 s unanchored, OR > 2.2 s even when anchored!),
+         * drop back to funnel scan at known target height (~1.05 m) instead of hovering
+         * blindly forever while staring at empty air! */
+        uint64_t vis_lost_thr_ms = ap->eskf.target_anchored ? 2200 : 1600;
+        if (!ap->eskf.target_locked || (now_ms > ap->eskf.last_vis_ms + vis_lost_thr_ms)) {
             float r_last = hypotf(ap->eskf.x[0], ap->eskf.x[1]);
-            if (ap->eskf.target_locked && r_last < 1.35f) {
+            if (ap->eskf.target_anchored) {
+                float ax_a = -cosf(ap->eskf.armor_yaw_rad), ay_a = -sinf(ap->eskf.armor_yaw_rad);
+                ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                     atan2f(ay_a, ax_a) * RAD2DEG);
+                ap->funnel_backoff_s = (r_last < 0.85f) ? 0.65f : 0.0f;
+            } else if (ap->eskf.target_locked && r_last < 1.35f) {
                 ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
                                                      atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
                 ap->funnel_backoff_s = 1.15f;
@@ -1058,7 +1066,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
                 ap->funnel_backoff_s = 0.0f;
             }
-            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "standoff_lost_target");
+            set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms,
+                      ap->eskf.target_anchored ? "standoff_anchored_research" : "standoff_lost_target");
             redispatch = 1;
             break;
         }
@@ -1090,6 +1099,16 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float e_fwd = r_fwd - ap->d_standoff_m;
         float e_left = lat_left;
         float e_z = rel_z - rel_z_standoff;
+        /* When vision is temporarily absent (> 350 ms) and ToF is valid, hold known target
+         * world altitude (~1.05 m) directly instead of integrating biased open-loop rel_z! */
+        if (now_ms > ap->eskf.last_vis_ms + 350 && ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
+            float z_hold = (ap->eskf.target_world_anchor[2] >= 0.30f)
+                               ? clipf(ap->eskf.target_world_anchor[2],
+                                       ap->cfg.aim_altitude_m - 0.15f,
+                                       ap->cfg.aim_altitude_m + 0.15f)
+                               : ap->cfg.aim_altitude_m;
+            e_z = (z_hold - ap->eskf.z_arena_m) - rel_z_standoff;
+        }
 
         /* Unified real-flight-proven standoff gains (verified on Level 2 & Level 3 real flights:
          * 1.5 cm lateral P50, 2.0 cm vertical P50, 4/4 Level 3 bullseyes, zero 2.5 s / 5 Hz oscillation,
@@ -1265,8 +1284,12 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
          *    feedforward + continuous vertical trim adaptation so forward flight never droops under armor! */
         float tgo = r_fwd / fmaxf(0.90f, ap->v_strike_eff_m_s);
         float v_cmd_fwd = ap->v_strike_eff_m_s + 0.02f;
-        float max_af = clipf(2.0f * ap->v_strike_eff_m_s, 2.4f, 5.5f);
-        float af_atk = clipf(5.2f * (v_cmd_fwd - v_fwd), -3.4f, max_af);
+        /* 45 ms pitch-to-velocity inertial lead compensates real optical-flow & pitch-leveling lag
+         * so a 1.45 m/s strike levels out near target speed instead of rocketing to 2.33 m/s! */
+        float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
+        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.045f;
+        float max_af = clipf(1.9f * ap->v_strike_eff_m_s, 2.3f, 5.2f);
+        float af_atk = clipf(4.6f * (v_cmd_fwd - v_fwd_pred), -3.6f, max_af);
         float vl_cmd = clipf(lat_left / fmaxf(0.24f, tgo) + 1.8f * lat_left, -1.2f, 1.2f);
         float al_atk = clipf(4.8f * (vl_cmd - v_left), -4.5f, 4.5f);
         float z_goal = rel_z + 0.010f;
@@ -1340,8 +1363,10 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         /* Pure inertial ESKF ballistic punch: immune to < 0.35 m visual dropouts/blur!
          * Match AP_COMMIT_STRIKE vertical authority + duct lift-loss feedforward so throttle
          * never dips on handoff and altitude tracks armor center cleanly through impact. */
-        float max_af = clipf(2.0f * ap->ballistic_fwd_speed_m_s, 2.4f, 5.5f);
-        float af_atk = clipf(5.2f * ((ap->ballistic_fwd_speed_m_s + 0.02f) - v_fwd), -3.4f, max_af);
+        float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
+        float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.045f;
+        float max_af = clipf(1.9f * ap->ballistic_fwd_speed_m_s, 2.3f, 5.2f);
+        float af_atk = clipf(4.6f * ((ap->ballistic_fwd_speed_m_s + 0.02f) - v_fwd_pred), -3.6f, max_af);
         float al_atk = clipf(4.5f * (lat_left * 3.2f - v_left), -3.8f, 3.8f);
         float vz_cmd = clipf((rel_z + 0.010f) * 3.6f, -0.80f, 0.95f);
         float vz_err = vz_cmd - v_z;
@@ -1398,17 +1423,23 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         (void)rel_z;
 
         int mtf_strong = (ap->eskf.flow_valid && ap->eskf.tof_valid);
+        float rp_rate_now = hypotf(wx, wy);
+        /* During violent post-impact spin (|wz| > 10 or rp_rate > 5 rad/s), prioritize pure
+         * yaw-invariant upright arrest [0,0,1] first instead of chasing a 15 deg tilted escape
+         * vector precessing at 1000 deg/s in body frame; blend escape smoothly as spin calms! */
+        float escape_calm = clipf((11.0f - fabsf(wz)) / 5.5f, 0.0f, 1.0f) *
+                            clipf((5.5f - rp_rate_now) / 3.0f, 0.0f, 1.0f);
         float a_wx = 0.0f, a_wy = 0.0f;
-        if (!ap->retreat_aborted_to_funnel && ap->eskf.target_anchored) {
-            /* Pull immediately away from Base along outward armor normal (even if yawed 90 deg!) */
+        if (!ap->retreat_aborted_to_funnel && ap->eskf.target_anchored && escape_calm > 0.02f) {
+            /* Pull immediately away from Base along outward armor normal once spin calms */
             float taper = clipf((0.85f - r_fwd) / 0.30f, 0.0f, 1.0f);
-            float a_out = (mtf_strong ? 2.55f : 1.65f) * taper;
+            float a_out = (mtf_strong ? 2.55f : 1.65f) * taper * escape_calm;
             if (r_fwd < 0.40f && v_fwd > 0.15f) {
-                a_out = fminf(3.00f, a_out + 0.90f * clipf(v_fwd, 0.0f, 1.0f));
+                a_out = fminf(3.00f, a_out + 0.90f * clipf(v_fwd, 0.0f, 1.0f) * escape_calm);
             }
             /* Damp lateral fling & keep inside +-0.45 m corridor when flow is healthy */
             float a_lat = ap->eskf.flow_valid
-                              ? clipf(-1.80f * v_left + 1.40f * lat_left, -2.00f, 2.00f)
+                              ? clipf(-1.80f * v_left + 1.40f * lat_left, -2.00f, 2.00f) * escape_calm
                               : 0.0f;
             a_wx = a_out * out_x + a_lat * lx_u;
             a_wy = a_out * out_y + a_lat * ly_u;
@@ -1452,9 +1483,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float err_rx = ex * e_scale;
         float err_ry = ey * e_scale;
 
-        float max_rp = (cos_tilt < 0.65f) ? 7.2f : ((cos_tilt < 0.78f) ? 5.5f : 4.2f);
-        float r_rate = clipf(5.4f * err_rx - 0.12f * wx, -max_rp, max_rp);
-        float p_rate = clipf(5.4f * err_ry - 0.12f * wy, -max_rp, max_rp);
+        /* Well-damped reduced-attitude PD for Betaflight's ~45-55 ms real rate-loop lag:
+         * prevents -6.4 rad/s whip-back overshoot through level that flips thrust into Base. */
+        float max_rp = (cos_tilt < 0.65f) ? 6.0f : ((cos_tilt < 0.78f) ? 4.8f : 3.8f);
+        float r_rate = clipf(4.2f * err_rx - 0.24f * wx, -max_rp, max_rp);
+        float p_rate = clipf(4.2f * err_ry - 0.24f * wy, -max_rp, max_rp);
         /* Zero yaw command: let Betaflight's 4 kHz PID damp yaw spin without eating mixer headroom */
         float y_rate = 0.0f;
 
@@ -1481,21 +1514,25 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float f_vert = (HARDWARE_MASS_KG * (G_ACC + az_cmd)) / (k_hat * fmaxf(0.65f, cos_tilt));
         f_vert = clipf(f_vert, 0.35f * mg / k_hat, 0.88f * f_max_ar);
 
-        float d_into = clipf((into_base - 0.12f) / 0.30f, 0.0f, 1.0f);
-        float d_lat = clipf((lat_tilt - 0.28f) / 0.30f, 0.0f, 1.0f);
-        float d_tilt = clipf((0.80f - cos_tilt) / 0.35f, 0.0f, 1.0f);
+        float d_into = clipf((into_base - 0.25f) / 0.30f, 0.0f, 1.0f);
+        float d_lat = clipf((lat_tilt - 0.38f) / 0.30f, 0.0f, 1.0f);
+        float d_tilt = clipf((0.74f - cos_tilt) / 0.35f, 0.0f, 1.0f);
         float danger = fmaxf(d_into, fmaxf(d_lat, d_tilt));
 
         float f_cmd;
         if (cos_tilt < 0.25f) {
-            f_cmd = 0.35f * mg;
+            f_cmd = 0.42f * mg;
         } else {
-            float f_danger_cap = (0.60f - 0.28f * d_tilt) * mg / k_hat;
-            if (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.42f && cos_tilt >= 0.72f && into_base < 0.20f) {
-                f_danger_cap = fmaxf(f_danger_cap, 0.85f * mg / k_hat);
+            /* Keep thrust in the Betaflight 1S torque-authority sweet spot (0.58..0.72 * mg under
+             * severe tilt/into-Base danger): prevents 1.7 N horizontal flings WITHOUT starving
+             * roll/pitch motor authority or dropping into 0.37 N free-fall! */
+            float f_danger_cap = (0.72f - 0.14f * d_tilt) * mg / k_hat;
+            if ((v_z < -0.80f && cos_tilt >= 0.55f) ||
+                (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.42f && cos_tilt >= 0.72f && into_base < 0.25f)) {
+                f_danger_cap = fmaxf(f_danger_cap, 0.90f * mg / k_hat);
             }
             float f_safe = f_vert + danger * (fminf(f_vert, f_danger_cap) - f_vert);
-            f_cmd = clipf(f_safe, 0.28f * mg, 0.88f * f_max_ar);
+            f_cmd = clipf(f_safe, 0.52f * mg, 0.88f * f_max_ar);
         }
 
         out->rc_valid = 1;
@@ -1599,13 +1636,19 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float d_rem = ap->retreat_target_m - r_est;
         if (!near_floor_guard) {
             if (!ap->retreat_braking_phase) {
-                /* Phase A: brisk pull-back + immediate lateral velocity damping */
+                /* Phase A: brisk pull-back + calm lateral damping.
+                 * While blind (!retreat_seen_fresh), damp lateral velocity gently instead of
+                 * slinging sideways at +-1.1 m/s chasing unconfirmed post-impact odometry! */
                 vf_des = -v_ret_max;
-                if (r_est < 0.35f && fabsf(lat_left) <= 0.22f) {
+                if (!ap->retreat_seen_fresh) {
+                    vl_des = (r_est >= 0.35f || fabsf(lat_left) > 0.25f)
+                                 ? clipf(0.75f * lat_left, -0.42f, 0.42f)
+                                 : 0.0f;
+                } else if (r_est < 0.35f && fabsf(lat_left) <= 0.22f) {
                     vl_des = 0.0f;
                 } else {
-                    float lat_g_a = (fabsf(lat_left) > 0.26f) ? 2.20f : 1.60f;
-                    vl_des = clipf(lat_g_a * lat_left, -1.10f, 1.10f);
+                    float lat_g_a = (fabsf(lat_left) > 0.26f) ? 1.80f : 1.40f;
+                    vl_des = clipf(lat_g_a * lat_left, -0.85f, 0.85f);
                 }
             } else {
                 /* Phase B: clean single-loop kinematic braking catch & corridor centering */
@@ -1624,8 +1667,12 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 } else {
                     vf_des = clipf(1.40f * (r_est - ap->retreat_target_m), -0.25f, 0.55f);
                 }
-                float lat_gain = (fabsf(lat_left) > 0.24f) ? 2.50f : 1.80f;
-                vl_des = clipf(lat_gain * lat_left, -1.15f, 1.15f);
+                if (!ap->retreat_seen_fresh) {
+                    vl_des = clipf(0.85f * lat_left, -0.50f, 0.50f);
+                } else {
+                    float lat_gain = (fabsf(lat_left) > 0.24f) ? 2.00f : 1.50f;
+                    vl_des = clipf(lat_gain * lat_left, -0.85f, 0.85f);
+                }
                 if (fabsf(lat_left) > 0.35f) {
                     vf_des = fmaxf(vf_des, -0.25f);
                 }
@@ -1638,7 +1685,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             int high_bounce = (rel_z < -0.18f && v_z > 0.25f);
             float vz_min_r = high_bounce ? -1.05f : -0.80f;
             if (high_bounce) az_min_ret = -4.2f;
-            vz_des = clipf(2.5f * (rel_z - rel_z_standoff), vz_min_r, 1.00f);
+            float vz_max_r = (ap->eskf.vis_streak >= 3) ? 0.80f : 0.65f;
+            vz_des = clipf(2.3f * (rel_z - rel_z_standoff), vz_min_r, vz_max_r);
         } else if (!ap->eskf.tof_valid && ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 450) {
             float e_rwz = ap->eskf.green_ray_w[2] - 0.055f;
             vz_des = clipf(5.0f * e_rwz, -0.65f, 0.80f);
@@ -1657,7 +1705,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             int high_bounce = ((ap->eskf.z_arena_m - z_ret_tgt) > 0.18f && v_z > 0.25f);
             float vz_min_r = high_bounce ? -1.05f : -0.85f;
             if (high_bounce) az_min_ret = -4.2f;
-            vz_des = clipf(2.5f * (z_ret_tgt - ap->eskf.z_arena_m), vz_min_r, 1.00f);
+            vz_des = clipf(2.4f * (z_ret_tgt - ap->eskf.z_arena_m), vz_min_r, 0.80f);
         }
 
         /* Keep Phase B pitch gentle enough to hold armor in +14 deg FOV, while allowing
@@ -1666,13 +1714,15 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         if (ap->retreat_braking_phase) {
             af_min = (d_rem > 0.14f && v_fwd > -0.35f) ? -1.50f : -0.75f;
         } else {
-            af_min = (v_fwd > 0.05f) ? -3.80f : (mtf_strong ? -3.50f : -2.40f);
+            af_min = (v_fwd > 0.05f) ? -3.40f : (mtf_strong ? -2.90f : -2.20f);
         }
         float af_max = ap->retreat_braking_phase ? 4.20f : 2.60f;
         float af_atk = clipf(3.0f * (vf_des - v_fwd), af_min, af_max);
-        float al_lim = (fabsf(lat_left) > 0.25f || fabsf(v_left) > 0.55f) ? 3.50f : 2.80f;
-        float al_atk = clipf(2.9f * (vl_des - v_left), -al_lim, al_lim);
-        float az_L = clipf(4.6f * (vz_des - v_z) + ap->hover_az_trim, az_min_ret, 6.0f);
+        float al_lim = !ap->retreat_seen_fresh
+                           ? 2.00f
+                           : ((fabsf(lat_left) > 0.25f || fabsf(v_left) > 0.55f) ? 2.80f : 2.40f);
+        float al_atk = clipf(2.6f * (vl_des - v_left), -al_lim, al_lim);
+        float az_L = clipf(4.6f * (vz_des - v_z) + ap->hover_az_trim, az_min_ret, 5.8f);
 
         float ax_u = -cosf(ap->eskf.armor_yaw_rad), ay_u = -sinf(ap->eskf.armor_yaw_rad);
         float lx_u = -ay_u, ly_u = ax_u;
@@ -1693,7 +1743,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             des_yaw = wrap_deg(attack_yaw_deg + g_off);
         }
 
-        float max_tilt_ret = 0.36f;
+        int retreat_sinking = (v_z < -0.25f) ||
+                              (ap->cfg.aim_altitude_m >= 0.30f && ap->eskf.z_arena_m < ap->cfg.aim_altitude_m - 0.14f);
+        float max_tilt_ret = retreat_sinking ? 0.30f : 0.34f;
         compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, max_tilt_ret, 3.6f, 3.8f, dt_s, out);
 
         int dist_ok = (r_fwd >= ap->retreat_target_m - 0.16f) ||
