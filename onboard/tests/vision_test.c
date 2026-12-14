@@ -244,6 +244,42 @@ int main(int argc, char **argv)
         printf("red lamps rejected by BLUE   %s (valid=%d)\n",
                ok_r ? "PASS" : "FAIL", d.valid);
         rc |= !ok_r;
+
+        /* Pure saturated blue strip (B=255, G=30, R=5 -> BT.601 Y=47, U=245, V=97):
+         * must pass Pass-2 under calibrated blue luma threshold, while unlit blue paint
+         * (B=110 -> Y=57, U=158, V=116, B_str=110) must be rejected. */
+        fill_nv12(30, 128, 128);
+        colour_rect(130, 93, 140, 127, 28, 232, 106); /* low-Y pure blue halo */
+        colour_rect(180, 93, 190, 127, 28, 232, 106);
+        colour_rect(133, 95, 137, 125, 47, 245, 97);  /* non-overexposed pure blue core */
+        colour_rect(183, 95, 187, 125, 47, 245, 97);
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_pb = d.valid && d.lamp_pair == VISION_LAMP_PAIR && fabsf(d.cx - 160.0f) < 1.5f;
+        printf("pure-blue low-Y strip        %s (valid=%d cx=%.1f)\n",
+               ok_pb ? "PASS" : "FAIL", d.valid, d.cx);
+        rc |= !ok_pb;
+
+        /* White-core blue lamp with low-Y pure blue halo (Y=26, U=232, V=106) */
+        fill_nv12(30, 128, 128);
+        colour_rect(130, 93, 140, 127, 26, 232, 106);
+        colour_rect(180, 93, 190, 127, 26, 232, 106);
+        colour_rect(133, 95, 137, 125, 245, 138, 118);
+        colour_rect(183, 95, 187, 125, 245, 138, 118);
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_bh = d.valid && d.lamp_pair == VISION_LAMP_PAIR && fabsf(d.cx - 160.0f) < 1.5f;
+        printf("blue white-core + low-Y halo %s (valid=%d cx=%.1f)\n",
+               ok_bh ? "PASS" : "FAIL", d.valid, d.cx);
+        rc |= !ok_bh;
+
+        /* Unlit painted blue strips (B_str=110) must be rejected */
+        fill_nv12(30, 128, 128);
+        colour_rect(133, 95, 137, 125, 57, 158, 116);
+        colour_rect(183, 95, 187, 125, 57, 158, 116);
+        vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
+        int ok_bp = !d.valid;
+        printf("unlit blue paint rejected    %s (valid=%d)\n",
+               ok_bp ? "PASS" : "FAIL", d.valid);
+        rc |= !ok_bp;
     }
 
     /* Base green guide beacon tests:
@@ -263,6 +299,12 @@ int main(int argc, char **argv)
         colour_rect(180, 140, 220, 175, 125, 78, 44);  /* large unlit dark-green painted arena panel */
         colour_rect(90, 150, 93, 153, 125, 78, 44);    /* small 4x4 unlit dark-green paint patch */
         colour_rect(250, 80, 260, 110, 250, 210, 75);  /* blue enemy armor LED distractor */
+        /* Real SC3336 465 nm blue LED cyan transition rim (U=155, V=59) + adjacent pure-blue halo */
+        colour_rect(250, 120, 253, 125, 207, 155, 59);
+        colour_rect(254, 120, 257, 127, 124, 202, 76);
+        /* Blue LED Bayer G-phase edge (U=128, V=70) touching pure-blue B-phase edge (U=175, V=82) */
+        colour_rect(120, 140, 121, 147, 188, 128, 70);
+        colour_rect(122, 142, 123, 147, 115, 175, 82);
         vision_detect_nv12(frame, VISION_WIDTH, VISION_HEIGHT, &cfg, &d);
         int ok_w = !d.green_valid;
         printf("white+bayer+wall+paint+blue  %s (green_valid=%d)\n",
