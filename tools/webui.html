@@ -82,11 +82,19 @@
   }
   #real-video-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
   #real-video-stage {
-    position: relative; width: 100%; min-height: 320px; max-height: 54vh;
+    position: relative; width: 100%; min-height: 320px; max-height: 58vh;
     background: #05080d; border-radius: 8px; border: 1px solid #223044;
     display: flex; align-items: center; justify-content: center; overflow: hidden;
   }
-  #real-video { max-width: 100%; max-height: 54vh; width: auto; height: auto; display: block; object-fit: contain; }
+  #real-video { max-width: 100%; max-height: 58vh; width: auto; height: auto; display: block; object-fit: contain; }
+  .real-info-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+  }
+  @media (max-width: 960px) { .real-info-grid { grid-template-columns: 1fr; } }
+  .kv-list {
+    display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+  }
+  .kv-list .kv { padding-bottom: 4px; }
   #real-video-placeholder {
     position: absolute; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 6px; color: var(--muted);
@@ -271,7 +279,6 @@
       <span id="hdr-real-badges" style="display:flex;align-items:center;gap:8px;">
         <span id="real-badge-conn" class="pill red">未连接</span>
         <span id="real-badge-ctrl" class="pill">--</span>
-        <span id="real-badge-res" class="pill">--</span>
       </span>
       <span id="hdr-params-badges" class="hidden" style="display:flex;align-items:center;gap:8px;">
         <span class="pill">真机 & 仿真统一参数</span>
@@ -425,16 +432,10 @@
     <div id="real-video-card">
       <div id="real-video-bar">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <b>SC3336 实时摄像头画面</b>
+          <b>SC3336 实时画面</b>
           <span id="r-stream-stat" style="color:var(--muted)">等待连接...</span>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;font-family:ui-monospace,monospace;">
-          <span>目标: <b id="r-vis-state" style="color:var(--muted)">--</b></span>
-          <span>检测质量: <b id="r-vis-qual" style="color:var(--muted)">--</b></span>
-          <span>测距: <b id="r-vis-range">--</b></span>
-          <span>灯条: <b id="r-vis-lpx">--</b></span>
-          <span>UV: <b id="r-vis-uv">--</b></span>
-        </div>
+        <div style="font-family:ui-monospace,monospace;color:var(--accent);" id="r-video-meta">--</div>
       </div>
       <div id="real-video-stage">
         <img id="real-video" class="hidden" alt="Real Drone Live Camera" />
@@ -445,21 +446,27 @@
       </div>
     </div>
 
-    <div class="section">
-      <h3><span>飞控与视觉遥测</span><span id="r-tel-fps" style="color:var(--accent)">--</span></h3>
-      <div class="kv-grid">
-        <div class="kv"><span>控制状态</span><span id="rt-ctrl">--</span></div>
-        <div class="kv"><span>解锁 / 接管</span><span id="rt-arm">--</span></div>
-        <div class="kv"><span>姿态 R/P/Y</span><span id="rt-att">--</span></div>
-        <div class="kv"><span>电池电压</span><span id="rt-bat">--</span></div>
-        <div class="kv"><span>发送 RC R/P/T/Y</span><span id="rt-rc">--</span></div>
-        <div class="kv"><span>命中 / 助跑 / k_hat</span><span id="rt-ap">--</span></div>
-        <div class="kv"><span>MTF02P 高度/质量</span><span id="rt-mtf">--</span></div>
-        <div class="kv"><span>高度 / 目标 / Vz</span><span id="rt-hold">--</span></div>
-        <div class="kv"><span>状态原因</span><span id="rt-hreason">--</span></div>
-        <div class="kv"><span>MSP TX / ACK / ERR</span><span id="rt-msp">--</span></div>
-        <div class="kv"><span>视觉检测质量</span><span id="rt-vqual">--</span></div>
-        <div class="kv"><span>定位抖动 / 对比度</span><span id="rt-vfeat">--</span></div>
+    <div class="real-info-grid">
+      <div class="section">
+        <h3><span>视觉检测</span><span id="r-det-color" style="color:var(--muted)">--</span></h3>
+        <div class="kv-list">
+          <div class="kv"><span>装甲板</span><span id="r-det-armor">--</span></div>
+          <div class="kv"><span>目标测距</span><span id="r-det-range">--</span></div>
+          <div class="kv"><span>检测质量</span><span id="r-det-qual">--</span></div>
+          <div class="kv"><span>绿灯引导</span><span id="r-det-green">--</span></div>
+          <div class="kv"><span>中心偏移 UV</span><span id="r-det-uv">--</span></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3><span>系统传感器</span><span id="r-sys-state" style="color:var(--accent)">--</span></h3>
+        <div class="kv-list">
+          <div class="kv"><span>飞控状态</span><span id="rt-arm">--</span></div>
+          <div class="kv"><span>电池电压</span><span id="rt-bat">--</span></div>
+          <div class="kv"><span>姿态 R/P/Y</span><span id="rt-att">--</span></div>
+          <div class="kv"><span>ToF / 光流</span><span id="rt-mtf">--</span></div>
+          <div class="kv"><span>命中 / 备注</span><span id="rt-ap">--</span></div>
+        </div>
       </div>
     </div>
 
@@ -2259,9 +2266,11 @@ async function pollRealStatus(once = false) {
       const stale = !s.running || (s.age_s !== null && s.age_s > 1.5);
       document.getElementById("real-video").style.opacity = stale ? "0.45" : "1";
       const errBrief = s.error ? String(s.error).split("\n")[0].slice(0, 96) : "";
+      const resTxt = s.width ? `${s.width}×${s.height}` : "";
+      const rotTxt = s.display_rotation_deg ? ` · 旋转${s.display_rotation_deg}°` : "";
       setText("r-stream-stat", conn
-        ? `${stale ? "STALE | " : ""}帧 #${s.frames} | 延迟 ${s.age_s ?? "--"}s | 旋转 ${s.display_rotation_deg}°${errBrief ? " | " + errBrief : ""}`
-        : (errBrief || "未连接"));
+        ? `${stale ? "画面超时" : (resTxt || "已连接")}${rotTxt}${errBrief ? " · " + errBrief : ""}`
+        : (errBrief || "等待连接..."));
       if (!realStreamAttached) {
         const ph = document.getElementById("real-video-placeholder");
         if (conn && !s.running) {
@@ -2274,7 +2283,6 @@ async function pollRealStatus(once = false) {
             `<div>请在右侧确认 RV1103 板端 IP 后点击「连接真机」</div>`);
         }
       }
-      setText("real-badge-res", s.width ? `${s.width}×${s.height}` : "--");
 
       const bs = st.board_status || {};
       const supEl = document.getElementById("r-sup-badge");
@@ -2285,29 +2293,63 @@ async function pollRealStatus(once = false) {
       const d = s.debug || {};
       const ctrlState = d.control_state || (bs.fields && bs.fields.control_state) || "--";
       setText("real-badge-ctrl", ctrlState);
+      setText("r-sys-state", ctrlState);
+      setText("r-video-meta", d.fps
+        ? `${d.fps.toFixed(1)} FPS · ${(d.capture_age_ms || 0).toFixed(0)}ms`
+        : "--");
 
-      // Target HUD + Range Verification
+      // Vision detection card (outside video)
+      const rp = (st.board_config && st.board_config.runtime_params) || {};
+      const tc = rp.target_color;
+      const colEl = document.getElementById("r-det-color");
+      if (tc === "blue") {
+        setText(colEl, "目标: 蓝装甲");
+        colEl.style.color = "#38bdf8";
+      } else if (tc === "red") {
+        setText(colEl, "目标: 红装甲");
+        colEl.style.color = "#f87171";
+      } else {
+        setText(colEl, "--");
+        colEl.style.color = "#8ca0b8";
+      }
+
       const valid = !!m.valid;
-      const vsEl = document.getElementById("r-vis-state");
-      setText(vsEl, valid ? (m.lamp_pair ? "LAMP_PAIR" : (m.point_only ? "POINT_ONLY" : "BLOB")) : "NO_TARGET");
-      vsEl.style.color = valid ? "#22c55e" : "#8ca0b8";
+      const armorEl = document.getElementById("r-det-armor");
+      setText(armorEl, !conn ? "--" : (valid ? (m.lamp_pair ? "灯条对锁定" : (m.point_only ? "远距点目标" : "色块锁定")) : "未检测"));
+      armorEl.style.color = !conn ? "#8ca0b8" : (valid ? "#22c55e" : "#8ca0b8");
+
+      const rng = d.geometry_valid && d.range_m ? d.range_m : null;
+      setText("r-det-range", rng !== null ? `${rng.toFixed(2)} m${m.point_only ? " (粗)" : ""}` : "--");
 
       const dq = s.detection_quality || null;
-      const vqEl = document.getElementById("r-vis-qual");
+      const vqEl = document.getElementById("r-det-qual");
       const vqColors = { excellent: "#22c55e", good: "#f59e0b", weak: "#ef4444", none: "#8ca0b8" };
       if (dq) {
-        setText(vqEl, dq.score > 0 ? `${dq.score} ${dq.label}` : dq.label);
+        setText(vqEl, dq.score > 0 ? `${dq.score} · ${dq.label}` : dq.label);
         vqEl.style.color = vqColors[dq.level] || "#8ca0b8";
       } else {
         setText(vqEl, "--");
         vqEl.style.color = "#8ca0b8";
       }
 
-      setText("r-vis-lpx", m.lamp_length ? m.lamp_length.toFixed(1) + " px" : "--");
-      const rng = d.geometry_valid && d.range_m ? d.range_m : null;
-      setText("r-vis-range", rng !== null ? rng.toFixed(3) + " m" : "--");
-      setText("r-vis-uv", (valid && d.uv) ? `${d.uv[0].toFixed(3)}, ${d.uv[1].toFixed(3)}` : "--");
+      const grn = Array.isArray(d.grn) ? d.grn : null;
+      const grnEl = document.getElementById("r-det-green");
+      if (!conn || !grn) {
+        setText(grnEl, "--");
+        grnEl.style.color = "#8ca0b8";
+      } else if (grn[0]) {
+        setText(grnEl, `已识别 (${Math.round(grn[1])}, ${Math.round(grn[2])})`);
+        grnEl.style.color = "#22c55e";
+      } else {
+        setText(grnEl, "未检测");
+        grnEl.style.color = "#8ca0b8";
+      }
 
+      setText("r-det-uv", (valid && d.uv)
+        ? `${d.uv[0] >= 0 ? "+" : ""}${d.uv[0].toFixed(3)}, ${d.uv[1] >= 0 ? "+" : ""}${d.uv[1].toFixed(3)}`
+        : "--");
+
+      // Range calibration check inside collapsed module-tests panel
       const gtCm = parseFloat(document.getElementById("rng-gt-cm").value);
       const errOut = document.getElementById("rng-err-out");
       if (rng !== null && gtCm > 0) {
@@ -2321,40 +2363,49 @@ async function pollRealStatus(once = false) {
         errOut.style.color = "#8ca0b8";
       }
 
-      // Telemetry Grid (fall back to high-rate flow/IMU stream in Shadow mode when DEBUG1 is absent)
+      // System & sensor card (fall back to high-rate flow/IMU stream in Shadow mode when DEBUG1 is absent)
       const flv = (st.flow_calib && st.flow_calib.live) ? st.flow_calib.live : null;
-      setText("r-tel-fps", d.fps ? `${d.fps.toFixed(1)} FPS (age ${(d.capture_age_ms || 0).toFixed(1)}ms)` : "--");
-      setText("rt-ctrl", ctrlState);
-      setText("rt-arm", d.armed !== undefined ? `ARM=${d.armed} OVR=${d.override} FS=${d.failsafe}` : "--");
+      const armEl = document.getElementById("rt-arm");
+      if (d.armed !== undefined) {
+        const parts = [d.armed ? "已解锁" : "未解锁", d.override ? "接管中" : "手动"];
+        if (d.failsafe) parts.push("失控保护");
+        setText(armEl, parts.join(" · "));
+        armEl.style.color = d.failsafe ? "#ef4444" : (d.armed && d.override ? "#22c55e" : (d.armed ? "#f59e0b" : "#cbd5e1"));
+      } else {
+        setText(armEl, "--");
+        armEl.style.color = "#8ca0b8";
+      }
+
+      const batEl = document.getElementById("rt-bat");
+      if (d.battery !== undefined && d.battery > 0.1) {
+        setText(batEl, d.battery.toFixed(2) + " V");
+        batEl.style.color = d.battery < 3.2 ? "#ef4444" : (d.battery < 3.6 ? "#f59e0b" : "#22c55e");
+      } else {
+        setText(batEl, "--");
+        batEl.style.color = "#8ca0b8";
+      }
+
       setText("rt-att", d.att
         ? d.att.map(x => x.toFixed(1)).join(" / ") + "°"
         : (flv && flv.samples > 0 ? `${flv.roll_deg.toFixed(1)} / ${flv.pitch_deg.toFixed(1)} / ${flv.yaw_deg.toFixed(1)}°` : "--"));
-      setText("rt-bat", d.battery !== undefined ? d.battery.toFixed(2) + " V" : "--");
-      setText("rt-rc", d.sent_rc ? d.sent_rc.join("/") : "--");
-      setText("rt-ap", d.ap_hits !== undefined ? `${d.ap_hits}次 / ${(d.ap_dso || 0).toFixed(2)}m / ${(d.ap_khat || 0).toFixed(2)}` : "--");
-      setText("rt-mtf", d.mtf_distance_m !== undefined
-        ? `${d.mtf_distance_m.toFixed(2)}m (q=${d.mtf_quality ?? 0})`
-        : (flv && flv.samples > 0 ? `${(flv.distance_mm / 1000).toFixed(2)}m (q=${flv.flow_quality ?? 0})` : "--"));
-      setText("rt-hold", d.ap_z ? `${d.ap_z[1].toFixed(2)}/${d.ap_z[0].toFixed(2)}m (${d.ap_z[2].toFixed(2)}m/s)` : "--");
-      setText("rt-hreason", d.reason || "--");
-      setText("rt-msp", d.rc_tx_count !== undefined ? `${d.rc_tx_count} / ${d.rc_ack_count} / ${d.rc_tx_errors}` : "--");
-      const rtVqualEl = document.getElementById("rt-vqual");
-      if (dq) {
-        const srcTag = dq.source === "onboard" ? "板端" : "抽帧";
-        if (dq.level === "none") {
-          setText(rtVqualEl, `无目标 (${srcTag})`);
-          rtVqualEl.style.color = vqColors.none;
-          setText("rt-vfeat", "--");
-        } else {
-          setText(rtVqualEl, `${dq.score}/100 (${dq.label}) | 连检 ${dq.streak}帧 | 闪烁 ${dq.flicker_drops}次 [${srcTag}]`);
-          rtVqualEl.style.color = vqColors[dq.level] || "#8ca0b8";
-          setText("rt-vfeat", `抖动 ${dq.pos_jitter_px.toFixed(1)}px / 灯条±${dq.len_jitter_px.toFixed(1)}px | C=${dq.contrast.toFixed(1)}`);
-        }
+
+      const mtfEl = document.getElementById("rt-mtf");
+      if (d.mtf_open === 0) {
+        setText(mtfEl, "未连接");
+        mtfEl.style.color = "#ef4444";
+      } else if (d.mtf_distance_m !== undefined) {
+        setText(mtfEl, `${d.mtf_distance_m.toFixed(2)} m · q=${d.mtf_quality ?? 0}`);
+        mtfEl.style.color = (d.mtf_quality ?? 0) >= 50 ? "#cbd5e1" : "#f59e0b";
+      } else if (flv && flv.samples > 0) {
+        setText(mtfEl, `${(flv.distance_mm / 1000).toFixed(2)} m · q=${flv.flow_quality ?? 0}`);
+        mtfEl.style.color = "#cbd5e1";
       } else {
-        setText(rtVqualEl, "--");
-        rtVqualEl.style.color = "";
-        setText("rt-vfeat", "--");
+        setText(mtfEl, "--");
+        mtfEl.style.color = "#8ca0b8";
       }
+
+      const reasonTxt = (d.reason && d.reason !== "none") ? ` · ${d.reason}` : "";
+      setText("rt-ap", d.ap_hits !== undefined ? `${d.ap_hits} 次${reasonTxt}` : (reasonTxt ? d.reason : "--"));
 
       // Logs
       const logs = st.logs || [];

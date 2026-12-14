@@ -342,16 +342,6 @@ def render_chessboard_overlay_jpeg(
             draw_corners[:, 0, 0] = (w - 1) - draw_corners[:, 0, 0]
             draw_corners[:, 0, 1] = (h - 1) - draw_corners[:, 0, 1]
         cv2.drawChessboardCorners(bgr, (int(cols), int(rows)), draw_corners, True)
-        tag = f"CHESSBOARD {cols}x{rows} OK"
-        bg_col = (22, 128, 52)
-    else:
-        tag = f"CHESSBOARD {cols}x{rows} ..."
-        bg_col = (15, 95, 160)
-
-    (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-    x0 = max(6, bgr.shape[1] - tw - 18)
-    cv2.rectangle(bgr, (x0, 6), (bgr.shape[1] - 6, th + 18), bg_col, -1)
-    cv2.putText(bgr, tag, (x0 + 6, th + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
 
     enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
     return (buf.tobytes() if enc_ok else base_jpeg), (corners if ok else None)
@@ -1576,7 +1566,7 @@ class RealDroneManager:
                         raise OSError("摄像头帧数据不完整")
                     with state.condition:
                         meta["display_rotation_deg"] = state.display_rotation_deg
-                    jpeg = make_jpeg(frame, meta)
+                    jpeg = make_jpeg(frame, meta, text_overlay=False)
                     with self._lock:
                         do_overlay = self.calib_overlay
                         cols, rows = self.calib_cols, self.calib_rows

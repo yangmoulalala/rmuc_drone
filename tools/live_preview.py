@@ -118,10 +118,10 @@ def read_exact(channel, size):
     return b"".join(chunks)
 
 
-def make_jpeg(frame, meta):
+def make_jpeg(frame, meta, text_overlay=False):
     width, height = meta.get("width", WIDTH), meta.get("height", HEIGHT)
     rgb = nv12_to_rgb(frame, width, height)
-    if meta.get('debug') and width == 320:
+    if text_overlay and meta.get('debug') and width == 320:
         # Transport a thumbnail, draw readable diagnostics at VGA on the PC.
         # /raw.nv12 and /frame.json still describe the true 320-pixel payload.
         rgb = rgb.repeat(2, axis=0).repeat(2, axis=1)
@@ -162,7 +162,7 @@ def make_jpeg(frame, meta):
                     a,b,c,d = meta["lamp_boxes"][k:k+4]
                     draw.rectangle(box(a,b,c,d),
                                    outline=(80,220,255),width=1)
-    # Green base guide beacon overlay (when emitted in DEBUG1 JSON)
+    # Green base guide beacon overlay (geometric box + crosshair only; no text by default)
     dbg_pre = meta.get('debug') or {}
     grn = dbg_pre.get('grn')
     if isinstance(grn, list) and len(grn) >= 8 and grn[0]:
@@ -171,57 +171,59 @@ def make_jpeg(frame, meta):
         draw.rectangle((gx0, gy0, gx1, gy1), outline=(40, 255, 110), width=2)
         draw.line((gcx - 8, gcy, gcx + 8, gcy), fill=(40, 255, 110), width=2)
         draw.line((gcx, gcy - 8, gcx, gcy + 8), fill=(40, 255, 110), width=2)
-        draw.text((gx0, max(2, gy0 - 14)), f"GREEN a={int(grn[3])}", fill=(80, 255, 130))
-    label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
-             f"area {meta['area']}  fill {meta['fill']:.2f}\n"
-             + (f"LED pair  {meta['lamp_length']:.1f}px  56mm reference"
-              if meta.get('lamp_pair') else 'Target centre only | coarse range'
-              if meta.get('point_only') else
-              f"yellow {meta['yellow']:.2f}  contrast {meta['contrast']:.1f}"))
-    if meta.get('board_quad') and meta.get('lamp_pair'):
-        q=meta['board_quad']
-        angle=math.degrees(math.atan2(q[3]-q[1],q[2]-q[0]))
-        angle=(angle+90)%180-90
-        label+=f"\nBoard outline (estimated)  angle {angle:.1f} deg"
-    draw.rectangle((5, 5, 255, 61 if meta.get('board_quad') else 48), fill=(0, 0, 0))
-    draw.multiline_text((9, 8), label, fill=(255, 255, 255), spacing=1)
-    debug = meta.get('debug')
-    if debug:
-        try:
-            font = ImageFont.truetype('DejaVuSansMono.ttf', 6 if width <= 320 else 12)
-        except OSError:
-            font = ImageFont.load_default()
-        control = debug.get('control_state', '--')
-        colour = ((70, 235, 140) if control in ('AP_STANDOFF_ALIGN', 'AP_COMMIT_STRIKE', 'AP_TERMINAL_BALLISTIC') else
-                  (255, 200, 60) if control in ('AP_PREFLIGHT_CALIB', 'AP_TAKEOFF_CLIMB', 'AP_TRANSIT_CORRIDOR',
-                                                'AP_LONG_RANGE_FUNNEL', 'AP_IMPACT_ARREST', 'AP_RETREAT_RESET') else (255, 110, 100))
-        uv, raw_uv = debug['uv'], debug['sensor_uv']
-        raw_xy = debug.get('sensor_xy', [meta['cx'], meta['cy']])
-        view_x, view_y = point(meta['cx'], meta['cy'])
-        position = (f"RAW xy {raw_xy[0]:.1f},{raw_xy[1]:.1f} | VIEW xy {view_x:.1f},{view_y:.1f}"
-                    if meta['valid'] else "RAW / VIEW xy unavailable")
-        ray = f"Policy uv {uv[0]:+.3f},{uv[1]:+.3f} | RAW uv {raw_uv[0]:+.3f},{raw_uv[1]:+.3f}" if meta['valid'] else 'Policy / RAW uv unavailable'
-        distance = f"{debug['range_m']:.3f}m" if debug['geometry_valid'] else '--'
-        if meta.get('point_only') and debug['geometry_valid']:
-            distance += ' (coarse width estimate)'
-        ap_z = debug.get('ap_z', [0.0, 0.0, 0.0])
-        lines = [
-            f"{debug['mode'].upper()} | {control} ({debug.get('reason', 'none')}) | ARM {debug['armed']} OVR {debug['override']} FS {debug['failsafe']}",
-            f"Target {meta['valid']} geom {debug['geometry_valid']} | hits {debug.get('ap_hits', 0)} | dso {debug.get('ap_dso', 0.0):.2f}m | k_hat {debug.get('ap_khat', 1.0):.2f}",
-            position + f" | sensor {debug['sensor_roll_deg']} view {rotation}deg",
-            ray + ' | range ' + distance,
-            'Sent R/P/T/Y   ' + ' / '.join(map(str, debug['sent_rc'])) + f" | {debug['battery']:.2f}V",
-            f"Att R/P/Y {debug['att'][0]:+.1f}/{debug['att'][1]:+.1f}/{debug['att'][2]:+.1f} | {debug['fps']:.1f} fps | age {debug['capture_age_ms']:.1f}ms",
-            f"MSP att/gyro {debug['attitude_age_ms']}/{debug['gyro_age_ms']}ms | TX {debug['rc_tx_count']} ACK {debug['rc_ack_count']} ERR {debug['rc_tx_errors']}",
-            f"MTF {debug.get('mtf_distance_m', 0.0):.2f}m q{debug.get('mtf_quality', 0)} | Z {ap_z[1]:.2f}/{ap_z[0]:.2f}m vz {ap_z[2]:+.2f} | snap #{debug.get('snapshot_count', 0)}",
-        ]
-        spacing = 9 if width <= 320 else 16
-        panel_height = len(lines)*spacing+8
-        top = max(70, height-panel_height)
-        panel = ImageDraw.Draw(image, 'RGBA')
-        panel.rectangle((0, top, width, height), fill=(0, 0, 0, 190))
-        for i, text in enumerate(lines):
-            panel.text((4, top+4+i*spacing), text, font=font, fill=(*colour, 255) if i == 0 else (240, 244, 248, 255))
+        if text_overlay:
+            draw.text((gx0, max(2, gy0 - 14)), f"GREEN a={int(grn[3])}", fill=(80, 255, 130))
+    if text_overlay:
+        label = (f"frame {meta['number']}  {'TARGET' if meta['valid'] else 'no target'}\n"
+                 f"area {meta['area']}  fill {meta['fill']:.2f}\n"
+                 + (f"LED pair  {meta['lamp_length']:.1f}px  56mm reference"
+                  if meta.get('lamp_pair') else 'Target centre only | coarse range'
+                  if meta.get('point_only') else
+                  f"yellow {meta['yellow']:.2f}  contrast {meta['contrast']:.1f}"))
+        if meta.get('board_quad') and meta.get('lamp_pair'):
+            q=meta['board_quad']
+            angle=math.degrees(math.atan2(q[3]-q[1],q[2]-q[0]))
+            angle=(angle+90)%180-90
+            label+=f"\nBoard outline (estimated)  angle {angle:.1f} deg"
+        draw.rectangle((5, 5, 255, 61 if meta.get('board_quad') else 48), fill=(0, 0, 0))
+        draw.multiline_text((9, 8), label, fill=(255, 255, 255), spacing=1)
+        debug = meta.get('debug')
+        if debug:
+            try:
+                font = ImageFont.truetype('DejaVuSansMono.ttf', 6 if width <= 320 else 12)
+            except OSError:
+                font = ImageFont.load_default()
+            control = debug.get('control_state', '--')
+            colour = ((70, 235, 140) if control in ('AP_STANDOFF_ALIGN', 'AP_COMMIT_STRIKE', 'AP_TERMINAL_BALLISTIC') else
+                      (255, 200, 60) if control in ('AP_PREFLIGHT_CALIB', 'AP_TAKEOFF_CLIMB', 'AP_TRANSIT_CORRIDOR',
+                                                    'AP_LONG_RANGE_FUNNEL', 'AP_IMPACT_ARREST', 'AP_RETREAT_RESET') else (255, 110, 100))
+            uv, raw_uv = debug['uv'], debug['sensor_uv']
+            raw_xy = debug.get('sensor_xy', [meta['cx'], meta['cy']])
+            view_x, view_y = point(meta['cx'], meta['cy'])
+            position = (f"RAW xy {raw_xy[0]:.1f},{raw_xy[1]:.1f} | VIEW xy {view_x:.1f},{view_y:.1f}"
+                        if meta['valid'] else "RAW / VIEW xy unavailable")
+            ray = f"Policy uv {uv[0]:+.3f},{uv[1]:+.3f} | RAW uv {raw_uv[0]:+.3f},{raw_uv[1]:+.3f}" if meta['valid'] else 'Policy / RAW uv unavailable'
+            distance = f"{debug['range_m']:.3f}m" if debug['geometry_valid'] else '--'
+            if meta.get('point_only') and debug['geometry_valid']:
+                distance += ' (coarse width estimate)'
+            ap_z = debug.get('ap_z', [0.0, 0.0, 0.0])
+            lines = [
+                f"{debug['mode'].upper()} | {control} ({debug.get('reason', 'none')}) | ARM {debug['armed']} OVR {debug['override']} FS {debug['failsafe']}",
+                f"Target {meta['valid']} geom {debug['geometry_valid']} | hits {debug.get('ap_hits', 0)} | dso {debug.get('ap_dso', 0.0):.2f}m | k_hat {debug.get('ap_khat', 1.0):.2f}",
+                position + f" | sensor {debug['sensor_roll_deg']} view {rotation}deg",
+                ray + ' | range ' + distance,
+                'Sent R/P/T/Y   ' + ' / '.join(map(str, debug['sent_rc'])) + f" | {debug['battery']:.2f}V",
+                f"Att R/P/Y {debug['att'][0]:+.1f}/{debug['att'][1]:+.1f}/{debug['att'][2]:+.1f} | {debug['fps']:.1f} fps | age {debug['capture_age_ms']:.1f}ms",
+                f"MSP att/gyro {debug['attitude_age_ms']}/{debug['gyro_age_ms']}ms | TX {debug['rc_tx_count']} ACK {debug['rc_ack_count']} ERR {debug['rc_tx_errors']}",
+                f"MTF {debug.get('mtf_distance_m', 0.0):.2f}m q{debug.get('mtf_quality', 0)} | Z {ap_z[1]:.2f}/{ap_z[0]:.2f}m vz {ap_z[2]:+.2f} | snap #{debug.get('snapshot_count', 0)}",
+            ]
+            spacing = 9 if width <= 320 else 16
+            panel_height = len(lines)*spacing+8
+            top = max(70, height-panel_height)
+            panel = ImageDraw.Draw(image, 'RGBA')
+            panel.rectangle((0, top, width, height), fill=(0, 0, 0, 190))
+            for i, text in enumerate(lines):
+                panel.text((4, top+4+i*spacing), text, font=font, fill=(*colour, 255) if i == 0 else (240, 244, 248, 255))
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=82, optimize=True)
     return output.getvalue()
