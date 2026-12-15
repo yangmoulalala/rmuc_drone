@@ -1,8 +1,8 @@
 diff --git a/src/main/fc/core.c b/src/main/fc/core.c
-index 390006d..32b6742 100644
+index 390006d..248d004 100644
 --- a/src/main/fc/core.c
 +++ b/src/main/fc/core.c
-@@ -158,7 +158,35 @@ int16_t magHold;
+@@ -158,7 +158,84 @@ int16_t magHold;
  static FAST_DATA_ZERO_INIT uint8_t pidUpdateCounter;
  
  static bool crashFlipModeActive = false;
@@ -10,6 +10,10 @@ index 390006d..32b6742 100644
 +static timeUs_t droneCompanionCmdUs = 0;
 +static timeUs_t droneCompanionDwellUs = 0;
 +static bool droneCompanionOwnedCrashFlip = false;
++static bool droneDirectActive = false;
++static timeUs_t droneDirectRxUs = 0;
++static float droneDirectThrottle = 1000.0f;
++static float droneDirectRatesDps[3] = {0.0f, 0.0f, 0.0f};
  static timeUs_t disarmAt;     // Time of automatic disarm when "Don't spin the motors when armed" is enabled and auto_disarm_delay is nonzero
 +
 +static bool droneCompanionInterlockActive(timeUs_t currentTimeUs)
@@ -24,7 +28,50 @@ index 390006d..32b6742 100644
 +    if (mode <= 2) {
 +        droneCompanionMode = mode;
 +        droneCompanionCmdUs = currentTimeUs;
++        if (mode != 0) {
++            droneDirectActive = false;
++        }
 +    }
++}
++
++void droneCompanionSetDirectCtrl(bool active, uint16_t throttlePermille,
++                                 const int16_t rateDeciDegS[3], timeUs_t currentTimeUs)
++{
++    if (!active || !rateDeciDegS) {
++        droneDirectActive = false;
++        return;
++    }
++    const uint16_t clampedThr = throttlePermille > 10000 ? 10000 : throttlePermille;
++    droneDirectThrottle = 1000.0f + 0.1f * (float)clampedThr;
++    for (int axis = 0; axis < 3; axis++) {
++        droneDirectRatesDps[axis] = constrainf((float)rateDeciDegS[axis] * 0.1f, -1000.0f, 1000.0f);
++    }
++    droneDirectRxUs = currentTimeUs;
++    droneDirectActive = true;
++}
++
++bool droneCompanionDirectActive(timeUs_t currentTimeUs)
++{
++    return ARMING_FLAG(ARMED) && IS_RC_MODE_ACTIVE(BOXARM) && IS_RC_MODE_ACTIVE(BOXMSPOVERRIDE) &&
++           !failsafeIsActive() && !crashFlipModeActive && droneCompanionMode == 0 &&
++           droneDirectActive && droneDirectRxUs != 0 &&
++           cmpTimeUs(currentTimeUs, droneDirectRxUs) < 100000;
++}
++
++bool droneCompanionGetDirectCtrl(timeUs_t currentTimeUs, float *throttleOut, float ratesDpsOut[3])
++{
++    if (!droneCompanionDirectActive(currentTimeUs)) {
++        return false;
++    }
++    if (throttleOut) {
++        *throttleOut = droneDirectThrottle;
++    }
++    if (ratesDpsOut) {
++        for (int axis = 0; axis < 3; axis++) {
++            ratesDpsOut[axis] = droneDirectRatesDps[axis];
++        }
++    }
++    return true;
 +}
 +
 +uint8_t droneCompanionStatusFlags(timeUs_t currentTimeUs)
@@ -33,12 +80,14 @@ index 390006d..32b6742 100644
 +    return (crashFlipModeActive ? 2 : 0) |
 +           ((ok && droneCompanionMode == 2) ? 4 : 0) |
 +           (ok ? 8 : 0) |
-+           (ARMING_FLAG(ARMED) ? 16 : 0);
++           (ARMING_FLAG(ARMED) ? 16 : 0) |
++           (droneCompanionDirectActive(currentTimeUs) ? 64 : 0) |
++           128;
 +}
  static int lastArmingDisabledReason = 0;
  static timeUs_t lastDisarmTimeUs;
  static int tryingToArm = ARMING_DELAYED_DISARMED;
-@@ -287,16 +315,31 @@ static bool accNeedsCalibration(void)
+@@ -287,16 +364,35 @@ static bool accNeedsCalibration(void)
  
  void updateArmingStatus(void)
  {
@@ -46,6 +95,10 @@ index 390006d..32b6742 100644
 +    const bool companionOk = droneCompanionInterlockActive(companionNowUs);
 +    if (!companionOk) {
 +        droneCompanionMode = 0;
++        droneDirectActive = false;
++    }
++    if (!ARMING_FLAG(ARMED)) {
++        droneDirectActive = false;
 +    }
  
      if (ARMING_FLAG(ARMED)) {
@@ -73,7 +126,7 @@ index 390006d..32b6742 100644
              // we are in manual re-arm mode:  block arming until manual re-arm:
              setArmingDisabled(ARMING_DISABLED_CRASHFLIP); // block tryArm() until user disarms manually
              clearWasLastDisarmUserRequested();
-@@ -386,12 +429,35 @@ if (crashFlipModeActive) {
+@@ -386,12 +482,35 @@ if (crashFlipModeActive) {
              unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
          }
  
@@ -110,7 +163,7 @@ index 390006d..32b6742 100644
  #if defined(USE_LATE_TASK_STATISTICS)
          if ((getCpuPercentageLate() > schedulerConfig()->cpuLatePercentageLimit)) {
              setArmingDisabled(ARMING_DISABLED_LOAD);
-@@ -481,10 +547,35 @@ if (crashFlipModeActive) {
+@@ -481,10 +600,35 @@ if (crashFlipModeActive) {
                   && !flight3DConfig()->switched_mode3d
                   && !(getArmingDisableFlags() & ~(ARMING_DISABLED_ARM_SWITCH | ARMING_DISABLED_THROTTLE));
  
@@ -146,7 +199,7 @@ index 390006d..32b6742 100644
                  && IS_RC_MODE_ACTIVE(BOXARM)) {
                  setArmingDisabled(ARMING_DISABLED_ARM_SWITCH);
              } else if (!IS_RC_MODE_ACTIVE(BOXARM)) {
-@@ -569,6 +660,15 @@ void tryArm(void)
+@@ -569,6 +713,15 @@ void tryArm(void)
      updateArmingStatus();
      // set or clear armingDisabled flags, while arming is requested, whether armed or disarmed,
  
@@ -162,7 +215,7 @@ index 390006d..32b6742 100644
  
      if (!isArmingDisabled()) {
          if (ARMING_FLAG(ARMED)) {
-@@ -605,7 +705,9 @@ if (isMotorProtocolDshot()) {
+@@ -605,7 +758,9 @@ if (isMotorProtocolDshot()) {
      }
      #endif
  
@@ -173,21 +226,69 @@ index 390006d..32b6742 100644
      setMotorSpinDirection(crashFlipModeActive ? DSHOT_CMD_SPIN_DIRECTION_REVERSED : DSHOT_CMD_SPIN_DIRECTION_NORMAL);
  }
  #endif // USE_DSHOT
+@@ -839,8 +994,14 @@ bool processRx(timeUs_t currentTimeUs)
+         failsafeStartMonitoring();
+     }
+ 
+-    const bool throttleActive = calculateThrottleStatus() != THROTTLE_LOW;
+-    const uint8_t throttlePercent = calculateThrottlePercentAbs();
++    float directThr = 1000.0f;
++    const bool directActive = droneCompanionGetDirectCtrl(currentTimeUs, &directThr, NULL);
++    const bool throttleActive = directActive
++        ? (directThr > rxConfig()->mincheck)
++        : (calculateThrottleStatus() != THROTTLE_LOW);
++    const uint8_t throttlePercent = directActive
++        ? (uint8_t)constrain((int)lrintf((directThr - 1000.0f) * 0.1f), 0, 100)
++        : calculateThrottlePercentAbs();
+     const bool launchControlActive = isLaunchControlActive();
+     static bool isAirmodeActive;
+ 
 diff --git a/src/main/fc/core.h b/src/main/fc/core.h
-index 63d6624..35fb8ef 100644
+index 63d6624..8b27ba1 100644
 --- a/src/main/fc/core.h
 +++ b/src/main/fc/core.h
-@@ -88,6 +88,8 @@ void taskFiltering(timeUs_t currentTimeUs);
+@@ -88,6 +88,12 @@ void taskFiltering(timeUs_t currentTimeUs);
  void taskMainPidLoop(timeUs_t currentTimeUs);
  
  bool isCrashFlipModeActive(void);
 +void droneCompanionSetMode(uint8_t mode, timeUs_t currentTimeUs);
 +uint8_t droneCompanionStatusFlags(timeUs_t currentTimeUs);
++void droneCompanionSetDirectCtrl(bool active, uint16_t throttlePermille,
++                                 const int16_t rateDeciDegS[3], timeUs_t currentTimeUs);
++bool droneCompanionDirectActive(timeUs_t currentTimeUs);
++bool droneCompanionGetDirectCtrl(timeUs_t currentTimeUs, float *throttleOut, float ratesDpsOut[3]);
  int8_t calculateThrottlePercent(void);
  uint8_t calculateThrottlePercentAbs(void);
  bool areSticksActive(uint8_t stickPercentLimit);
+diff --git a/src/main/fc/rc.c b/src/main/fc/rc.c
+index c70129b..f9b069a 100644
+--- a/src/main/fc/rc.c
++++ b/src/main/fc/rc.c
+@@ -700,6 +700,22 @@ FAST_CODE void processRcCommand(void)
+     processRcSmoothingFilter();
+ #endif
+ 
++    {
++        float directThrottle;
++        float directRatesDps[3];
++        if (droneCompanionGetDirectCtrl(micros(), &directThrottle, directRatesDps)) {
++            rcCommand[THROTTLE] = directThrottle;
++            for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
++                rawSetpoint[axis] = directRatesDps[axis];
++                setpointRate[axis] = directRatesDps[axis];
++#ifdef USE_FEEDFORWARD
++                feedforwardRaw[axis] = 0.0f;
++                feedforwardSmoothed[axis] = 0.0f;
++#endif
++            }
++        }
++    }
++
+     isRxDataNew = false;
+ }
+ 
 diff --git a/src/main/fc/tasks.c b/src/main/fc/tasks.c
-index dfc46d3..5a0d960 100644
+index dfc46d3..66bacad 100644
 --- a/src/main/fc/tasks.c
 +++ b/src/main/fc/tasks.c
 @@ -521,7 +521,7 @@ void tasksInit(void)
@@ -195,7 +296,7 @@ index dfc46d3..5a0d960 100644
  
      setTaskEnabled(TASK_SERIAL, true);
 -    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(serialConfig()->serial_update_rate_hz));
-+    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(MAX(500, serialConfig()->serial_update_rate_hz)));
++    rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(MAX(1000, serialConfig()->serial_update_rate_hz)));
  
      const bool useBatteryVoltage = batteryConfig()->voltageMeterSource != VOLTAGE_METER_NONE;
      setTaskEnabled(TASK_BATTERY_VOLTAGE, useBatteryVoltage);
@@ -312,12 +413,41 @@ index 337babc..d440346 100644
  
  void imuInit(void);
  
+diff --git a/src/main/flight/pid.c b/src/main/flight/pid.c
+index 7b430fd..957ed10 100644
+--- a/src/main/flight/pid.c
++++ b/src/main/flight/pid.c
+@@ -1096,6 +1096,10 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
+         levelModeStartTimeUs = 0;
+     }
+ 
++    if (droneCompanionDirectActive(currentTimeUs)) {
++        levelMode = LEVEL_MODE_OFF;
++    }
++
+     prevExternalAngleRequest = isExternalAngleModeRequest;
+ #else
+     UNUSED(pidProfile);
+diff --git a/src/main/io/serial.c b/src/main/io/serial.c
+index 8b6df37..1599685 100644
+--- a/src/main/io/serial.c
++++ b/src/main/io/serial.c
+@@ -304,6 +304,9 @@ void pgResetFn_serialConfig(serialConfig_t *serialConfig)
+     serialPortConfig_t *uart2Config = serialFindPortConfigurationMutable(MSP_UART);
+     if (uart2Config) {
+         uart2Config->functionMask = FUNCTION_MSP;
++#ifdef MSP_UART_BAUDRATE
++        uart2Config->msp_baudrateIndex = MSP_UART_BAUDRATE;
++#endif
+     }
+ #endif
+ 
 diff --git a/src/main/msp/drone_state_snapshot.h b/src/main/msp/drone_state_snapshot.h
 new file mode 100644
-index 0000000..c3b6a3c
+index 0000000..1a1e864
 --- /dev/null
 +++ b/src/main/msp/drone_state_snapshot.h
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,99 @@
 +/* Private RV1103 companion protocol. See docs/development/drone-state-snapshot.md. */
 +#pragma once
 +
@@ -325,8 +455,10 @@ index 0000000..c3b6a3c
 +
 +#define DRONE_STATE_SNAPSHOT_VERSION 2
 +#define DRONE_STATE_SNAPSHOT_SIZE 36
-+#define DRONE_MISSION_STATE_VERSION 1
-+#define DRONE_MISSION_STATE_SIZE 18
++#define DRONE_MISSION_STATE_VERSION 2
++#define DRONE_MISSION_STATE_SIZE 24
++#define DRONE_DIRECT_CTRL_VERSION 1
++#define DRONE_DIRECT_CTRL_SIZE 12
 +
 +#ifndef DRONE_FC_MODE_DEFINED
 +#define DRONE_FC_MODE_DEFINED
@@ -354,6 +486,8 @@ index 0000000..c3b6a3c
 +    uint16_t forwardDecelPeakMillig;
 +    uint16_t jerkPeakDeciGs;
 +    uint32_t timeUs;
++    int32_t baroAltCm;
++    int16_t baroVarioCmS;
 +} droneMissionState_t;
 +
 +/* Explicit serialization avoids native struct padding and ABI differences. */
@@ -384,9 +518,37 @@ index 0000000..c3b6a3c
 +    sbufWriteU16(dst, state->forwardDecelPeakMillig);
 +    sbufWriteU16(dst, state->jerkPeakDeciGs);
 +    sbufWriteU32(dst, state->timeUs);
++    sbufWriteU32(dst, (uint32_t)state->baroAltCm);
++    sbufWriteU16(dst, (uint16_t)state->baroVarioCmS);
++}
++
++typedef struct {
++    uint8_t version;
++    uint8_t flags;
++    uint16_t throttlePermille; /* 0..10000 -> 1000.0..2000.0 float throttle */
++    int16_t rateDeciDegS[3];   /* [roll, pitch, yaw] in 0.1 deg/s (BF body-rate sign) */
++    uint16_t seq;
++} droneDirectCtrl_t;
++
++static inline bool droneDirectCtrlRead(sbuf_t *src, droneDirectCtrl_t *out)
++{
++    if (!src || !out || sbufBytesRemaining(src) != DRONE_DIRECT_CTRL_SIZE) {
++        return false;
++    }
++    out->version = sbufReadU8(src);
++    if (out->version != DRONE_DIRECT_CTRL_VERSION) {
++        return false;
++    }
++    out->flags = sbufReadU8(src);
++    out->throttlePermille = sbufReadU16(src);
++    for (int axis = 0; axis < 3; axis++) {
++        out->rateDeciDegS[axis] = (int16_t)sbufReadU16(src);
++    }
++    out->seq = sbufReadU16(src);
++    return true;
 +}
 diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
-index 61d49bf..774d1f4 100644
+index 61d49bf..36c479f 100644
 --- a/src/main/msp/msp.c
 +++ b/src/main/msp/msp.c
 @@ -110,6 +110,7 @@
@@ -397,7 +559,7 @@ index 61d49bf..774d1f4 100644
  #include "msp/msp_protocol_v2_betaflight.h"
  #include "msp/msp_protocol_v2_common.h"
  #include "msp/msp_serial.h"
-@@ -4813,7 +4814,44 @@ RAM_CODE mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *c
+@@ -4813,7 +4814,63 @@ RAM_CODE mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *c
      // initialize reply by default
      reply->cmd = cmd->cmd;
  
@@ -436,9 +598,28 @@ index 61d49bf..774d1f4 100644
 +                                                      &ms.impactPeakMillig,
 +                                                      &ms.forwardDecelPeakMillig,
 +                                                      &ms.jerkPeakDeciGs);
-+        ms.flags = (accOk ? 1 : 0) | droneCompanionStatusFlags(now);
++        bool baroOk = false;
++#ifdef USE_BARO
++        if (sensors(SENSOR_BARO) && baroIsCalibrated()) {
++            baroOk = true;
++            ms.baroAltCm = getEstimatedAltitudeCm();
++#ifdef USE_VARIO
++            ms.baroVarioCmS = getEstimatedVario();
++#endif
++        }
++#endif
++        ms.flags = (accOk ? 1 : 0) | droneCompanionStatusFlags(now) | (baroOk ? 32 : 0);
 +        droneMissionStateWrite(dst, &ms);
 +        ret = MSP_RESULT_ACK;
++    } else if (cmdMSP == 0x2F32) {
++        droneDirectCtrl_t dc;
++        if (!droneDirectCtrlRead(src, &dc)) {
++            reply->result = MSP_RESULT_ERROR;
++            return MSP_RESULT_ERROR;
++        }
++        droneCompanionSetDirectCtrl((dc.flags & 1) != 0, dc.throttlePermille, dc.rateDeciDegS, micros());
++        reply->result = MSP_RESULT_NO_REPLY;
++        return MSP_RESULT_NO_REPLY;
 +    } else if (mspCommonProcessOutCommand(srcDesc, cmdMSP, dst, mspPostProcessFn)) {
          ret = MSP_RESULT_ACK;
      } else if (mspProcessOutCommand(srcDesc, cmdMSP, dst)) {

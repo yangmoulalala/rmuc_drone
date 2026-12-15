@@ -51,3 +51,14 @@ make -C onboard all test arm
 机载端适配API 1.48、状态扩展、`throttle_hover`参数和本版角速度映射，并支持`0x2F30`快照v2与`0x2F31`任务遥测。接管为AUX2，主四通道掩码15、`msp_override_failsafe=OFF`。
 
 当前源码`work/betaflight-2026.6.2/`保留，供编码器/快照回归与重建使用。刷写时可分段写入`0x08000000`与`0x08006000`以避开`0x08004000..0x08006000` EEPROM配置区。
+
+## V2 飞控：LYIF722DUAL（STM32F722 + ICM42688P + DPS310）
+
+V2 硬件使用 `LYIF722DUAL`（`manufacturer_id: LYI`，STM32F722 512 KiB Flash）。在无官方源码的情况下，通过实机 CLI `dump all` 与原厂 `betaflight_2026.6.1_STM32F722_LYIF722D.hex` 的 `pgRegistry` 反汇编还原完整板级配置（`board-lyif722dual-2026.6.2.patch`），并与原厂二进制逐指令校验 `pgResetFn_gyroDeviceConfig`（`GYRO_1_ALIGN=CW270_DEG`、`GYRO_2_ALIGN=CW0_DEG`）、状态 LED 与蜂鸣器极性一致。
+
+- `companion-2026.6.2.patch` 同步扩展两项伴随协议：
+  - **`0x2F31` v2（24 字节）**：在保留前 18 字节（高频加速度/撞击峰值/互锁状态）的基础上，追加 `baroAltCm (int32)`、`baroVarioCmS (int16)` 与 `0x20` (`BARO_VALID`)、`0x40` (`DIRECT_ACTIVE`)、`0x80` (`DIRECT_SUPPORTED`) 标志；机载 `onboard/msp.c` 同时兼容 v1/v2 与标准 `MSP_ALTITUDE (109)`。
+  - **`0x2F32` 原生直驱角速率+推力帧（12 字节，`MSP_RESULT_NO_REPLY`，2 Mbps 下仅 105 µs）**：在 `ARMED && BOXARM && BOXMSPOVERRIDE && !failsafe && !crashFlip` 且 100 ms 新鲜窗口内，直接写入 `rcCommand[THROTTLE]`（`0..10000` 对应 `1000.0..2000.0` 浮点油门）与 `setpointRate[0..2]`（`0.1 deg/s`），完全绕过 RC smoothing、死区/指数曲线与 `ANGLE` 模式（同时驱动 `processRx` 油门活跃与 Airmode 激活），`TASK_SERIAL` 最低提速至 `1000 Hz`。
+- 默认串口：`USART2` 为 MSP @ **`2000000` bps**（STM32F722 APB1 54 MHz 精确零误差分频 `BRR=27`，连接 RV1103 UART4），`UART4` 为 CRSF 接收机。
+- 重建脚本：`firmware/betaflight/build-lyif722dual-2026.6.2.sh`
+- 构建产物：`onboard/build/betaflight-2026.6.2/betaflight_2026.6.2_STM32F722_LYIF722DUAL.hex` 与 `.bin`（零警告，`AXIM_FLASH1` 占 79.16%）。
