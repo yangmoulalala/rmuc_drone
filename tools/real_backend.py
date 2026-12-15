@@ -54,8 +54,8 @@ DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
     "mission_profile": "local_floor",  # local_floor | same_side_pad1 | cross_arena_pad2 | cross_arena_20m
     "route_waypoints": "",      # optional "x1,y1,z1,tol1;x2,y2,z2,tol2" override
     "retreat_speed": 1.40,      # m/s
-    "low_battery": 2.80,        # V (1S under-load hover-equivalent cutoff)
-    "impact_g": 1.00,           # g
+    "low_battery": 6.80,        # V (V2 2S under-load hover-equivalent cutoff; V1 1S = 2.80 V)
+    "impact_g": 2.80,           # g (V2 2S default floor; online vibration tracker adapts automatically)
     "max_turtle": 3,            # 0..6
     "target_color": "red",      # "red" or "blue"
 }
@@ -66,7 +66,7 @@ _RUNTIME_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
     "strike_speed_m_s": (1.0, 3.2),
     "cruise_speed_m_s": (1.2, 3.5),
     "retreat_speed": (0.3, 2.2),
-    "low_battery": (2.4, 4.2),
+    "low_battery": (2.4, 8.8),
     "impact_g": (0.8, 8.0),
 }
 
@@ -1794,6 +1794,7 @@ class RealDroneManager:
         _, cfg_out, _ = self._exec_ctrl(
             "echo '---CAM_MODE---'; cat /oem/drone/camera_mode 2>/dev/null || echo raw10; "
             "echo '---RUNTIME_PARAMS---'; cat /oem/drone/runtime_params 2>/dev/null || true; "
+            "echo '---MODEL_1152---'; cat /oem/drone/camera_model_raw10_1152x320 2>/dev/null || true; "
             "echo '---MODEL_800---'; cat /oem/drone/camera_model_raw10_800x424 2>/dev/null || true; "
             "echo '---MODEL_NV12---'; cat /oem/drone/camera_model_nv12_800x424 2>/dev/null || true; "
             "echo '---MTF_CALIB---'; cat /oem/drone/mtf_calib 2>/dev/null || true"
@@ -1809,6 +1810,7 @@ class RealDroneManager:
 
         cam_mode = (sections.get("CAM_MODE", "raw10").strip() or "raw10")
         runtime_params = parse_runtime_params_file(sections.get("RUNTIME_PARAMS", ""))
+        model_raw10_1152 = sections.get("MODEL_1152", "").strip()
         model_raw10 = sections.get("MODEL_800", "").strip()
         model_nv12 = sections.get("MODEL_NV12", "").strip()
         mtf_calib = parse_mtf_calib_file(sections.get("MTF_CALIB", ""))
@@ -1816,6 +1818,7 @@ class RealDroneManager:
         board_config = {
             "camera_mode": cam_mode,
             "runtime_params": runtime_params,
+            "camera_model_raw10_1152x320": model_raw10_1152,
             "camera_model_raw10_800x424": model_raw10,
             "camera_model_nv12_800x424": model_nv12,
             "mtf_calib": mtf_calib,

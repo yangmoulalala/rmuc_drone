@@ -679,22 +679,17 @@
 
       <div class="params-cards">
         <div class="p-card">
-          <h3><span>飞行高度与航线</span><span class="pill green">高频常用</span></h3>
+          <h3><span>任务与目标</span><span class="pill green">赛前必看</span></h3>
           <div class="p-field">
             <div class="p-field-top">
-              <label for="u-aim-alt">撞击瞄准高度 (aim_altitude)</label>
-              <span class="unit">0 = 自动 | 0.30 ~ 3.00 m</span>
+              <label for="u-target-color">敌方目标灯条颜色 (target_color)</label>
+              <span class="unit">红方 / 蓝方</span>
             </div>
-            <input id="u-aim-alt" type="number" step="0.01" min="0" max="3.0" value="1.05" />
-            <div class="desc">基地装甲板中心瞄准高度（实飞推荐 <code>1.05 m</code>）；填 <code>0</code> 表示纯视觉估计高度。</div>
-          </div>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-tkf-alt">起飞爬升高度 (takeoff_altitude)</label>
-              <span class="unit">0.25 ~ 3.00 m</span>
-            </div>
-            <input id="u-tkf-alt" type="number" step="0.05" min="0.25" max="3.0" value="0.40" />
-            <div class="desc">离地初始爬升高度（相对起飞表面）。</div>
+            <select id="u-target-color">
+              <option value="red">红灯敌方基地（red，我方为蓝）</option>
+              <option value="blue">蓝灯敌方基地（blue，我方为红）</option>
+            </select>
+            <div class="desc">同步切换真机视觉检测颜色与 3D 仿真敌方阵营灯色。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
@@ -707,110 +702,56 @@
               <option value="cross_arena_pad2">跨场高台 Pad2 (cross_arena_pad2)</option>
               <option value="cross_arena_20m">跨场 20m 后场走廊 (cross_arena_20m)</option>
             </select>
+            <div class="desc">选择当前场地起飞模式与自主航线；近距平地测试保持 <code>local_floor</code>。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
-              <label for="u-waypoints">自定义航点 (x,y,z,tol;... 留空走默认)</label>
-              <button type="button" id="btn-mirror-wp" style="padding:2px 8px;font-size:11px;">红/蓝 Y 镜像</button>
+              <label for="u-aim-alt">撞击瞄准高度 (aim_altitude)</label>
+              <span class="unit">0 = 自动 | 0.30 ~ 3.00 m</span>
             </div>
-            <input id="u-waypoints" type="text" placeholder="例: 1.4,-1.55,1.12,0.7;10.5,-1.55,1.12,0.9;14.2,1.2,1.04,0.8" />
+            <input id="u-aim-alt" type="number" step="0.01" min="0" max="3.0" value="1.05" />
+            <div class="desc">基地装甲板中心瞄准高度（实飞推荐 <code>1.05 m</code>）；填 <code>0</code> 表示纯视觉估计。</div>
           </div>
         </div>
 
         <div class="p-card">
-          <h3><span>突击速度与撞击回收</span><span class="pill">打击控制</span></h3>
+          <h3><span>速度与电池保护</span><span class="pill">飞行控制</span></h3>
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-speed">撞击速度 (strike_speed_m_s)</label>
               <span class="unit">1.00 ~ 3.20 m/s</span>
             </div>
             <input id="u-speed" type="number" step="0.05" min="1.0" max="3.2" value="1.45" />
-            <div class="desc">目标撞击速度（室内试飞推荐 <code>1.45 m/s</code>）；飞控按实测电压与 <code>k_hat</code> 自动计算助跑距 <code>d_standoff</code>。</div>
+            <div class="desc">目标突击速度（室内试飞推荐 <code>1.45 m/s</code>）；助跑距 <code>d_standoff</code> 自动随电压计算。</div>
           </div>
           <div class="p-field">
             <div class="p-field-top">
-              <label for="u-cruise-speed">跨场走廊巡航速度 (cruise_speed_m_s)</label>
+              <label for="u-cruise-speed">跨场巡航速度 (cruise_speed_m_s)</label>
               <span class="unit">1.20 ~ 3.50 m/s</span>
             </div>
             <input id="u-cruise-speed" type="number" step="0.05" min="1.2" max="3.5" value="2.60" />
-            <div class="desc">Pad2 / 20 m 全自主跨场走廊段的巡航速度。</div>
+            <div class="desc">绿灯归航与跨场走廊段的巡航速度上限。</div>
           </div>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-ret-spd">撞后撤退速度 (retreat_speed)</label>
-              <span class="unit">0.30 ~ 2.20 m/s</span>
-            </div>
-            <input id="u-ret-spd" type="number" step="0.05" min="0.3" max="2.2" value="1.40" />
-          </div>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-impg">撞击判定前向减速度 (impact_g)</label>
-              <span class="unit">0.80 ~ 8.00 g</span>
-            </div>
-            <input id="u-impg" type="number" step="0.1" min="0.8" max="8.0" value="1.00" />
-            <div class="desc">1 kHz pre-LPF IMU 检测到大于该阈值的前向减速时判定撞击命中。</div>
-          </div>
-        </div>
-
-        <div class="p-card">
-          <h3><span>安全保护与翻身恢复</span><span class="pill amber">安全</span></h3>
           <div class="p-field">
             <div class="p-field-top">
               <label for="u-lowbat">低电自主降落电压 (low_battery)</label>
-              <span class="unit">2.40 ~ 4.20 V (1S 负载)</span>
+              <span class="unit">2.40 ~ 8.80 V</span>
             </div>
-            <input id="u-lowbat" type="number" step="0.05" min="2.4" max="4.2" value="2.80" />
-            <div class="desc">负载等效电压持续低于该值 2.5 s 触发自主降落；1S 550mAh 推荐 <code>2.80 V</code>。</div>
+            <input id="u-lowbat" type="number" step="0.05" min="2.4" max="8.8" value="6.80" />
+            <div class="desc">负载等效电压持续低于该值 2.5 s 触发自主降落；V2 2S 推荐 <code>6.80 V</code>（1S 为 <code>2.80 V</code>）。</div>
           </div>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-turtle">最大自动反乌龟次数 (max_turtle)</label>
-              <span class="unit">0 ~ 6 次 (0 = 禁用)</span>
-            </div>
-            <input id="u-turtle" type="number" step="1" min="0" max="6" value="3" />
-            <div class="desc">翻机着地静置后允许自动 CrashFlip 翻身的最大尝试次数。</div>
-          </div>
-        </div>
-
-        <div class="p-card">
-          <h3><span>视觉与采集配置</span><span class="pill">感知</span></h3>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-target-color">敌方目标灯条颜色 (target_color)</label>
-              <span class="unit">红方 / 蓝方</span>
-            </div>
-            <select id="u-target-color">
-              <option value="red">红灯敌方基地（red，我方为蓝）</option>
-              <option value="blue">蓝灯敌方基地（blue，我方为红）</option>
-            </select>
-            <div class="desc">同步切换机载视觉检测通道与 3D 仿真阵营灯色。</div>
-          </div>
-          <div class="p-field">
-            <div class="p-field-top">
-              <label for="u-cam-mode">真机相机采集模式</label>
-              <span class="unit">/oem/drone/camera_mode</span>
-            </div>
-            <select id="u-cam-mode">
-              <option value="raw10">raw10 (SC3336 800×424 @ 75fps，推荐)</option>
-              <option value="nv12">nv12 (/dev/video12)</option>
-            </select>
-          </div>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;">当前板端相机模型 (只读)：</div>
-          <div id="u-cur-model" class="mono-box">未连接真机 / 未读取</div>
         </div>
       </div>
 
       <div class="p-actions">
         <div class="p-sync-bar">
-          <span style="color:var(--muted)">同步选项：</span>
-          <label class="p-check" style="padding:0"><input id="u-sync-board" type="checkbox" checked /> 若真机已连接，保存时同步写入 <code>/oem/drone</code></label>
+          <label class="p-check" style="padding:0"><input id="u-sync-board" type="checkbox" checked /> 真机已连接时，保存后自动同步到 <code>/oem/drone</code> 并重启策略使其立即生效</label>
         </div>
         <div id="p-save-status" class="p-save-status">已加载当前配置</div>
         <div class="row" style="margin-bottom:0">
-          <button id="p-btn-save" class="primary" style="flex:1.4;padding:8px 14px;font-size:13px;">保存并应用（本地 + 仿真 / 真机）</button>
-          <button id="p-btn-save-restart" style="flex:1;padding:8px 14px;font-size:13px;">保存并重启真机策略</button>
-          <button id="p-btn-pull" style="padding:8px 12px;">从真机读取</button>
-          <button id="p-btn-reset" style="padding:8px 12px;">恢复默认</button>
+          <button id="p-btn-save" class="primary" style="flex:1.6;padding:8px 14px;font-size:13px;">保存并应用</button>
+          <button id="p-btn-pull" style="padding:8px 14px;">从真机读取</button>
+          <button id="p-btn-reset" style="padding:8px 14px;">恢复默认</button>
         </div>
       </div>
     </div>
@@ -1061,10 +1002,19 @@ const DEFAULT_RUNTIME_PARAMS = {
   mission_profile: "local_floor",
   route_waypoints: "",
   retreat_speed: 1.40,
-  low_battery: 2.80,
+  low_battery: 6.80,
   impact_g: 1.00,
   max_turtle: 3,
   target_color: "red",
+};
+
+let hiddenParamsCache = {
+  camera_mode: "raw10",
+  takeoff_altitude: DEFAULT_RUNTIME_PARAMS.takeoff_altitude,
+  route_waypoints: DEFAULT_RUNTIME_PARAMS.route_waypoints,
+  retreat_speed: DEFAULT_RUNTIME_PARAMS.retreat_speed,
+  impact_g: DEFAULT_RUNTIME_PARAMS.impact_g,
+  max_turtle: DEFAULT_RUNTIME_PARAMS.max_turtle,
 };
 
 function readUnifiedParamsForm() {
@@ -1074,59 +1024,43 @@ function readUnifiedParamsForm() {
     return Number.isFinite(v) ? v : fb;
   };
   return {
-    camera_mode: document.getElementById("u-cam-mode").value,
+    camera_mode: hiddenParamsCache.camera_mode || "raw10",
     runtime_params: {
-      takeoff_altitude: num("tkf-alt", DEFAULT_RUNTIME_PARAMS.takeoff_altitude),
+      takeoff_altitude: hiddenParamsCache.takeoff_altitude,
       aim_altitude: num("aim-alt", DEFAULT_RUNTIME_PARAMS.aim_altitude),
       strike_speed_m_s: num("speed", DEFAULT_RUNTIME_PARAMS.strike_speed_m_s),
       cruise_speed_m_s: num("cruise-speed", DEFAULT_RUNTIME_PARAMS.cruise_speed_m_s),
       mission_profile: (document.getElementById("u-mission-profile") || {}).value || DEFAULT_RUNTIME_PARAMS.mission_profile,
-      route_waypoints: ((document.getElementById("u-waypoints") || {}).value || "").trim(),
-      retreat_speed: num("ret-spd", DEFAULT_RUNTIME_PARAMS.retreat_speed),
+      route_waypoints: hiddenParamsCache.route_waypoints,
+      retreat_speed: hiddenParamsCache.retreat_speed,
       low_battery: num("lowbat", DEFAULT_RUNTIME_PARAMS.low_battery),
-      impact_g: num("impg", DEFAULT_RUNTIME_PARAMS.impact_g),
-      max_turtle: Math.round(num("turtle", DEFAULT_RUNTIME_PARAMS.max_turtle)),
-      target_color: document.getElementById("u-target-color").value || "red",
+      impact_g: hiddenParamsCache.impact_g,
+      max_turtle: hiddenParamsCache.max_turtle,
+      target_color: (document.getElementById("u-target-color") || {}).value || "red",
     },
   };
 }
 
 function writeUnifiedParamsForm(data) {
   if (!data) return;
-  if (data.camera_mode) document.getElementById("u-cam-mode").value = data.camera_mode;
+  if (data.camera_mode) hiddenParamsCache.camera_mode = data.camera_mode;
   const d = Object.assign({}, DEFAULT_RUNTIME_PARAMS, data.runtime_params || {});
-  document.getElementById("u-tkf-alt").value = d.takeoff_altitude;
-  document.getElementById("u-aim-alt").value = d.aim_altitude;
-  document.getElementById("u-speed").value = d.strike_speed_m_s;
-  const csEl = document.getElementById("u-cruise-speed");
-  if (csEl) csEl.value = d.cruise_speed_m_s !== undefined ? d.cruise_speed_m_s : 2.60;
-  const mpEl = document.getElementById("u-mission-profile");
-  if (mpEl && d.mission_profile) mpEl.value = d.mission_profile;
-  const wpEl = document.getElementById("u-waypoints");
-  if (wpEl) wpEl.value = Array.isArray(d.route_waypoints) ? d.route_waypoints.map(w => w.join(",")).join(";") : (d.route_waypoints || "");
-  document.getElementById("u-ret-spd").value = d.retreat_speed;
-  document.getElementById("u-lowbat").value = d.low_battery;
-  document.getElementById("u-impg").value = d.impact_g;
-  document.getElementById("u-turtle").value = d.max_turtle;
-  const colVal = (d.target_color === "blue") ? "blue" : "red";
-  document.getElementById("u-target-color").value = colVal;
-  if (data.camera_model !== undefined) {
-    document.getElementById("u-cur-model").textContent = data.camera_model || "（板端尚未部署标定模型，或尚未连接真机）";
-  }
-  updateParamsBadges(data.sim_running, data.real_connected);
-}
+  hiddenParamsCache.takeoff_altitude = d.takeoff_altitude;
+  hiddenParamsCache.route_waypoints = Array.isArray(d.route_waypoints)
+    ? d.route_waypoints.map(w => w.join(",")).join(";")
+    : (d.route_waypoints || "");
+  hiddenParamsCache.retreat_speed = d.retreat_speed;
+  hiddenParamsCache.impact_g = d.impact_g;
+  hiddenParamsCache.max_turtle = Math.round(d.max_turtle);
 
-const mirrorBtn = document.getElementById("btn-mirror-wp");
-if (mirrorBtn) {
-  mirrorBtn.onclick = () => {
-    const wpEl = document.getElementById("u-waypoints");
-    if (!wpEl || !wpEl.value.trim()) return;
-    wpEl.value = wpEl.value.split(";").map(seg => {
-      const p = seg.trim().split(",").map(s => s.trim());
-      if (p.length >= 3 && !isNaN(parseFloat(p[1]))) p[1] = (-parseFloat(p[1])).toFixed(2);
-      return p.join(",");
-    }).join(";");
-  };
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  setVal("u-aim-alt", d.aim_altitude);
+  setVal("u-speed", d.strike_speed_m_s);
+  setVal("u-cruise-speed", d.cruise_speed_m_s !== undefined ? d.cruise_speed_m_s : 2.60);
+  if (d.mission_profile) setVal("u-mission-profile", d.mission_profile);
+  setVal("u-lowbat", d.low_battery);
+  setVal("u-target-color", (d.target_color === "blue") ? "blue" : "red");
+  updateParamsBadges(data.sim_running, data.real_connected);
 }
 
 let lastRealConnected = false;
@@ -1631,10 +1565,6 @@ function syncBoardInputs(data) {
     document.getElementById("v4l-vb").value = v.vertical_blanking;
     document.getElementById("v4l-vb-r").value = Math.min(1200, v.vertical_blanking);
   }
-  const bc = data.board_config || {};
-  const modelTxt = bc.camera_model_raw10_800x424 || bc.camera_model_nv12_800x424 || "（板端尚未部署标定模型，使用固件默认内参）";
-  const mEl = document.getElementById("u-cur-model");
-  if (mEl) mEl.textContent = modelTxt;
 }
 
 // Connection & Service Controls
@@ -1789,20 +1719,20 @@ async function loadUnifiedParams() {
   } catch (_) {}
 }
 
-async function saveUnifiedParams(forceSyncBoard, restartPolicy) {
-  const btns = ["p-btn-save", "p-top-save", "p-btn-save-restart"].map(id => document.getElementById(id));
+async function saveUnifiedParams() {
+  const btns = ["p-btn-save", "p-top-save"].map(id => document.getElementById(id));
   btns.forEach(b => { if (b) b.disabled = true; });
   setParamsSaveIndicator("dirty", "正在保存参数...", "保存中...");
   try {
     const payload = readUnifiedParamsForm();
-    const wantBoard = forceSyncBoard || (document.getElementById("u-sync-board").checked && lastRealConnected);
-    payload.sync_board = !!wantBoard;
-    payload.restart_policy = !!restartPolicy;
+    const wantBoard = !!(document.getElementById("u-sync-board").checked && lastRealConnected);
+    payload.sync_board = wantBoard;
+    payload.restart_policy = wantBoard;
     const res = await postReal("/api/params", payload, 25000);
     writeUnifiedParamsForm(res);
     const parts = ["本地配置已保存"];
     parts.push(res.sim_applied ? "3D仿真已实时生效" : "3D仿真启动时生效");
-    if (res.board_synced) parts.push(restartPolicy ? "真机已同步并重启策略" : "真机已同步");
+    if (res.board_synced) parts.push("真机已同步并重启策略生效");
     const ts = nowTimeStr();
     const detail = parts.join(" · ");
     setParamsSaveIndicator("ok", `✓ 保存成功 (${ts})：${detail}`, `✓ 已保存 ${ts}`);
@@ -1848,9 +1778,8 @@ document.getElementById("params-page").addEventListener("change", (ev) => {
   }
 });
 
-document.getElementById("p-btn-save").onclick = () => saveUnifiedParams(false, false);
-document.getElementById("p-top-save").onclick = () => saveUnifiedParams(false, false);
-document.getElementById("p-btn-save-restart").onclick = () => saveUnifiedParams(true, true);
+document.getElementById("p-btn-save").onclick = () => saveUnifiedParams();
+document.getElementById("p-top-save").onclick = () => saveUnifiedParams();
 document.getElementById("p-btn-pull").onclick = pullBoardParams;
 document.getElementById("p-top-pull").onclick = pullBoardParams;
 document.getElementById("p-btn-reset").onclick = resetUnifiedDefaults;

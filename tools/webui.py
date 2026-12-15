@@ -164,7 +164,7 @@ def make_handler(
                     **p,
                     "sim_running": sim_mgr.is_running(),
                     "real_connected": bool(real_mgr.connected),
-                    "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                    "camera_model": bc.get("camera_model_raw10_1152x320") or bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
                 })
 
             # ── Simulation Endpoints (On-Demand) ─────────────────────────────
@@ -292,7 +292,7 @@ def make_handler(
                         "sim_running": sim_mgr.is_running(),
                         "real_connected": bool(real_mgr.connected),
                         "board_synced": board_synced,
-                        "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                        "camera_model": bc.get("camera_model_raw10_1152x320") or bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
                     })
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=400)
@@ -313,7 +313,7 @@ def make_handler(
                         "sim_applied": sim_applied,
                         "sim_running": sim_mgr.is_running(),
                         "real_connected": bool(real_mgr.connected),
-                        "camera_model": bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
+                        "camera_model": bc.get("camera_model_raw10_1152x320") or bc.get("camera_model_raw10_800x424") or bc.get("camera_model_nv12_800x424") or "",
                     })
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=400)
