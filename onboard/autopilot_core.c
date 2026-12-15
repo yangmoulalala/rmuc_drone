@@ -109,8 +109,8 @@ void autopilot_config_default(AutopilotConfig *cfg)
     cfg->strike_speed_m_s = 1.45f;
     cfg->retreat_speed_m_s = 1.40f;
     cfg->min_clearance_agl_m = 0.45f;
-    cfg->impact_fwd_decel_g = 1.00f;
-    cfg->low_battery_volts = 2.80f;
+    cfg->impact_fwd_decel_g = HARDWARE_IMPACT_FWD_DEFAULT_G;
+    cfg->low_battery_volts = HARDWARE_VBAT_LOW_DEFAULT_V;
     cfg->max_turtle_attempts = 3;
     cfg->target_color = VISION_COLOR_RED;
     cfg->waypoint_count = 0;
@@ -166,8 +166,8 @@ void autopilot_core_reset(AutopilotCore *ap, const AutopilotConfig *cfg)
     ap->reason = "idle";
     ap->d_standoff_m = 1.05f;
     ap->v_strike_eff_m_s = clipf(local.strike_speed_m_s, 1.0f, 3.2f);
-    ap->battery_filtered_v = 3.80f;
-    ap->battery_comp_v = 3.80f;
+    ap->battery_filtered_v = CANDIDATE_THRUST_REF_V;
+    ap->battery_comp_v = CANDIDATE_THRUST_REF_V;
     ap->last_thrust_n = 0.0f;
     flight_safety_reset(&ap->safety);
     target_eskf_init(&ap->eskf, 0.0f, profile_launch_z_m(local.profile), local.aim_altitude_m);
@@ -197,7 +197,7 @@ float autopilot_compute_standoff(float strike_speed_m_s, float k_hat, float batt
 {
     float v_req = clipf(strike_speed_m_s, 1.0f, 3.2f);
     float k_eff = clipf(k_hat, 0.82f, 1.15f);
-    float v_bat = clipf(battery_v, 2.75f, 4.35f);
+    float v_bat = clipf(battery_v, HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI);
     float f_max = CANDIDATE_THRUST_MAX_N * powf(v_bat / CANDIDATE_THRUST_REF_V, 2.0f);
     float f_avail = 0.96f * f_max;
     float mg = HARDWARE_MASS_KG * G_ACC;
@@ -325,10 +325,11 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
      * position_hold.c). In strike/ballistic/retreat, use realistic real-whoop drag (0.12 / 0.20)
      * so 1.45 m/s strikes do NOT overshoot to 2.4 m/s (3x kinetic energy -> violent bounce/flip). */
     const int strike_regime = (ap->state == AP_COMMIT_STRIKE || ap->state == AP_TERMINAL_BALLISTIC);
+    const float v_cell_filt = ap->battery_filtered_v / (float)HARDWARE_BATTERY_CELLS;
     const int funnel_cruise = (ap->state == AP_LONG_RANGE_FUNNEL &&
                                !ap->eskf.target_anchored &&
                                (ap->eskf.green_locked || ap->eskf.target_locked) &&
-                               ap->battery_filtered_v >= 2.95f);
+                               v_cell_filt >= 2.95f);
     const float c1_h_ff = funnel_cruise ? 0.20f
                           : (hover_regime ? 0.0f
                              : (strike_regime ? 0.12f
@@ -346,9 +347,9 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
     float a_fwd = cy * ax_net + sy * ay_net;
     float a_left = -sy * ax_net + cy * ay_net;
 
-    float v_inst = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > 1.8f)
+    float v_inst = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > HARDWARE_VBAT_VALID_MIN_V)
                        ? msp->battery_volts : ap->battery_filtered_v;
-    float v_bat_max = clipf(fmaxf(v_inst, ap->battery_filtered_v), 2.55f, 4.35f);
+    float v_bat_max = clipf(fmaxf(v_inst, ap->battery_filtered_v), HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI);
     float f_max = CANDIDATE_THRUST_MAX_N * powf(v_bat_max / CANDIDATE_THRUST_REF_V, 2.0f);
     /* Reserve 8% mixer headroom in Level-1 hover/takeoff/landing (never pin rc3=2000 & starve
      * Betaflight roll/pitch authority); in active mission funnel/standoff allow up to 0.96..1.00
@@ -453,7 +454,7 @@ static void compute_lift_first_action(AutopilotCore *ap, const MspClient *msp,
     /* Feed physically realizable voltage-capped thrust (matching rc3 <= 2000 at live v_inst)
      * into ESKF so 1S battery sag saturation NEVER biases online k_hat! */
     float f_max_live = CANDIDATE_THRUST_MAX_N *
-                       powf(clipf(v_inst, 2.55f, 4.35f) / CANDIDATE_THRUST_REF_V, 2.0f);
+                       powf(clipf(v_inst, HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI) / CANDIDATE_THRUST_REF_V, 2.0f);
     target_eskf_push_thrust(&ap->eskf, fminf(f_cmd, f_max_live), dt_s);
 }
 
@@ -462,11 +463,16 @@ static int detect_impact_trigger(const AutopilotCore *ap, const MspClient *msp,
 {
     float fwd_dec = msp->mission_supported ? msp->mission_forward_decel_peak_g : 0.0f;
     float tot_g = msp->mission_supported ? msp->mission_impact_peak_g : 0.0f;
-    if (fwd_dec >= ap->cfg.impact_fwd_decel_g) return 1;
-    /* Real 45 mm prop vibration reaches 1.8..4.4 g on Z-axis impact_peak_g in free hover
-     * while forward_decel_peak_g stays < 0.30 g; gate total-g on >= 5.2 g or correlated fwd_g. */
-    if (tot_g >= 5.20f) return 1;
-    if (tot_g >= 2.40f && fwd_dec >= 0.65f) return 1;
+    /* Track live free-flight prop/motor vibration floor so high-RPM 2S / ICM42688P hover
+     * buzz (1.5..2.6 g fwd, 2.3..4.0 g total) never false-triggers mid-air impact while
+     * real armor/obstacle collisions (6..16 g or >= 5 rad/s) trigger on the first tick. */
+    float fwd_thr = fmaxf(ap->cfg.impact_fwd_decel_g, ap->vib_fwd_floor_g + 1.80f);
+    float tot_thr = fmaxf(5.20f, ap->vib_tot_floor_g + 2.20f);
+    float pair_tot_thr = fmaxf(2.40f, ap->vib_tot_floor_g + 1.40f);
+    float pair_fwd_thr = fmaxf(0.65f, ap->vib_fwd_floor_g + 1.15f);
+    if (fwd_dec >= fwd_thr) return 1;
+    if (tot_g >= tot_thr) return 1;
+    if (tot_g >= pair_tot_thr && fwd_dec >= pair_fwd_thr) return 1;
     if (gyro_norm >= 5.0f) return 1;
     if (-gravity[2] < 0.65f) return 1;
     return 0;
@@ -496,15 +502,15 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
      *  - battery_comp_v: Ohm's-law OCV estimate (v_term + R_nom * I_est, tau=1.5s) so 1S LiPo
      *    high-R_int under-load voltage sag (~2.65-2.78 V at 80% SoC!) never triggers false
      *    low-battery landing while genuinely depleted packs (< 6% SoC or < 2.52 V knee) land safely. */
-    if (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > 1.8f) {
+    if (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > HARDWARE_VBAT_VALID_MIN_V) {
         float f_hov = HARDWARE_MASS_KG * G_ACC;
         float i_est = 0.85f;
         if (in->fc_armed && ap->last_thrust_n > 0.15f) {
             float tr = clipf(ap->last_thrust_n / fmaxf(0.1f, f_hov), 0.15f, 2.4f);
             float p_prop = 37.5f * tr * sqrtf(tr);
-            i_est += p_prop / fmaxf(2.45f, msp->battery_volts);
+            i_est += p_prop / fmaxf(HARDWARE_VBAT_CLIP_LO, msp->battery_volts);
         }
-        float v_oc_est = msp->battery_volts + 0.082f * i_est;
+        float v_oc_est = msp->battery_volts + HARDWARE_VBAT_RINT_OHM * i_est;
         if (!ap->battery_filter_init) {
             ap->battery_filtered_v = msp->battery_volts;
             ap->battery_comp_v = v_oc_est;
@@ -554,6 +560,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->rate_lpf_rad_s[0] = 0.0f;
         ap->rate_lpf_rad_s[1] = 0.0f;
         ap->osc_lag_idx = 0.0f;
+        ap->vib_fwd_floor_g = 0.0f;
+        ap->vib_tot_floor_g = 0.0f;
         flight_safety_reset(&ap->safety);
 
         float z_launch = profile_launch_z_m(ap->cfg.profile);
@@ -587,10 +595,36 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         }
     }
 
+    /* Track live free-flight prop/motor vibration envelope during non-impact airborne states
+     * (fast rise 0.18 s locks within ~0.5 s after takeoff/airborne_start; slow 4.5 s decay
+     * holds the upper envelope across 120 ms FC peak-hold resets without tracking real hits). */
+    {
+        int learn_vib =
+            (ap->state == AP_TAKEOFF_CLIMB && (!ap->eskf.tof_valid || ap->eskf.h_agl_m >= 0.12f)) ||
+            ap->state == AP_TRANSIT_CORRIDOR ||
+            ap->state == AP_LONG_RANGE_FUNNEL ||
+            ap->state == AP_STANDOFF_ALIGN ||
+            (ap->state == AP_COMMIT_STRIKE && hypotf(ap->eskf.x[0], ap->eskf.x[1]) >= 0.65f);
+        if (learn_vib && msp->mission_supported && now_ms <= msp->last_mission_ms + 120 &&
+            cos_tilt >= 0.85f && gyro_norm < 3.5f &&
+            msp->mission_impact_peak_g < 4.50f && dt_s > 0.0f && dt_s <= 0.12f) {
+            float fwd_obs = clipf(msp->mission_forward_decel_peak_g, 0.0f, 3.00f);
+            float tot_obs = clipf(msp->mission_impact_peak_g, 0.0f, 4.20f);
+            float tau_f = (fwd_obs > ap->vib_fwd_floor_g) ? 0.18f : 4.50f;
+            float tau_t = (tot_obs > ap->vib_tot_floor_g) ? 0.18f : 4.50f;
+            ap->vib_fwd_floor_g = clipf(
+                ap->vib_fwd_floor_g + (dt_s / (tau_f + dt_s)) * (fwd_obs - ap->vib_fwd_floor_g),
+                0.0f, 3.00f);
+            ap->vib_tot_floor_g = clipf(
+                ap->vib_tot_floor_g + (dt_s / (tau_t + dt_s)) * (tot_obs - ap->vib_tot_floor_g),
+                0.0f, 4.20f);
+        }
+    }
+
     /* Update adaptive standoff & available T/W using ACTUAL under-load terminal voltage
      * (floor 2.65 V) so high-R_int packs accurately cap v_strike_eff without starving lift! */
     float tw_avail = 1.5f;
-    float v_for_standoff = clipf(ap->battery_filtered_v, 2.65f, 4.20f);
+    float v_for_standoff = clipf(ap->battery_filtered_v, HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI);
     ap->d_standoff_m = autopilot_compute_standoff(
         ap->cfg.strike_speed_m_s, ap->eskf.x[8], v_for_standoff,
         &ap->v_strike_eff_m_s, &ap->speed_capped_by_tw, &tw_avail);
@@ -598,13 +632,13 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
      * paired with +0.8 cm CoM strike lead eliminates BOTH high misses AND low misses! */
     const float rel_z_standoff = 0.010f;
 
-    /* Global low-battery latch: trigger on hard terminal knee (< 2.52 V) OR depleted OCV (< 3.55 V)
+    /* Global low-battery latch: trigger on hard terminal knee OR depleted OCV
      * while below low_battery_volts, sustained for 2.5 s. */
     if (ap->state != AP_LOW_BAT_LAND && ap->state != AP_LANDED_DONE &&
         ap->state != AP_FAULT_DISARM && ap->state != AP_PREFLIGHT_CALIB) {
-        int hard_knee = (ap->battery_filtered_v < fminf(ap->cfg.low_battery_volts, 2.52f));
+        int hard_knee = (ap->battery_filtered_v < fminf(ap->cfg.low_battery_volts, HARDWARE_VBAT_HARD_KNEE_V));
         int ocv_depleted = (ap->battery_filtered_v < ap->cfg.low_battery_volts) &&
-                           (ap->battery_comp_v < 3.55f);
+                           (ap->battery_comp_v < HARDWARE_VBAT_OCV_MIN_V);
         if (ap->battery_filter_init && (hard_knee || ocv_depleted)) {
             if (!ap->low_battery_since_ms) ap->low_battery_since_ms = now_ms;
             if (now_ms - ap->low_battery_since_ms >= 2500) {
@@ -676,11 +710,14 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     case AP_TAKEOFF_CLIMB: {
         float vz_des = clipf(2.0f * (ap->takeoff_target_z_m - ap->eskf.z_arena_m), -0.45f, 1.05f);
         float az = clipf(4.2f * (vz_des - ap->eskf.x[5]), -3.2f, 5.5f);
-        /* Damp horizontal drift cleanly during vertical liftoff */
-        float ax = clipf(-2.4f * ap->eskf.x[3], -2.2f, 2.2f);
-        float ay = clipf(-2.4f * ap->eskf.x[4], -2.2f, 2.2f);
+        /* Keep attitude dead-level until physically clear of the floor (h_agl >= 0.12 m)
+         * so ground friction / spool-up accel noise NEVER tilts or pins the quad on the floor. */
+        int on_floor = (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.12f);
+        float ax = on_floor ? 0.0f : clipf(-2.4f * ap->eskf.x[3], -2.2f, 2.2f);
+        float ay = on_floor ? 0.0f : clipf(-2.4f * ap->eskf.x[4], -2.2f, 2.2f);
         compute_lift_first_action(ap, msp, now_ms, ax, ay, az, ap->eskf.launch_yaw_cw_deg,
-                                  0.26f, 2.0f, 1.6f, dt_s, out);
+                                  on_floor ? 0.10f : 0.26f, on_floor ? 1.5f : 2.0f,
+                                  on_floor ? 0.80f : 1.15f, dt_s, out);
 
         int reached = (ap->eskf.z_arena_m >= ap->takeoff_target_z_m - 0.10f) && (elapsed_ms >= 350);
         int tof_less_ready = (!ap->eskf.tof_valid) && (elapsed_ms >= 800) &&
@@ -787,8 +824,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         /* Smooth cruise velocity toward waypoint, gracefully capped under heavy 1S sag
          * so high-R_int packs never collapse into the 55 W terminal voltage knee. */
         float v_cruise = clipf(ap->cfg.cruise_speed_m_s, 1.2f, 3.5f);
-        if (ap->battery_filtered_v < 2.92f) {
-            float sag_frac = clipf((2.92f - ap->battery_filtered_v) / 0.32f, 0.0f, 1.0f);
+        float v_cell_corr = ap->battery_filtered_v / (float)HARDWARE_BATTERY_CELLS;
+        if (v_cell_corr < 2.92f) {
+            float sag_frac = clipf((2.92f - v_cell_corr) / 0.32f, 0.0f, 1.0f);
             v_cruise = fminf(v_cruise, 2.55f - 0.50f * sag_frac);
         }
         float spd_des = fminf(v_cruise, fmaxf(0.55f, 1.35f * dist_xy));
@@ -859,7 +897,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             float ux = (r_xy > 1e-3f) ? (ap->eskf.x[0] / r_xy) : 1.0f;
             float uy = (r_xy > 1e-3f) ? (ap->eskf.x[1] / r_xy) : 0.0f;
             float rem = fmaxf(0.0f, r_xy - ap->d_standoff_m);
-            float v_vis_cap = (ap->battery_filtered_v >= 2.95f)
+            float v_cell_vis = ap->battery_filtered_v / (float)HARDWARE_BATTERY_CELLS;
+            float v_vis_cap = (v_cell_vis >= 2.95f)
                                   ? clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f)
                                   : fminf(2.05f, ap->cfg.cruise_speed_m_s * 0.80f);
             float spd = clipf(1.25f * rem, 0.45f, v_vis_cap);
@@ -914,22 +953,25 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             } else if (ap->eskf.green_area_px < 950.0f) {
                 float slow = clipf(1.0f - (ap->eskf.green_area_px - 360.0f) / 650.0f, 0.35f, 1.0f);
                 float v_cap = clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f);
-                /* Voltage-aware cruise cap: fly at full cruise speed on healthy 1S packs (>= 3.05 V),
-                 * while gracefully backing off under heavy 1S sag (< 3.00 V) so forward tilt never
-                 * pushes a high-R_int cell into the 2.60 V thrust-starvation knee! */
-                if (ap->battery_filtered_v < 3.00f) {
-                    float sag_frac = clipf((3.00f - ap->battery_filtered_v) / 0.35f, 0.0f, 1.0f);
+                if (!ap->eskf.flow_valid)
+                    v_cap = fminf(v_cap, 1.40f);
+                /* Voltage-aware cruise cap: fly at full cruise speed on healthy packs (>= 3.00 V/cell),
+                 * while gracefully backing off under heavy sag (< 3.00 V/cell) so forward tilt never
+                 * pushes a high-R_int cell into the thrust-starvation knee! */
+                float v_cell_grn = ap->battery_filtered_v / (float)HARDWARE_BATTERY_CELLS;
+                if (v_cell_grn < 3.00f) {
+                    float sag_frac = clipf((3.00f - v_cell_grn) / 0.35f, 0.0f, 1.0f);
                     v_cap = fminf(v_cap, 2.15f - 0.65f * sag_frac);
                 }
                 if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f &&
-                    ap->eskf.z_arena_m < z_aim - 0.14f && ap->battery_filtered_v < 2.82f) {
+                    ap->eskf.z_arena_m < z_aim - 0.14f && v_cell_grn < 2.82f) {
                     v_cap = fminf(v_cap, 1.05f);
                 }
                 spd_home = v_cap * slow;
                 /* Keep nose smoothly locked on the filtered green ray at far range (zero
                  * constant +-7 deg wagging); only weave gently once closer (area > 300 px)
                  * so a side-offset Base green beacon sweeps the armor cleanly into FOV. */
-                float weave_scale = (ap->battery_filtered_v < 2.82f) ? 0.45f : 1.0f;
+                float weave_scale = (v_cell_grn < 2.82f) ? 0.45f : 1.0f;
                 float close_frac = clipf((ap->eskf.green_area_px - 300.0f) / 400.0f, 0.0f, 1.0f);
                 yaw_weave = weave_scale * 16.0f * close_frac * sinf(2.0f * t_s);
             } else {
@@ -969,25 +1011,32 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + 8.5f * ap->eskf.green_elev_rate + ap->hover_az_trim,
                            -3.0f, 5.2f);
             }
+            float grn_max_tilt = ap->eskf.flow_valid ? 0.36f : 0.22f;
             compute_lift_first_action(ap, msp, now_ms, ax, ay, az,
-                                      wrap_deg(green_yaw_deg + yaw_weave), 0.36f, 2.2f, 1.8f, dt_s, out);
+                                      wrap_deg(green_yaw_deg + yaw_weave), grn_max_tilt, 2.2f, 1.8f, dt_s, out);
         } else {
             /* Wide-angle yaw scan: +-32 deg ahead for first 2.4 s, then continuous 360 deg
-             * sweep (72 deg/s) so any lateral/longitudinal drift is guaranteed to find the Base! */
+             * sweep (72 deg/s) so any lateral/longitudinal drift is guaranteed to find the Base.
+             * Keep a brief 0.5 s heading-hold settle on airborne_start before starting the sweep. */
             float t_s = (float)elapsed_ms * 0.001f;
+            int airborne_settle = (ap->reason && !strcmp(ap->reason, "airborne_start") && elapsed_ms < 500);
+            float t_scan = (ap->reason && !strcmp(ap->reason, "airborne_start"))
+                               ? fmaxf(0.0f, t_s - 0.50f) : t_s;
             float vx_des = 0.0f, vy_des = 0.0f;
             float des_yaw;
-            if (ap->funnel_backoff_s > 0.0f) {
+            if (airborne_settle) {
+                des_yaw = ap->funnel_center_yaw_deg;
+            } else if (ap->funnel_backoff_s > 0.0f) {
                 ap->funnel_backoff_s = fmaxf(0.0f, ap->funnel_backoff_s - dt_s);
                 float cy_f = cosf(-wrap_deg(ap->funnel_center_yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD);
                 float sy_f = sinf(-wrap_deg(ap->funnel_center_yaw_deg - ap->eskf.launch_yaw_cw_deg) * DEG2RAD);
                 vx_des = -0.60f * cy_f;
                 vy_des = -0.60f * sy_f;
-                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 20.0f * sinf(2.6f * t_s));
-            } else if (t_s <= 2.4f) {
-                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 32.0f * sinf(2.1f * t_s));
+                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 20.0f * sinf(2.6f * t_scan));
+            } else if (t_scan <= 2.4f) {
+                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 32.0f * sinf(2.1f * t_scan));
             } else {
-                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 72.0f * (t_s - 2.4f));
+                des_yaw = wrap_deg(ap->funnel_center_yaw_deg + 72.0f * (t_scan - 2.4f));
             }
             /* When ToF is absent and no visual anchor is visible during yaw scan, hold
              * neutral vertical velocity (vz_des = 0) instead of chasing open-loop drifted
@@ -998,7 +1047,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             float ax = clipf(2.2f * (vx_des - ap->eskf.x[3]), -2.0f, 2.0f);
             float ay = clipf(2.2f * (vy_des - ap->eskf.x[4]), -2.0f, 2.0f);
             float az = clipf(3.6f * (vz_des - ap->eskf.x[5]) + ap->hover_az_trim, -2.8f, 4.2f);
-            compute_lift_first_action(ap, msp, now_ms, ax, ay, az, des_yaw, 0.36f, 1.8f, 1.6f, dt_s, out);
+            compute_lift_first_action(ap, msp, now_ms, ax, ay, az, des_yaw, 0.36f, 1.8f,
+                                      airborne_settle ? 0.65f : 1.6f, dt_s, out);
         }
         break;
     }
@@ -1396,9 +1446,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
          *  - Cut thrust when pointing into Base / strongly sideways / >37 deg tilt so attitude
          *    recovers 2x faster with zero horizontal fling (~2 cm drop over 100 ms!). */
         float k_hat = clipf(ap->eskf.x[8], 0.82f, 1.15f);
-        float v_inst_ar = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > 1.8f)
+        float v_inst_ar = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > HARDWARE_VBAT_VALID_MIN_V)
                               ? msp->battery_volts : ap->battery_filtered_v;
-        float v_bat_ar = clipf(fmaxf(v_inst_ar, ap->battery_filtered_v), 2.65f, 4.35f);
+        float v_bat_ar = clipf(fmaxf(v_inst_ar, ap->battery_filtered_v), HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI);
         float f_max_ar = CANDIDATE_THRUST_MAX_N * powf(v_bat_ar / CANDIDATE_THRUST_REF_V, 2.0f);
         float mg = HARDWARE_MASS_KG * G_ACC;
 
@@ -1452,7 +1502,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         ap->last_thrust_n = f_cmd;
 
         float f_max_live = CANDIDATE_THRUST_MAX_N *
-                           powf(clipf(v_inst_ar, 2.55f, 4.35f) / CANDIDATE_THRUST_REF_V, 2.0f);
+                           powf(clipf(v_inst_ar, HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI) / CANDIDATE_THRUST_REF_V, 2.0f);
         target_eskf_push_thrust(&ap->eskf, fminf(f_cmd, f_max_live), dt_s);
 
         /* Yaw-decoupled fast exit into RETREAT_RESET: check roll/pitch rate & safe thrust

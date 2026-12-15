@@ -62,6 +62,21 @@ typedef struct {
     unsigned terrain_ascent_streak;
     float terrain_ascent_accum_m;
 
+    /* Onboard FC barometer (DPS310/BMP280) terrain-independent vertical reference */
+    int baro_zero_valid;
+    unsigned baro_zero_samples;
+    float baro_zero_sum_m;
+    float baro_zero_m;
+    float baro_bias_m;          /* Online tracked drift + steady hover propwash offset */
+    int baro_bias_locked;
+    float baro_z_m;             /* Bias-compensated arena-frame baro altitude (m) */
+    float baro_vario_m_s;       /* Filtered baro climb rate (m/s) */
+    uint64_t last_baro_ms;
+    int baro_valid;
+    float baro_prev_thrust_n;
+    float baro_thr_rate_lpf;    /* |dT/dt| LPF to gate throttle-punch propwash suction */
+    unsigned baro_veto_count;   /* Diagnostic count of false ToF terrain ascents vetoed by baro */
+
     /* Cross-arena ego position in Launch-Local FLU */
     float ego_pos[3];
     float vel_body_fwd;

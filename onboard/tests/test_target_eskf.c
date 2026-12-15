@@ -1052,8 +1052,14 @@ static void test_green_continuity_and_tof_step_off_vz_safety(void)
         assert(fabsf(eg.green_yaw_rate_rad_s) < 0.15f);
     }
 
-    /* Now persist new cluster for 6 frames -> must switch cleanly without a rate spike */
-    for (int k = 0; k < 6; ++k) {
+    /* Brief competing cluster (8 frames < 18) must NOT hijack the locked forward beacon (Bug #009),
+     * then persisting for 18 consistent frames switches cleanly without a rate spike. */
+    for (int k = 0; k < 8; ++k) {
+        ms += 14;
+        target_eskf_update_vision(&eg, ms, &msp, &mg_spike);
+    }
+    assert(fabsf(eg.green_yaw_rad) < 0.05f);
+    for (int k = 0; k < 10; ++k) {
         ms += 14;
         target_eskf_update_vision(&eg, ms, &msp, &mg_spike);
     }
@@ -1130,6 +1136,312 @@ static void test_green_continuity_and_tof_step_off_vz_safety(void)
            eg.green_yaw_rad, eg.green_yaw_rate_rad_s, max_vz_after_step, ef.vz_m_s, ef.z_arena_m, ec.vz_m_s);
 }
 
+static void test_barometer_fusion_arbitration_and_propwash_gating(void)
+{
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 0.033f, 1.05f);
+    e.calib_done = 1;
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.baro_valid = 1;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1;
+    mtf.range_quality = 100;
+    mtf.distance_mm = 33;
+
+    /* 1. Ground-idle baro zeroing (ignore ground-effect spool-up offset) */
+    for (int k = 1; k <= 15; ++k) {
+        uint64_t ms = (uint64_t)(k * 50);
+        msp.baro_alt_m = -1.02f;
+        msp.baro_vario_m_s = 0.0f;
+        msp.last_baro_ms = ms;
+        mtf.range_received_ms = ms;
+        target_eskf_push_thrust(&e, 0.0f, 0.050f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.050f, &msp, &mtf, 8, 0.0f, 0, 0);
+    }
+    assert(e.baro_zero_valid && fabsf(e.baro_zero_m + 1.02f) < 0.01f);
+    /* Ground-effect spool-up surge (-1.85 m while motors high on ground) must NOT corrupt zero */
+    msp.baro_alt_m = -1.85f;
+    msp.last_baro_ms = 800;
+    mtf.range_received_ms = 800;
+    target_eskf_push_thrust(&e, HARDWARE_MASS_KG * 9.81f * 0.6f, 0.050f);
+    target_eskf_predict_and_fuse_sensors(&e, 800, 0.050f, &msp, &mtf, 8, 0.0f, 1, 0);
+    assert(fabsf(e.baro_zero_m + 1.02f) < 0.01f);
+
+    /* 2. Airborne steady hover at z = 1.00 m with +1.40 m unfoamed propwash DC offset:
+     *    baro_bias_m must converge to +1.40 m and lock baro_z_m within ~10 cm of z_arena_m! */
+    float mg = HARDWARE_MASS_KG * 9.81f;
+    e.z_arena_m = 1.00f; e.h_agl_m = 1.00f; e.prev_raw_tof_m = 1.00f;
+    e.tof_initialized = 1; e.tof_valid = 1;
+    e.ego_pos[0] = 5.0f;
+    mtf.distance_mm = 1000;
+    for (int k = 1; k <= 120; ++k) {
+        uint64_t ms = 1000 + (uint64_t)(k * 20);
+        mtf.range_received_ms = ms;
+        if (k % 2 == 0) {
+            /* Raw baro reads zero (-1.02) + true_climb (0.967) + propwash (+1.40) = +1.347 m */
+            msp.baro_alt_m = -1.02f + (1.00f - 0.033f) + 1.40f;
+            msp.baro_vario_m_s = 0.0f;
+            msp.last_baro_ms = ms;
+        }
+        target_eskf_push_thrust(&e, mg, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e, ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e.baro_bias_locked == 1);
+    assert(fabsf(e.baro_bias_m - 1.40f) < 0.15f);
+    assert(fabsf(e.baro_z_m - 1.00f) < 0.10f);
+
+    /* 3. Real descent vs raised plinth arbitration:
+     *    3a) Sudden real descent (ToF drops 1.00 -> 0.85 m AND baro drops by -0.15 m):
+     *        baro MUST VETO hard_cliff_up so terrain_z_m stays 0 and z_arena_m tracks descent! */
+    TargetEskf e_desc = e;
+    e_desc.vz_m_s = 0.0f;
+    msp.baro_alt_m = -1.02f + (0.85f - 0.033f) + 1.40f;
+    msp.baro_vario_m_s = -0.80f;
+    msp.last_baro_ms = 3420;
+    mtf.distance_mm = 850;
+    mtf.range_received_ms = 3420;
+    target_eskf_push_thrust(&e_desc, mg, 0.020f);
+    target_eskf_predict_and_fuse_sensors(&e_desc, 3420, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    assert(e_desc.baro_veto_count >= 1);
+    assert(e_desc.terrain_z_m < 0.02f);
+
+    /*    3b) Real raised Base plinth (ToF drops 1.00 -> 0.72 m while baro stays flat at 1.00 m):
+     *        baro confirms terrain step -> terrain_z_m absorbs +0.28 m! */
+    TargetEskf e_plinth = e;
+    msp.baro_alt_m = -1.02f + (1.00f - 0.033f) + 1.40f;
+    msp.baro_vario_m_s = 0.0f;
+    msp.last_baro_ms = 3420;
+    mtf.distance_mm = 720;
+    mtf.range_received_ms = 3420;
+    target_eskf_push_thrust(&e_plinth, mg, 0.020f);
+    target_eskf_predict_and_fuse_sensors(&e_plinth, 3420, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    assert(e_plinth.terrain_z_m > 0.24f && e_plinth.terrain_z_m < 0.32f);
+    assert(fabsf(e_plinth.z_arena_m - 1.00f) < 0.06f);
+
+    /* 4. Throttle-punch propwash suction spike rejection (+1.3 m baro spike during punch) */
+    TargetEskf e_punch = e;
+    for (int k = 1; k <= 5; ++k) {
+        uint64_t ms = 3400 + (uint64_t)(k * 20);
+        msp.baro_alt_m = -1.02f + (1.00f - 0.033f) + 1.40f + 1.30f; /* +1.3 m suction spike */
+        msp.baro_vario_m_s = 3.5f;
+        msp.last_baro_ms = ms;
+        mtf.distance_mm = 1000;
+        mtf.range_received_ms = ms;
+        target_eskf_push_thrust(&e_punch, mg * 1.9f, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e_punch, ms, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(fabsf(e_punch.baro_z_m - 1.00f) < 0.25f);
+    assert(fabsf(e_punch.z_arena_m - 1.00f) < 0.08f);
+
+    /* 5. Weak-ToF backup: ToF disappears while drone climbs to 1.45 m -> baro tracks cleanly! */
+    TargetEskf e_notof = e;
+    e_notof.tof_valid = 0;
+    e_notof.last_tof_ms = 1000;
+    for (int k = 1; k <= 50; ++k) {
+        uint64_t ms = 4000 + (uint64_t)(k * 20);
+        msp.baro_alt_m = -1.02f + (1.45f - 0.033f) + 1.40f;
+        msp.baro_vario_m_s = 0.0f;
+        msp.last_baro_ms = ms;
+        target_eskf_push_thrust(&e_notof, mg, 0.020f);
+        target_eskf_predict_and_fuse_sensors(&e_notof, ms, 0.020f, &msp, NULL, 8, 0.0f, 1, 1);
+    }
+    assert(fabsf(e_notof.z_arena_m - 1.45f) < 0.12f);
+
+    printf("test_barometer_fusion_arbitration_and_propwash_gating PASS "
+           "(zero=%.2f bias=%.2f veto=%u plinth_tz=%.2f punch_bz=%.2f notof_z=%.2f)\n",
+           e.baro_zero_m, e.baro_bias_m, e_desc.baro_veto_count,
+           e_plinth.terrain_z_m, e_punch.baro_z_m, e_notof.z_arena_m);
+}
+
+static void test_v2_inverted_camera_and_mtf_lever_arm(void)
+{
+    /* 1. Camera 180-deg inverted mount: target physically right & above optical axis
+     *    appears at raw sensor bottom-left (px < cx, py > cy). After camera_build_target_measurement,
+     *    center_norm, green_norm, 4 ordered lamp endpoints and policy uv MUST all agree! */
+    CameraModel cm;
+    memset(&cm, 0, sizeof(cm));
+    cm.width = 1152; cm.height = 320;
+    cm.fx = 876.383702f; cm.fy = 437.376826f;
+    cm.cx = 577.008449f; cm.cy = 159.533304f;
+
+    VisionDetection d;
+    memset(&d, 0, sizeof(d));
+    d.valid = 1;
+    d.lamp_pair = VISION_LAMP_PAIR;
+    d.lamp_length_px = 30.0f;
+    /* Place two vertical lamp quads around raw (px=420 < cx, py=210 > cy) */
+    float lx0 = 380.0f, lx1 = 460.0f, ly_top = 195.0f, ly_bot = 225.0f;
+    float q0[8] = {lx0 - 2, ly_top, lx0 - 2, ly_bot, lx0 + 2, ly_bot, lx0 + 2, ly_top};
+    float q1[8] = {lx1 - 2, ly_top, lx1 - 2, ly_bot, lx1 + 2, ly_bot, lx1 + 2, ly_top};
+    memcpy(d.lamp_quads, q0, sizeof(q0));
+    memcpy(d.lamp_quads + 8, q1, sizeof(q1));
+    d.lamp_centers[0] = lx0; d.lamp_centers[1] = 210.0f;
+    d.lamp_centers[2] = lx1; d.lamp_centers[3] = 210.0f;
+    d.green_valid = 1; d.green_cx = 420.0f; d.green_cy = 230.0f; d.green_area = 24;
+
+    TargetMeasurement tm;
+    assert(camera_build_target_measurement(&cm, &d, 0.056f, 0.135f, 1000.0, 0.0f, &tm) == 0);
+    assert(tm.valid && tm.green_valid);
+#if CAMERA_SENSOR_ROLL_DEG == 180
+    assert(tm.center_norm[0] > 0.10f && tm.center_norm[1] < -0.05f);
+    assert(tm.green_norm[0] > 0.10f && tm.green_norm[1] < -0.10f);
+    assert(tm.uv[0] > 0.10f && tm.uv[1] > 0.10f);
+#else
+    assert(tm.center_norm[0] < -0.10f && tm.center_norm[1] > 0.05f);
+    assert(tm.green_norm[0] < -0.10f && tm.green_norm[1] > 0.10f);
+    assert(tm.uv[0] < -0.10f && tm.uv[1] < -0.10f);
+#endif
+    /* Ordered upright 4-pt endpoints: L-top left of R-top, top above bot */
+    assert(tm.pts_norm[0][0] < tm.pts_norm[2][0]);
+    assert(tm.pts_norm[0][1] < tm.pts_norm[1][1]);
+    assert(tm.pts_norm[2][1] < tm.pts_norm[3][1]);
+
+    /* 2. MTF02P longitudinal lever-arm compensation (V2: -5 cm aft of COM):
+     *    a) Pitch nose-down +20 deg raises aft sensor by -R_wb[6]*(-0.05) = +1.71 cm;
+     *       COM AGL must recover 1.000 m from raw 1082 mm ToF reading.
+     *    b) Pure in-place CCW yaw at wz=+2.5 rad/s sweeps aft sensor right at -0.125 m/s;
+     *       lever-arm subtraction must cancel phantom lateral flow velocity to ~0 m/s! */
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 1.00f, 1.05f);
+    e.calib_done = 1;
+    MspClient msp;
+    memset(&msp, 0, sizeof(msp));
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.pitch_deg = 20.0f;
+    float cos20 = cosf(20.0f * 0.0174532925f);
+    float sin20 = sinf(20.0f * 0.0174532925f);
+    float h_sensor_true = 1.00f + (-sin20) * MTF02_OFFSET_X_M;
+    Mtf02Sample mtf;
+    memset(&mtf, 0, sizeof(mtf));
+    mtf.range_valid = 1; mtf.range_quality = 255;
+    mtf.distance_mm = (int32_t)lroundf((h_sensor_true / cos20) * 1000.0f);
+    mtf.range_received_ms = 1000;
+    target_eskf_predict_and_fuse_sensors(&e, 1000, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    assert(fabsf(e.h_agl_m - 1.00f) < 0.003f);
+
+    /* Pure CCW yaw lever-arm cancellation at level hover h=1.00 m */
+    msp.pitch_deg = 0.0f;
+    msp.rates_rad_s[2] = 2.5f;
+    mtf.distance_mm = 1000;
+    mtf.valid = 1; mtf.flow_quality = 100;
+    mtf.flow_delta_ms = 20; mtf.flow_delta_us = 20000;
+    /* In alignment=8 (X'=-Y, Y'=-X), fx_b = -flow_rate_y_rad_s = (wz * MTF02_OFFSET_X_M) / h */
+    float expected_v_left_sensor = msp.rates_rad_s[2] * MTF02_OFFSET_X_M;
+    mtf.flow_rate_x_rad_s = 0.0f;
+    mtf.flow_rate_y_rad_s = -expected_v_left_sensor / 1.00f;
+    for (int k = 1; k <= 10; ++k) {
+        uint64_t t = 1000 + (uint64_t)(k * 20);
+        mtf.range_received_ms = t;
+        mtf.received_ms = t;
+        mtf.received_us = t * 1000ULL;
+        target_eskf_predict_and_fuse_sensors(&e, t, 0.020f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(e.flow_vel_valid);
+    assert(fabsf(e.flow_vel[1]) < 0.01f);
+
+    printf("test_v2_inverted_camera_and_mtf_lever_arm PASS "
+           "(roll=%d cx=%.3f uvx=%.3f h_com=%.3f yaw_vy=%.4f)\n",
+           CAMERA_SENSOR_ROLL_DEG, tm.center_norm[0], tm.uv[0], e.h_agl_m, e.flow_vel[1]);
+}
+
+static void test_noflow_uncalibrated_accel_and_ground_takeoff_safety(void)
+{
+    /* 1. Reproduce Bug #008 Episodes #4/#5/#7: airborne_start without static preflight
+     *    acc_bias_g calibration (acc_calib_done == 0) + dark floor flow_quality == 0 +
+     *    0.25 g uncalibrated horizontal accel bias. 3B MUST NOT pump +-3.5 m/s phantom velocity! */
+    TargetEskf e_air;
+    target_eskf_init(&e_air, 0.0f, 1.05f, 1.05f);
+    e_air.calib_done = 1;
+    assert(!e_air.acc_calib_done);
+
+    MspClient msp;
+    memset(&msp, 0, sizeof(msp));
+    msp.attitude_valid = 1; msp.imu_valid = 1; msp.mission_supported = 1;
+    msp.mission_accel_g[0] = -0.25f;
+    msp.mission_accel_g[1] = 0.25f;
+    msp.mission_accel_g[2] = 1.00f;
+
+    Mtf02Sample mtf;
+    memset(&mtf, 0, sizeof(mtf));
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1050;
+    mtf.valid = 1; mtf.flow_quality = 0; /* dark floor dropout */
+
+    const float mg = HARDWARE_MASS_KG * 9.81f;
+    for (int k = 1; k <= 50; ++k) {
+        uint64_t t = 1000 + (uint64_t)(k * 14);
+        msp.last_mission_ms = t;
+        mtf.range_received_ms = t;
+        mtf.received_ms = t;
+        target_eskf_push_thrust(&e_air, mg, 0.014f);
+        target_eskf_predict_and_fuse_sensors(&e_air, t, 0.014f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(fabsf(e_air.vel_body_fwd) < 0.20f);
+    assert(fabsf(e_air.vel_body_left) < 0.20f);
+
+    /* 2. Reproduce Bug #008 Episode #11: ground takeoff spool-up (tof=20 mm < 0.18 m),
+     *    even if acc_calib_done == 1, tilted 7 deg on floor with 0.30 g contact/spool accel
+     *    MUST NOT pump vl to -1.71..-3.96 m/s before liftoff! */
+    TargetEskf e_gnd;
+    target_eskf_init(&e_gnd, 0.0f, 0.02f, 1.05f);
+    e_gnd.calib_done = 1;
+    e_gnd.acc_calib_done = 1;
+    msp.roll_deg = 7.3f;
+    msp.mission_accel_g[0] = -0.10f;
+    msp.mission_accel_g[1] = 0.30f;
+    mtf.distance_mm = 20;
+    for (int k = 1; k <= 30; ++k) {
+        uint64_t t = 2000 + (uint64_t)(k * 14);
+        msp.last_mission_ms = t;
+        mtf.range_received_ms = t;
+        mtf.received_ms = t;
+        target_eskf_push_thrust(&e_gnd, 1.45f * mg, 0.014f);
+        target_eskf_predict_and_fuse_sensors(&e_gnd, t, 0.014f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(fabsf(e_gnd.vel_body_fwd) < 0.20f);
+    assert(fabsf(e_gnd.vel_body_left) < 0.30f);
+
+    /* 3. Reproduce Bug #009 (v2_flight_2a Ep #1/#3): sustained forward pitch (+18 deg) at
+     *    yaw +22 deg with dark-floor flow_quality == 0 MUST NOT pump forward thrust into
+     *    phantom world accel bias b_a (x[6..7]) via P[6..7][3..4] cross-covariance! */
+    TargetEskf e_fwd;
+    target_eskf_init(&e_fwd, 0.0f, 0.033f, 1.05f);
+    e_fwd.calib_done = 1;
+    e_fwd.acc_calib_done = 1;
+    e_fwd.z_arena_m = 1.00f;
+    e_fwd.h_agl_m = 1.00f;
+    e_fwd.tof_initialized = 1;
+    e_fwd.tof_valid = 1;
+    msp.roll_deg = 0.0f;
+    msp.pitch_deg = 18.0f;
+    msp.yaw_deg = 22.0f;
+    msp.mission_accel_g[0] = -0.05f;
+    msp.mission_accel_g[1] = 0.0f;
+    msp.mission_accel_g[2] = 1.05f;
+    mtf.distance_mm = 1050;
+    mtf.flow_quality = 0;
+    for (int k = 1; k <= 100; ++k) {
+        uint64_t t = 3000 + (uint64_t)(k * 14);
+        msp.last_mission_ms = t;
+        mtf.range_received_ms = t;
+        mtf.received_ms = t;
+        target_eskf_push_thrust(&e_fwd, mg / cosf(18.0f * 0.01745329f), 0.014f);
+        target_eskf_predict_and_fuse_sensors(&e_fwd, t, 0.014f, &msp, &mtf, 8, 0.0f, 1, 1);
+    }
+    assert(fabsf(e_fwd.x[6]) < 0.02f);
+    assert(fabsf(e_fwd.x[7]) < 0.02f);
+
+    printf("test_noflow_uncalibrated_accel_and_ground_takeoff_safety PASS "
+           "(air_v=[%.3f,%.3f] gnd_v=[%.3f,%.3f] noflow_ba=[%.4f,%.4f])\n",
+           e_air.vel_body_fwd, e_air.vel_body_left,
+           e_gnd.vel_body_fwd, e_gnd.vel_body_left,
+           e_fwd.x[6], e_fwd.x[7]);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -1145,5 +1457,8 @@ int main(void)
     test_orthogonal_4pt_roll_tilt_and_altitude_anchor();
     test_post_impact_descent_no_terrain_ratchet_and_low_agl_recovery();
     test_green_continuity_and_tof_step_off_vz_safety();
+    test_barometer_fusion_arbitration_and_propwash_gating();
+    test_v2_inverted_camera_and_mtf_lever_arm();
+    test_noflow_uncalibrated_accel_and_ground_takeoff_safety();
     return 0;
 }

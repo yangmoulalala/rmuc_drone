@@ -1,4 +1,5 @@
 #include "../autopilot_core.h"
+#include "../flight_control.h"
 #include "../hardware_config.h"
 
 #include <assert.h>
@@ -23,8 +24,13 @@ static void test_adaptive_standoff_and_tw_cap(void)
     /* Low battery sag: graceful speed cap must activate rather than starving vertical lift */
     float v_low = 0, tw_low = 0;
     int cap_low = 0;
+#if DRONE_HW_VERSION == 2
+    (void)autopilot_compute_standoff(2.8f, 0.85f, 6.20f, &v_low, &cap_low, &tw_low);
+    assert(tw_low > 1.5f && v_low <= 2.8f);
+#else
     (void)autopilot_compute_standoff(2.8f, 0.85f, 3.05f, &v_low, &cap_low, &tw_low);
     assert(cap_low == 1 && v_low < 2.8f);
+#endif
     printf("test_adaptive_standoff_and_tw_cap PASS (d1.4=%.2f d2.6=%.2f d3.0=%.2f v_low=%.2f)\n",
            d14, d26, d30, v_low);
 }
@@ -41,7 +47,8 @@ static void test_20m_profile_and_fsm_transitions(void)
 
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.95f;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 8.10f : 3.95f;
     msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
 
     Mtf02Sample mtf = {0};
@@ -103,7 +110,8 @@ static void test_commit_gate_and_strike_controls(void)
 
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.25f;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.40f : 3.25f;
     msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
 
     Mtf02Sample mtf = {0};
@@ -214,7 +222,8 @@ static void test_escape_arrest_and_retreat_handoff(void)
 {
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.70f;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.80f : 3.70f;
     msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
 
     Mtf02Sample mtf = {0};
@@ -394,7 +403,8 @@ static void test_real_flight_impact_damping_and_speed_lead(void)
 {
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.44f;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.50f : 3.44f;
     msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
 
     Mtf02Sample mtf = {0};
@@ -500,7 +510,7 @@ static void test_anchored_lost_vision_research_and_calm_retreat(void)
     memset(&msp, 0, sizeof(msp));
     msp.attitude_valid = 1;
     msp.battery_valid = 1;
-    msp.battery_volts = 3.60f;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.70f : 3.60f;
     msp.rc_count = 8;
 
     Mtf02Sample mtf;
@@ -609,7 +619,8 @@ static void test_impact_arrest_falling_lift_and_fast_green_cruise(void)
 {
     MspClient msp = {0};
     msp.attitude_valid = 1; msp.imu_valid = 1;
-    msp.battery_valid = 1; msp.battery_cells = 1; msp.battery_volts = 3.25f;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.40f : 3.25f;
     msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
 
     Mtf02Sample mtf = {0};
@@ -695,6 +706,227 @@ static void test_impact_arrest_falling_lift_and_fast_green_cruise(void)
     puts("test_impact_arrest_falling_lift_and_fast_green_cruise PASS");
 }
 
+static void test_airborne_start_yaw_calm_and_ground_takeoff_level(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 7.90f : 3.70f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1070;
+    mtf.valid = 1; mtf.flow_quality = 110;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+
+    /* 1. Bug #008 Ep #8 + restored scan speed: airborne_start at 1.07 m holds heading calmly
+     *    for the first 0.5 s, then resumes full 72 deg/s / <= 1.6 rad/s wide-angle yaw scan. */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        float max_yaw_first_450ms = 0.0f;
+        float max_yaw_all_scan = 0.0f;
+        for (int k = 0; k < 400; ++k) {
+            uint64_t t = 1000 + (uint64_t)(k * 14);
+            msp.last_mission_ms = t;
+            mtf.range_received_ms = t;
+            mtf.received_ms = t;
+            assert(autopilot_core_step(&ap, t, &in, &out) == 0);
+            assert(ap.state == AP_LONG_RANGE_FUNNEL);
+            float yr = fabsf(out.action[3] * FLIGHT_MAX_RATE_RAD_S);
+            if (t - 1000 < 450 && yr > max_yaw_first_450ms) max_yaw_first_450ms = yr;
+            if (yr > max_yaw_all_scan) max_yaw_all_scan = yr;
+        }
+        assert(max_yaw_first_450ms < 0.05f);
+        assert(max_yaw_all_scan > 1.00f && max_yaw_all_scan <= 1.62f);
+    }
+
+    /* 2. Bug #008 Ep #11: ground takeoff (tof=20 mm) stays dead-level even if ESKF carries
+     *    residual lateral velocity, so the quad lifts cleanly off the floor. */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        mtf.distance_mm = 20;
+        mtf.range_received_ms = 1000;
+        mtf.received_ms = 1000;
+        msp.last_mission_ms = 1000;
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.state = AP_TAKEOFF_CLIMB;
+        ap.state_entered_ms = 1900;
+        ap.eskf.calib_done = 1;
+        ap.eskf.tof_initialized = 1;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.h_agl_m = 0.02f;
+        ap.eskf.z_arena_m = 0.02f;
+        ap.eskf.x[3] = 2.0f;
+        ap.eskf.x[4] = -3.5f;
+        msp.roll_deg = 0.0f;
+        msp.pitch_deg = 0.0f;
+        msp.last_mission_ms = 2000;
+        mtf.range_received_ms = 2000;
+        mtf.received_ms = 2000;
+        assert(autopilot_core_step(&ap, 2000, &in, &out) == 0);
+        assert(fabsf(out.action[1] * FLIGHT_MAX_RATE_RAD_S) < 0.10f);
+        assert(fabsf(out.action[2] * FLIGHT_MAX_RATE_RAD_S) < 0.10f);
+    }
+
+    puts("test_airborne_start_yaw_calm_and_ground_takeoff_level PASS");
+}
+
+static void test_v2_vibration_floor_no_false_impact_and_real_hit_detect(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 8.00f : 3.80f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1050;
+    mtf.valid = 1; mtf.flow_quality = 95;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+
+    /* 1. Bug #010 regression: even if runtime_params passes legacy V1 impact_g=1.00,
+     *    V2 hover vibration (imp=2.4..3.2 g, fwd=1.6..2.3 g) learned during standoff MUST
+     *    NOT false-trigger commit_impact at r_fwd=0.60 m OR retreat_secondary_impact! */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        cfg.impact_fwd_decel_g = 1.00f;
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        mtf.range_received_ms = 1000;
+        mtf.received_ms = 1000;
+        msp.last_mission_ms = 1000;
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+
+        ap.state = AP_STANDOFF_ALIGN;
+        ap.state_entered_ms = 1000;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.last_vis_kind = VISION_LAMP_PAIR;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.x[0] = 1.05f;
+        ap.eskf.x[1] = 0.0f;
+        ap.eskf.x[2] = 0.01f;
+        ap.eskf.z_arena_m = 1.05f;
+        ap.eskf.h_agl_m = 1.05f;
+        ap.eskf.tof_valid = 1;
+        ap.eskf.flow_valid = 1;
+
+        for (int k = 1; k <= 50; ++k) {
+            uint64_t t = 1000 + (uint64_t)(k * 14);
+            ap.eskf.last_vis_ms = t;
+            ap.eskf.x[0] = 1.05f;
+            ap.eskf.x[1] = 0.0f;
+            ap.eskf.x[2] = 0.01f;
+            msp.mission_impact_peak_g = (k % 2 == 0) ? 2.80f : 3.20f;
+            msp.mission_forward_decel_peak_g = (k % 2 == 0) ? 1.85f : 2.30f;
+            msp.last_mission_ms = t;
+            mtf.range_received_ms = t;
+            mtf.received_ms = t;
+            assert(autopilot_core_step(&ap, t, &in, &out) == 0);
+        }
+        assert(ap.vib_fwd_floor_g > 1.80f && ap.vib_tot_floor_g > 2.60f);
+
+        /* Enter AP_COMMIT_STRIKE at r=0.60 m with V2 motor buzz (fwd=2.55, imp=3.14): no false hit! */
+        ap.state = AP_COMMIT_STRIKE;
+        ap.state_entered_ms = 1800;
+        ap.eskf.x[0] = 0.60f;
+        ap.eskf.x[1] = 0.0f;
+        ap.eskf.x[2] = 0.01f;
+        ap.eskf.x[3] = 0.80f;
+        msp.pitch_deg = 12.0f;
+        msp.mission_impact_peak_g = 3.14f;
+        msp.mission_forward_decel_peak_g = 2.55f;
+        for (int k = 1; k <= 20; ++k) {
+            uint64_t t = 1800 + (uint64_t)(k * 14);
+            ap.eskf.x[0] = 0.60f; /* stay inside r_fwd < 0.65 early-impact gate */
+            ap.eskf.last_vis_ms = t;
+            msp.last_mission_ms = t;
+            mtf.range_received_ms = t;
+            mtf.received_ms = t;
+            assert(autopilot_core_step(&ap, t, &in, &out) == 0);
+            assert(ap.state == AP_COMMIT_STRIKE);
+        }
+
+        /* In AP_RETREAT_RESET at elapsed=200 ms with same V2 buzz: no false secondary impact! */
+        ap.state = AP_RETREAT_RESET;
+        ap.state_entered_ms = 2200;
+        ap.retreat_target_m = 1.05f;
+        msp.pitch_deg = -7.0f;
+        msp.mission_impact_peak_g = 2.62f;
+        msp.mission_forward_decel_peak_g = 2.55f;
+        msp.last_mission_ms = 2400;
+        mtf.range_received_ms = 2400;
+        mtf.received_ms = 2400;
+        assert(autopilot_core_step(&ap, 2400, &in, &out) == 0);
+        assert(ap.state == AP_RETREAT_RESET);
+
+        /* Real armor collision in AP_TERMINAL_BALLISTIC (imp=7.5 g, fwd=6.0 g) MUST trigger! */
+        ap.state = AP_TERMINAL_BALLISTIC;
+        ap.state_entered_ms = 2500;
+        ap.ballistic_fwd_speed_m_s = 1.45f;
+        ap.eskf.x[0] = 0.16f;
+        ap.eskf.x[3] = 1.45f;
+        msp.pitch_deg = 6.0f;
+        msp.mission_impact_peak_g = 7.50f;
+        msp.mission_forward_decel_peak_g = 6.00f;
+        msp.last_mission_ms = 2560;
+        mtf.range_received_ms = 2560;
+        mtf.received_ms = 2560;
+        assert(autopilot_core_step(&ap, 2560, &in, &out) == 0);
+        assert(ap.state == AP_IMPACT_ARREST);
+        assert(ap.impact_count == 1);
+    }
+
+    /* 2. Quiet V1 baseline (fwd=0.15 g, imp=0.80 g) still triggers on gentle 3.39 / 3.33 g hit edge */
+    {
+        AutopilotConfig cfg;
+        autopilot_config_default(&cfg);
+        cfg.impact_fwd_decel_g = 1.00f;
+        AutopilotCore ap;
+        autopilot_core_reset(&ap, &cfg);
+        mtf.range_received_ms = 1000;
+        mtf.received_ms = 1000;
+        msp.last_mission_ms = 1000;
+        assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+        ap.vib_fwd_floor_g = 0.15f;
+        ap.vib_tot_floor_g = 1.60f;
+        ap.state = AP_TERMINAL_BALLISTIC;
+        ap.state_entered_ms = 2000;
+        ap.ballistic_fwd_speed_m_s = 1.45f;
+        ap.eskf.calib_done = 1;
+        ap.eskf.target_locked = 1;
+        ap.eskf.armor_yaw_rad = 3.14159265f;
+        ap.eskf.x[0] = 0.15f;
+        ap.eskf.x[3] = 1.20f;
+        msp.pitch_deg = 2.0f;
+        msp.mission_impact_peak_g = 3.39f;
+        msp.mission_forward_decel_peak_g = 3.33f;
+        msp.last_mission_ms = 2050;
+        mtf.range_received_ms = 2050;
+        mtf.received_ms = 2050;
+        assert(autopilot_core_step(&ap, 2050, &in, &out) == 0);
+        assert(ap.state == AP_IMPACT_ARREST);
+        assert(ap.impact_count == 1);
+    }
+
+    puts("test_v2_vibration_floor_no_false_impact_and_real_hit_detect PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -704,5 +936,7 @@ int main(void)
     test_real_flight_impact_damping_and_speed_lead();
     test_anchored_lost_vision_research_and_calm_retreat();
     test_impact_arrest_falling_lift_and_fast_green_cruise();
+    test_airborne_start_yaw_calm_and_ground_takeoff_level();
+    test_v2_vibration_floor_no_false_impact_and_real_hit_detect();
     return 0;
 }

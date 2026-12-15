@@ -138,6 +138,10 @@ typedef struct {
     unsigned session_strikes_completed;
     int last_impact_succeeded;
 
+    /* Online free-flight vibration envelope (separates 2S/ICM42688P hover buzz from impacts) */
+    float vib_fwd_floor_g;
+    float vib_tot_floor_g;
+
     /* Additive vertical hover trim */
     float hover_az_trim;
 

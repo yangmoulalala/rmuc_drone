@@ -144,6 +144,30 @@ static int eskf_scalar_update(TargetEskf *e, const float H[ESKF_DIM], float resi
     return 1;
 }
 
+/* Decoupled velocity-only scalar damping update used strictly when !flow_valid && !tight_armor.
+ * Updates only velocity state x[idx] (idx in {3, 4}) and clears its P[idx][6..7] cross-covariance
+ * so zero-flow damping / coarse rotor-drag fallback NEVER pumps forward pitch thrust into
+ * unobservable world horizontal accel bias b_a (x[6..7]) (Bug #009). */
+static void eskf_vel_only_update(TargetEskf *e, int idx, float residual, float r_var)
+{
+    if (!e || idx < 3 || idx > 4 || !isfinite(residual) || !isfinite(r_var) || r_var <= 1e-6f)
+        return;
+    e->P[idx][6] = e->P[6][idx] = 0.0f;
+    e->P[idx][7] = e->P[7][idx] = 0.0f;
+    float p_vv = e->P[idx][idx];
+    if (!isfinite(p_vv) || p_vv <= 1e-7f) return;
+    float S = p_vv + r_var;
+    float K = p_vv / S;
+    e->x[idx] += K * residual;
+    float scale = 1.0f - K;
+    e->P[idx][idx] = fmaxf(1e-7f, scale * p_vv);
+    for (int j = 0; j < ESKF_DIM; ++j) {
+        if (j == idx || j == 6 || j == 7) continue;
+        e->P[idx][j] *= scale;
+        e->P[j][idx] = e->P[idx][j];
+    }
+}
+
 static void clamp_state_bounds(TargetEskf *e)
 {
     for (int i = 0; i < 3; ++i) {
@@ -299,12 +323,13 @@ static void apply_mtf_alignment(unsigned alignment, float rotation_deg,
  * [end - interval, end] (matches flight-proven position_hold.c:flow_gyro), plus
  * angular-rate excursion span across [start - 15 ms, end + 20 ms] to detect rapid
  * pitch/roll snap reversals where small timing/scale mismatch leaks into flow velocity. */
-static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *mtf,
-                                      float delay_ms, const float bias[3],
-                                      float gx_gy[2], float *w_span_out)
+static void integrate_delayed_gyro_xyz(const MspClient *msp, const Mtf02Sample *mtf,
+                                       float delay_ms, const float bias[3],
+                                       float g_xyz[3], float *w_span_out)
 {
-    gx_gy[0] = msp->rates_rad_s[0] - bias[0];
-    gx_gy[1] = msp->rates_rad_s[1] - bias[1];
+    g_xyz[0] = msp->rates_rad_s[0] - bias[0];
+    g_xyz[1] = msp->rates_rad_s[1] - bias[1];
+    g_xyz[2] = msp->rates_rad_s[2] - bias[2];
     if (w_span_out) *w_span_out = 0.0f;
     unsigned n = msp->gyro_history_count;
     if (!n || n > MSP_GYRO_HISTORY) return;
@@ -350,7 +375,7 @@ static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *m
     if (mono && msp->gyro_history[0].time_ms <= start && end <= msp->gyro_history[n - 1].time_ms) {
         unsigned idx = 0;
         while (idx + 1 < n && msp->gyro_history[idx + 1].time_ms <= start) ++idx;
-        double sum[2] = {0.0, 0.0};
+        double sum[3] = {0.0, 0.0, 0.0};
         double t = start;
         while (t < end && idx + 1 < n) {
             double left = msp->gyro_history[idx].time_ms;
@@ -359,7 +384,7 @@ static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *m
             if (right > left && next > t) {
                 double a0 = (t - left) / (right - left);
                 double a1 = (next - left) / (right - left);
-                for (unsigned a = 0; a < 2; ++a) {
+                for (unsigned a = 0; a < 3; ++a) {
                     double w0 = (double)msp->gyro_history[idx].rates[a];
                     double w1 = (double)msp->gyro_history[idx + 1].rates[a];
                     sum[a] += (w0 + 0.5 * (a0 + a1) * (w1 - w0)) * (next - t) / interval;
@@ -368,8 +393,7 @@ static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *m
             t = next;
             if (idx + 1 < n && msp->gyro_history[idx + 1].time_ms <= t) ++idx;
         }
-        gx_gy[0] = (float)sum[0] - bias[0];
-        gx_gy[1] = (float)sum[1] - bias[1];
+        for (unsigned a = 0; a < 3; ++a) g_xyz[a] = (float)sum[a] - bias[a];
         return;
     }
 
@@ -384,8 +408,7 @@ static void integrate_delayed_gyro_xy(const MspClient *msp, const Mtf02Sample *m
             best = i;
         }
     }
-    gx_gy[0] = msp->gyro_history[best].rates[0] - bias[0];
-    gx_gy[1] = msp->gyro_history[best].rates[1] - bias[1];
+    for (unsigned a = 0; a < 3; ++a) g_xyz[a] = msp->gyro_history[best].rates[a] - bias[a];
 }
 
 void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float dt_s,
@@ -577,10 +600,72 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
     e->P[8][8] = fminf(0.010f, e->P[8][8] + q_k * dt_s);
     e->P[9][9] = fminf(0.35f, e->P[9][9] + q_yaw * dt_s);
 
+    /* ---- 1B. Onboard FC Barometer (DPS310/BMP280) Conditioning & Propwash Gating ----
+     * Ground-idle zeroing + online steady-hover propwash/drift bias tracking + throttle-slew
+     * gating (blocks +0.5..1.3 m propwash suction spikes on sharp throttle punches and -0.8 m
+     * ground-effect offset near the floor while preserving fast terrain-step arbitration). */
+    float dT_dt = fabsf(T_use - e->baro_prev_thrust_n) / fmaxf(0.005f, dt_s);
+    e->baro_prev_thrust_n = T_use;
+    float a_tr = dt_s / (0.25f + dt_s);
+    e->baro_thr_rate_lpf += a_tr * (clipf(dT_dt, 0.0f, 30.0f) - e->baro_thr_rate_lpf);
+
+    int baro_fresh = msp->baro_valid && isfinite(msp->baro_alt_m) &&
+                     isfinite(msp->baro_vario_m_s) &&
+                     now_ms >= msp->last_baro_ms && (now_ms - msp->last_baro_ms) <= 250;
+    int baro_calm = 0;
+    float z_baro_raw_now = e->z_launch_m;
+    if (baro_fresh) {
+        if (!airborne) {
+            /* Zero on ground only when motors are idle (avoid ground-effect pressure surge). */
+            if (!armed || T_use < 0.25f * mg) {
+                e->baro_zero_sum_m += msp->baro_alt_m;
+                ++e->baro_zero_samples;
+                e->baro_zero_m = e->baro_zero_sum_m / (float)e->baro_zero_samples;
+                e->baro_zero_valid = 1;
+            }
+            if (e->baro_zero_valid) {
+                e->baro_bias_m = 0.0f;
+                e->baro_z_m = e->z_launch_m;
+                e->baro_vario_m_s = 0.0f;
+                e->baro_valid = 1;
+                e->last_baro_ms = msp->last_baro_ms;
+            }
+        } else {
+            if (!e->baro_zero_valid) {
+                /* Mid-air launch fallback: anchor baro zero to current z_arena_m. */
+                e->baro_zero_m = msp->baro_alt_m - (e->z_arena_m - e->z_launch_m);
+                e->baro_zero_valid = 1;
+                e->baro_bias_m = 0.0f;
+                e->baro_z_m = e->z_arena_m;
+                e->baro_bias_locked = 1;
+            }
+            z_baro_raw_now = e->z_launch_m + (msp->baro_alt_m - e->baro_zero_m);
+            baro_calm = (e->h_agl_m > 0.28f || !e->tof_valid) &&
+                        (e->baro_thr_rate_lpf < 2.2f) &&
+                        (fabsf(msp->baro_vario_m_s) < 2.8f);
+            if (msp->last_baro_ms != e->last_baro_ms && fabsf(z_baro_raw_now) < 30.0f) {
+                float z_corr = z_baro_raw_now - e->baro_bias_m;
+                float dz = z_corr - e->baro_z_m;
+                if (!baro_calm) dz = clipf(dz, -0.20f, 0.20f);
+                float alpha_b = baro_calm ? 0.45f : 0.12f;
+                e->baro_z_m = e->baro_valid ? (e->baro_z_m + alpha_b * dz) : z_corr;
+                float v_in = clipf(msp->baro_vario_m_s, -4.0f, 4.0f);
+                e->baro_vario_m_s += (baro_calm ? 0.35f : 0.10f) * (v_in - e->baro_vario_m_s);
+                e->baro_valid = 1;
+                e->last_baro_ms = msp->last_baro_ms;
+            }
+        }
+    } else if (now_ms > e->last_baro_ms + 350) {
+        e->baro_valid = 0;
+    }
+
     /* ---- 2. Terrain-Step-Immune ToF Height Update ---- */
     if (mtf && mtf->range_valid && mtf->range_quality > 0 &&
         mtf->distance_mm >= 20 && mtf->distance_mm <= 5800 && cos_tilt > 0.50f) {
-        float raw_h = (float)mtf->distance_mm * 0.001f * cos_tilt;
+        /* Compensate longitudinal MTF02P lever arm (R_wb[6] = -sin(pitch)):
+         * sensor world Z offset relative to COM is R_wb[6] * MTF02_OFFSET_X_M. */
+        float raw_h = fmaxf(0.02f, (float)mtf->distance_mm * 0.001f * cos_tilt -
+                                   R_wb[6] * MTF02_OFFSET_X_M);
         e->h_agl_m = raw_h;
         e->tof_valid = 1;
         if (!e->tof_initialized) {
@@ -637,6 +722,23 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                                   e->terrain_ascent_streak < 14 &&
                                   e->terrain_ascent_accum_m < 0.65f &&
                                   raw_jump < -0.032f && slope_err < -0.035f;
+
+            /* Barometer terrain-step vs real-descent arbitration (cures Bugs #005/#007):
+             * If bias-tracked baro ALSO dropped alongside raw ToF (baro_z - raw_h shows no new
+             * elevated terrain under the drone), veto terrain_z_m ascent so real post-impact
+             * descents are NEVER misclassified as rising plinths! */
+            if (airborne && e->baro_valid && e->baro_bias_locked && baro_calm &&
+                (hard_cliff_up || slope_ascent_ok)) {
+                float z_baro_inst = baro_fresh ? (z_baro_raw_now - e->baro_bias_m) : e->baro_z_m;
+                float z_baro_arb = fminf(e->baro_z_m, z_baro_inst);
+                float terr_baro = clipf(z_baro_arb - raw_h, 0.0f, terrain_ascent_cap);
+                float terr_baro_gain = terr_baro - e->terrain_z_m;
+                if (terr_baro_gain < fmaxf(0.10f, 0.50f * (-raw_jump))) {
+                    hard_cliff_up = 0;
+                    slope_ascent_ok = 0;
+                    ++e->baro_veto_count;
+                }
+            }
 
             if (hard_cliff_down) {
                 float old_tz = e->terrain_z_m;
@@ -744,6 +846,23 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 float Hz[ESKF_DIM] = {0};
                 Hz[5] = 1.0f;
                 eskf_scalar_update(e, Hz, e->vz_m_s - e->x[5], 0.18f * 0.18f, 3.0f, 0.0f, 0);
+
+                /* Online steady-hover propwash + thermal drift baro bias tracking:
+                 * Pause when over a raised plinth (terrain_z_m > 0.02) or during sharp throttle
+                 * transients so plinth steps & suction spikes never corrupt baro_bias_m. */
+                if (airborne && baro_fresh && e->baro_zero_valid && baro_calm &&
+                    raw_h > 0.30f && cos_tilt > 0.85f &&
+                    e->terrain_z_m <= 0.02f && fabsf(raw_jump) < 0.03f) {
+                    float bias_meas = z_baro_raw_now - e->z_arena_m;
+                    if (isfinite(bias_meas) && fabsf(bias_meas) < 5.0f) {
+                        float tau_b = e->baro_bias_locked ? 3.5f : 0.50f;
+                        float ab = tof_dt / (tau_b + tof_dt);
+                        e->baro_bias_m += ab * (bias_meas - e->baro_bias_m);
+                        e->baro_z_m = z_baro_raw_now - e->baro_bias_m;
+                        if (fabsf(bias_meas - e->baro_bias_m) < 0.08f)
+                            e->baro_bias_locked = 1;
+                    }
+                }
             }
             e->prev_raw_tof_m = raw_h;
             e->has_prev_raw_tof = 1;
@@ -762,6 +881,19 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float z_pnp = clipf(e->aim_altitude_m - e->x[2], 0.05f, 3.60f);
             e->z_arena_m += 0.45f * (z_pnp - e->z_arena_m);
             e->vz_m_s = e->x[5];
+        } else if (e->baro_valid && e->baro_zero_valid) {
+            /* Barometer backup during ToF dropout / steep tilt: keeps altitude & vz bounded
+             * without open-loop inertial runaway (down-weighted during throttle punches). */
+            float z_b = clipf(e->baro_z_m, 0.05f, 4.50f);
+            float g_z = baro_calm ? 0.14f : 0.04f;
+            float g_v = baro_calm ? 0.18f : 0.05f;
+            e->z_arena_m += g_z * (z_b - e->z_arena_m);
+            e->vz_m_s = (1.0f - g_v) * e->vz_m_s + g_v * e->baro_vario_m_s;
+            e->vz_m_s = clipf(e->vz_m_s, -4.0f, 4.0f);
+            float Hz[ESKF_DIM] = {0};
+            Hz[5] = 1.0f;
+            float r_v = baro_calm ? (0.35f * 0.35f) : (0.90f * 0.90f);
+            eskf_scalar_update(e, Hz, e->baro_vario_m_s - e->x[5], r_v, 3.0f, 0.0f, 0);
         } else if (e->green_locked && e->green_streak >= 2 &&
                    now_ms <= e->last_green_ms + 500 && e->aim_altitude_m >= 0.30f) {
             /* Base green beacon sits ~10-20 cm above armor (Z_green ~ aim_altitude + 0.15 m).
@@ -810,9 +942,9 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             e->last_flow_integ_ms = mtf->received_ms;
         } else if (mtf->flow_quality >= 38) {
             float delay_ms = mtf->has_flow_delay ? mtf->flow_delay_ms : MTF02_DEFAULT_FLOW_DELAY_MS;
-            float gx_gy[2];
+            float g_xyz[3];
             float w_span = 0.0f;
-            integrate_delayed_gyro_xy(msp, mtf, delay_ms, e->gyro_bias, gx_gy, &w_span);
+            integrate_delayed_gyro_xyz(msp, mtf, delay_ms, e->gyro_bias, g_xyz, &w_span);
 
             if (w_span > 2.2f) {
                 /* Violent angular jerk across the flow integration window: derotation timing
@@ -826,8 +958,9 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 float h_surf = e->tof_valid
                                    ? fmaxf(0.08f, e->h_agl_m)
                                    : clipf(e->z_arena_m - e->terrain_z_m, 0.20f, 3.00f);
-                float v_fwd_b = -(fy_b - gx_gy[1]) * h_surf;
-                float v_left_b = (fx_b - gx_gy[0]) * h_surf;
+                /* Subtract sensor lever-arm lateral velocity (omega x r_mtf)_y = wz * MTF02_OFFSET_X_M */
+                float v_fwd_b = -(fy_b - g_xyz[1]) * h_surf;
+                float v_left_b = (fx_b - g_xyz[0]) * h_surf - g_xyz[2] * MTF02_OFFSET_X_M;
 
                 /* Rotate body horizontal velocity into Launch-Local FLU */
                 float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
@@ -857,7 +990,7 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
 
                 /* Softened optical-flow noise with physics-based gyro-derotation uncertainty
                  * (lens scale error ~14% * |w_xy| + timing/window mismatch ~0.55 * w_span) * h_surf. */
-                float w_xy_norm = hypotf(gx_gy[0], gx_gy[1]);
+                float w_xy_norm = hypotf(g_xyz[0], g_xyz[1]);
                 float sigma_rot = (0.14f * w_xy_norm + 0.55f * w_span) * h_surf;
                 float sigma_v = (0.34f - 0.14f * q_norm) + (e->tof_valid ? 0.0f : 0.22f) + sigma_rot;
                 float r_var = sigma_v * sigma_v;
@@ -896,22 +1029,36 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float ba_decay = fmaxf(0.85f, 1.0f - 0.60f * dt_s);
             e->x[6] *= ba_decay;
             e->x[7] *= ba_decay;
-            if (msp->mission_supported && now_ms <= msp->last_mission_ms + 120 &&
-                cos_tilt > 0.72f && msp->mission_impact_peak_g < 2.40f &&
-                fabsf(msp->rates_rad_s[0]) < 2.2f && fabsf(msp->rates_rad_s[1]) < 2.2f) {
+            /* Hard safety gate (Bug #008):
+             *  - NEVER invert raw horizontal accel into velocity on the floor (h_agl < 0.18 m),
+             *    where ground contact tilt/spool vibration immediately pumps +-3.9 m/s phantom drift.
+             *  - NEVER invert raw horizontal accel when preflight static acc_bias_g calibration
+             *    did not run (e.g. airborne_start hand-release), where a small uncalibrated mount
+             *    offset pumps +-3.5 m/s phantom velocity into a full-tilt wall crash! */
+            int lift_off_clear = (!e->tof_valid) || (e->h_agl_m >= 0.18f);
+            if (e->acc_calib_done && lift_off_clear &&
+                msp->mission_supported && now_ms <= msp->last_mission_ms + 120 &&
+                cos_tilt > 0.85f && msp->mission_impact_peak_g < 1.45f &&
+                fabsf(msp->rates_rad_s[0]) < 1.4f && fabsf(msp->rates_rad_s[1]) < 1.4f) {
                 float fx_b = (msp->mission_accel_g[0] - e->acc_bias_g[0]) * G_ACC;
                 float fy_b = (msp->mission_accel_g[1] - e->acc_bias_g[1]) * G_ACC;
-                float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
-                float f_wx = cy * fx_b - sy * fy_b;
-                float f_wy = sy * fx_b + cy * fy_b;
-                const float c_drag_obs = 0.78f;
-                float vx_drag = clipf(-f_wx / c_drag_obs, -4.0f, 4.0f);
-                float vy_drag = clipf(-f_wy / c_drag_obs, -4.0f, 4.0f);
-                float r_v = 0.85f * 0.85f;
-                float Hx[ESKF_DIM] = {0}; Hx[3] = 1.0f;
-                float Hy[ESKF_DIM] = {0}; Hy[4] = 1.0f;
-                eskf_scalar_update(e, Hx, vx_drag - e->x[3], r_v, 2.5f, 6.0f, 1);
-                eskf_scalar_update(e, Hy, vy_drag - e->x[4], r_v, 2.5f, 6.0f, 1);
+                if (hypotf(fx_b, fy_b) < 2.6f) {
+                    float cy = cosf(rel_yaw_rad), sy = sinf(rel_yaw_rad);
+                    float f_wx = cy * fx_b - sy * fy_b;
+                    float f_wy = sy * fx_b + cy * fy_b;
+                    const float c_drag_obs = 0.78f;
+                    float vx_drag = clipf(-f_wx / c_drag_obs, -2.2f, 2.2f);
+                    float vy_drag = clipf(-f_wy / c_drag_obs, -2.2f, 2.2f);
+                    float r_v = 2.2f * 2.2f;
+                    eskf_vel_only_update(e, 3, vx_drag - e->x[3], r_v);
+                    eskf_vel_only_update(e, 4, vy_drag - e->x[4], r_v);
+                }
+            } else {
+                /* On-ground spool-up or uncalibrated airborne no-flow: gently damp open-loop
+                 * velocity toward zero without touching b_a (x[6..7]). */
+                float r_damp = lift_off_clear ? (2.8f * 2.8f) : (0.65f * 0.65f);
+                eskf_vel_only_update(e, 3, -e->x[3], r_damp);
+                eskf_vel_only_update(e, 4, -e->x[4], r_damp);
             }
         }
     }
@@ -984,7 +1131,9 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                                     green_ray_w_now[2] * e->green_ray_w[2], -1.0f, 1.0f);
                 float max_ang = 0.14f + 0.50f * fminf(dt_g, 0.35f); /* ~8 deg @ 70 Hz */
                 if (cos_g < cosf(max_ang)) {
-                    /* Outlier / competing green source: require >= 6 consistent frames to switch */
+                    /* Outlier / competing green source: require >= 18 consistent frames (~250 ms)
+                     * to switch while current lock is active so intermittent competing room lights
+                     * or wall reflections cannot hijack the forward green beacon (Bug #009). */
                     if (e->green_cand_streak > 0 && now_ms <= e->green_cand_ms + 250) {
                         float cos_c = clipf(green_ray_w_now[0] * e->green_cand_ray_w[0] +
                                             green_ray_w_now[1] * e->green_cand_ray_w[1] +
@@ -1009,7 +1158,7 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                         memcpy(e->green_cand_ray_w, green_ray_w_now, sizeof(green_ray_w_now));
                     }
                     e->green_cand_ms = now_ms;
-                    if (e->green_cand_streak >= 6) {
+                    if (e->green_cand_streak >= 18) {
                         switched_cluster = 1;
                         e->green_cand_streak = 0;
                     } else {

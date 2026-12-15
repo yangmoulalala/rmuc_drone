@@ -128,6 +128,70 @@
 
 ---
 
+## Bug #008 · V2 首飞无光流/贴地 `0x2F31` 加速度阻力泵出 `±3.9 m/s` 幻觉速度 + 大偏航搜索饱和憋出 `M3` 脱步翻滚
+
+- **日期**：2026-12-15（V2 2S 105 g + `LYIF722DUAL` 2 Mbps `0x2F32` 首飞）
+- **日志 / 提交**：`work/v2-logs/v2_flight_1.jsonl`（Episodes #4/#5/#7/#8/#11）+ 飞控 1 kHz 黑盒 `work/v2-logs/bb_eps4_8.bbl`、`bb_ep11.bbl`
+- **试飞现象**：
+  1. 手动模式飞行正常，但多次自主试飞失控：Episode #5 (`t=155.65s`) 与 #7 (`t=191.21s`) 大倾角向左狂飙撞墙；Episode #11 (`t=306.81s`) 地面起飞油门拉到 `1635` 却压在地板上左右打滚无法离地。
+  2. Episode #8 (`t=235.01s`，黑盒 `t=254.688..255.709s`) 在光流正常（`fq=112`）下空中切 `OVERRIDE` 后不足 1 秒突然向左后方翻滚坠地。
+- **根本原因**：
+  1. **无光流/贴地 `3B` 加速度阻力项泵出 `±3.5..3.96 m/s` 幻觉速度**：[target_eskf.c](../onboard/target_eskf.c) `3B` 分支在 `!flow_valid` 时未门控 `acc_calib_done` 与离地高度 `h_agl_m`，且观测方差过硬（`r_v = 0.85^2`）。空中接管（`airborne_start` 未做地面静止 `acc_bias_g` 校准）遇暗地面光流 `fq=0` 时，未校准水平加速度被除 `c_drag_obs=0.78` 在 `0.1–0.3 s` 内泵出 `vf=+3.86 / vl=-3.42 m/s`，控制器维持 `-17.6°..-26.8°` 横滚撞墙；地面起飞第 1 帧（`tof=20 mm, h<0.07 m` 光流关闭）地板倾斜/起转振动在 `14 ms` 内把 `vl` 泵至 `-1.71 -> -3.96 m/s`，控制器在地板上猛打反向横滚导致无法离地。
+  2. **偏航搜靶指令过猛（`-92 deg/s`）叠加重心偏左触发 `M3` ESC 脱步**：黑盒证实 `Sess #6` (`t=254.688s`) 空中接管无缓冲直接进入 `AP_LONG_RANGE_FUNNEL` 并将偏航设定点推至 `-76..-92 deg/s`；在机身偏航受阻/尚未完全放稳的 `433 ms` 内 Betaflight 偏航 `I[2]` 顶死 `-320`，叠加 V2 机身重心明显偏左（悬停左电机 `1250–1550` vs 右电机 `850–950`），将左后 `M3` 持续顶在 `2047` 憋出 ESC 脱步（`t=255.121->255.156s` 电池电压从 `7.61 V` 瞬间弹回空载 `8.08 V`、`accZ` 掉至 `+0.21 g`，随后以 `gy=[-535,-339,+356] deg/s` 向左后方自由落体翻滚）。
+  3. 同步发现 [autopilot_core.c](../onboard/autopilot_core.c) 中 5 处巡航降速电压判断仍硬编码 1S 阈值（`2.82/2.92/2.95/3.00 V`），在 2S 电池下永不触发。
+- **修复与关键位置**：
+  - [target_eskf.c](../onboard/target_eskf.c)：`3B` 阻力速度更新增加硬门控（必须 `acc_calib_done == 1` 且离地 `h_agl_m >= 0.18 m` 且低振低倾角 `cos_tilt > 0.85, impact < 1.45 g`），方差柔化至 `2.2^2`、限幅 `±2.2 m/s`；未满足条件时改为温和零速阻尼，严禁制造幻觉速度。
+  - [autopilot_core.c](../onboard/autopilot_core.c)：① `AP_TAKEOFF_CLIMB` 离地前（`tof_valid && h_agl_m < 0.12 m`）强制水平起飞（`ax=ay=0`、限倾角 `0.10 rad`）；② `airborne_start` 切入 `AP_LONG_RANGE_FUNNEL` 增加 `0.6 s` 稳态航向保持缓冲；③ 将无目标搜靶偏航速率上限降至 `0.95 rad/s`（`54 deg/s`，连续巡扫 `45 deg/s`）、绿灯跟踪上限降至 `1.15 rad/s`；④ 全部巡航电压判断改为按 `battery_filtered_v / HARDWARE_BATTERY_CELLS` 单芯比较。
+- **回归测试**：`onboard/tests/test_target_eskf.c` → `test_noflow_uncalibrated_accel_and_ground_takeoff_safety`、`onboard/tests/test_autopilot_core.c` → `test_airborne_start_yaw_calm_and_ground_takeoff_level`
+- **设计红线**：
+  - 绝不允许在未完成地面静止 `acc_bias_g` 校准或未离地（`h_agl_m < 0.18 m`）时用 `0x2F31` 水平加速度反推速度；
+  - 地面起飞离地前必须保持水平姿态目标，禁止在地板上追踪横向速度误差；
+  - 空中接管与盲搜偏航速率必须留足小桨电调混控余量，禁止瞬间高偏航指令把单侧电机顶死饱和脱步。
+
+---
+
+## Bug #009 · 无光流绿灯前飞通过 `P[6..7][3..4]` 把前飞推力泵成虚假 `b_a` + 绿灯多源劫持偏右撞障碍 & `target_color` 切红未重启生效
+
+- **日期**：2026-12-15（V2 修复 Bug #008 后的连续真机试飞）
+- **日志 / 提交**：`work/v2-logs/v2_flight_2a.jsonl`（Ep #1/#3 绿灯引导偏右撞障碍）、`work/v2-logs/v2_flight_2b.jsonl`（Ep #1/#2/#3 面对目标全程 `vis=0` 原地转圈搜靶）
+- **试飞现象**：
+  1. 前两次绿灯引导试飞（`v2_flight_2a.jsonl`，暗地面 `fq=0, flow_ok=0`）：起飞后前飞过程中机身逐渐右偏（Ep #1 航向 `356.7° -> +18.5°`，Ep #3 `341.3° -> +19.3°`），并保持 `+20.6°` 满俯仰高速冲向右侧障碍物撞击。
+  2. 后三次面对目标试飞（`v2_flight_2b.jsonl`，光流正常 `fq=95..138`）：飞机稳定悬停 15–23 秒不失控，但将装甲板放在正前方时全程 `vis=0`，始终原地旋转搜靶不前进。
+- **根本原因**：
+  1. **无光流速度阻尼经协方差耦合 `P[6..7][3..4]` 污染 `b_a` 并顶死 `+20.6°` 俯仰**：[target_eskf.c](../onboard/target_eskf.c) 在 `!flow_valid && !tight_armor` 时虽衰减 `x[6..7]`，但仍调用全 10 态 `eskf_scalar_update(H[3..4]=1)` 融合粗阻力/零速阻尼；70 Hz 下正向俯仰推力与低估速度（`vf` 被压死在 `0.65 m/s`）的残差经 `K[6..7]=P[6..7][3..4]/S` 被持续泵进 **`b_a = (-0.68, +0.41) m/s²`**，导致俯仰顶死 `+20.6°` 上限（把绿灯顶到画面最边缘 `gy=300/320`）并叠加持续横向偏置。
+  2. **多源绿光竞争下 6 帧（`85 ms`）切源门槛过低**：`v2_flight_2a.jsonl` 视野内同高度（仰角 `+9°..+11°`）存在多个间距约 `9°` 的绿色光源/反光点（绝对航向 `-12° / -4° / +7° / +17°`）；起飞对准 `-4°` 后，右侧 `+17°` 光斑连续胜出 6 帧即劫持绿灯锁，将航向拉偏 `+21°..+38°` 直飞右侧。
+  3. **`target_color` 配置未生效导致红蓝不匹配**：`v2_flight_2b.jsonl` 运行进程 `pid=1273` 启动于开机 `00:00:15`，命令行固定为 **`--target-color blue --low-battery 6.80`**；`00:02` 虽将 `/oem/drone/runtime_params` 改为 `target_color=red`，但：① 未重启策略服务且 [policy_supervisor.sh](../onboard/policy_supervisor.sh) 仅在 `while` 循环外 `source` 一次 `camera_config.sh`，重启子进程也不会重读新参数；② [real_backend.py](../tools/real_backend.py) 的 `low_battery` 校验上限仍写死 1S `(2.4, 4.2)`，顺带把 `6.80 V` 静默截断为 `2.80 V`。
+- **修复与关键位置**：
+  - [target_eskf.c](../onboard/target_eskf.c)：① 新增解耦速度更新 `eskf_vel_only_update()`，在 `!flow_valid && !tight_armor` 时仅更新 `x[3..4]` 并清零 `P[3..4][6..7]`，彻底杜绝无光流阶段向 `b_a` 泵入虚假加速度偏置；② 绿灯在已锁定且新鲜时切源门槛由 `6` 帧（`85 ms`）提高至 `18` 帧（`250 ms`），抵御间歇性竞争绿光/反光劫持。
+  - [autopilot_core.c](../onboard/autopilot_core.c)：① 绿灯归航在 `!flow_valid` 时限幅 `max_tilt=0.22 rad (12.6°)` 与 `v_cap=1.40 m/s`，避免盲飞顶死 `+20.6°` 俯仰丢视野；② 按用户要求恢复 `AP_LONG_RANGE_FUNNEL` 搜靶偏航速率至原版（`±32°*sin(2.1t)`、`72°/s` 连续扫、`1.6 rad/s` 盲搜上限、`1.8 rad/s` 绿灯上限），保留 `0.5 s` 空中接管稳态缓冲。
+  - [policy_supervisor.sh](../onboard/policy_supervisor.sh)：将 `. "$BASE/camera_config.sh"` 移入 `while :;` 循环内，每次启动/重启自动重载最新 `runtime_params` / `mtf_calib` / `camera_mode`。
+  - [real_backend.py](../tools/real_backend.py)：放宽 `low_battery` 参数边界至 `(2.4, 8.8)` 兼容 1S/2S。
+- **回归测试**：`onboard/tests/test_target_eskf.c` → `test_noflow_uncalibrated_accel_and_ground_takeoff_safety`（Part 3 复现无光流 `+18°` 前飞 `|b_a| < 0.02`）与 `test_green_continuity_and_tof_step_off_vz_safety`（8 帧竞争源不劫持、18 帧平滑切源）；`onboard/tests/test_autopilot_core.c` → `test_airborne_start_yaw_calm_and_ground_takeoff_level`。
+- **设计红线**：
+  - 无光流兜底阻尼严禁通过 `P[6..7][3..4]` 协方差耦合修改不可观的 `b_a`；
+  - `policy_supervisor.sh` 必须在拉起 `drone_shadow` 循环体内加载 `camera_config.sh`，确保参数改动重启即生效；
+  - 任何后端配置校验不得把 2S 电压参数静默截断到 1S 区间。
+
+---
+
+## Bug #010 · V2 2S 高频电机振动穿透 `0x2F31` 峰值保持，在距靶 64 cm 处提前误判撞击并触发二次假撞
+
+- **日期**：2026-12-15（V2 首次完整视觉锁靶与突击试飞）
+- **日志 / 提交**：`work/v2-logs/v2_flight_3.jsonl`（`pid=1276`, `t=48.279..58.078s` 连续 3 次突击全部复现）
+- **试飞现象**：V2 正常起飞、巡航并从 `6.7 m` 稳定锁定红色装甲板，进入 `AP_STANDOFF_ALIGN` 对准后正常启动 `AP_COMMIT_STRIKE` 前冲，但**每次飞到距装甲板约 `0.64 m` 时突然提前刹车回退并在原地转向**（视觉上像误以为已脱靶/撞完），3 次尝试均未接触到装甲板；而 V1 机型无此问题。
+- **根本原因**：
+  1. **V2 2S/ICM42688P 自由飞行振动底噪远高于 V1 1S/BMI270**：飞控 `imuDroneSamplePreFilterAccel()` 在 25 Hz PT2 滤波前直接对 1 kHz 原始加速度做单极 `alpha=0.35`（~85 Hz）滤波与 `120 ms` 峰值保持。实测静态怠速下 `imp_g=0.01..0.39 g, fwd_g=0.01..0.19 g`（零偏正常），但一旦起飞悬停，V2 2S 高转速电机/机架振动在 6,343 帧无撞击自由飞行日志（`v2_flight_2a/2b/3.jsonl`）中产生持续 **`fwd_g` 中位 `1.07..1.68 g`（P99 `2.40 g`、峰值 `2.55..3.34 g`）** 与 **`imp_g` 中位 `2.29..2.43 g`（峰值 `3.98..4.08 g`）**；而 V1 自由飞行 `fwd_g` 仅 `0.09..0.24 g`。
+  2. **静态撞击阈值与硬编码双因子门槛被 V2 悬停底噪常时击穿**：[autopilot_core.c](../onboard/autopilot_core.c) `detect_impact_trigger()` 沿用 V1 阈值 `impact_fwd_decel_g = 1.00 g` 及硬编码 `tot_g >= 2.40 && fwd_dec >= 0.65`，导致 V2 空中几乎每帧均返回 `1`。每次进入 `AP_COMMIT_STRIKE` 一旦满足提前撞击门控 `elapsed_ms >= 140 && r_fwd < 0.65 m`（`t=48.421 / 52.764 / 57.721 s`, `zv=0.64..0.66 m`, `fwd_g=1.36..2.30 g`），立刻误触发 `commit_impact`（`hits=1/2/3`），`target_eskf_on_impact()` 将估计距离从 `0.64 m` 瞬移归零到 `+0.14 m`；机身惯性前冲至 `0.50 m` 时估计距离变为负值（`-0.22..-0.54 m`），触发原地掉头；同时进入 `AP_RETREAT_RESET` 后 `171 ms`（`elapsed_ms >= 160`）又被 `fwd_g=1.71..2.55 g` 连续 3 次误触发 `retreat_secondary_impact`。
+- **修复与关键位置**：
+  - [autopilot_core.h](../onboard/autopilot_core.h) / [autopilot_core.c](../onboard/autopilot_core.c)：在非撞击空中阶段（起飞离地后/巡航/搜靶/对准及 `r_fwd >= 0.65 m` 突击前段，且 `cos_tilt >= 0.85, gyro < 3.5 rad/s, imp_g < 4.5 g`）引入**在线自由飞行振动包络跟踪**（`vib_fwd_floor_g` / `vib_tot_floor_g`，快升 `0.18 s` / 慢降 `4.5 s`），`detect_impact_trigger()` 动态要求超底噪净余量（`fwd >= max(cfg, floor+1.80 g)`、`tot >= max(5.20, floor+2.20 g)`、双因子 `tot >= max(2.40, floor+1.40 g) && fwd >= max(0.65, floor+1.15 g)`），离线回放验证 V1 12/12 真实撞击 0 ms 延迟检出、V2 3 次假 `commit_impact` 与 3 次假 `retreat_secondary_impact` 全部归零。
+  - [hardware_config.h](../onboard/hardware_config.h) / [cfg/runtime-params.json](../cfg/runtime-params.json) / [tools/real_backend.py](../tools/real_backend.py)：V2 默认 `HARDWARE_IMPACT_FWD_DEFAULT_G = 2.80 g`（V1 保持 `1.00 g`），确保即时空中接管首帧也不被底噪击穿。
+- **回归测试**：`onboard/tests/test_autopilot_core.c` → `test_v2_vibration_floor_no_false_impact_and_real_hit_detect`（覆盖旧 `impact_g=1.00` 参数下 V2 振动不误触、V2 真实 `6.0/7.5 g` 撞击立刻检出、V1 安静底噪下 `3.33 g` 边缘撞击照常检出）。
+- **设计红线**：
+  - `detect_impact_trigger()` 的任何加速度阈值（含双因子组合门限）必须叠加在线自由飞行振动底噪余量，禁止对 2S/高振机架使用写死的 `0.65..1.00 g` 绝对门槛；
+  - 在线振动底噪跟踪必须仅在低角速、低倾角、非撞击阶段且 `imp_g < 4.5 g` 时更新，防止真实碰撞污染底噪估计。
+
+---
+
 ## 新增记录模板
 
 ```markdown
