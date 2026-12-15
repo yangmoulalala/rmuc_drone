@@ -1,11 +1,13 @@
 #ifndef DRONE_MSP_H
 #define DRONE_MSP_H
 
+#include "hardware_config.h"
 #include <stdint.h>
 #include <string.h>
 
 #define MSP_BF_MULTIPLE 230
 #define MSP_BF_ATTITUDE 108
+#define MSP_BF_ALTITUDE 109
 #define MSP_BF_STATUS 150
 #define MSP_BF_BATTERY 130
 #define MSP_BF_RX_CONFIG 44
@@ -14,12 +16,17 @@
  * has one outstanding request; timestamps below are conservative host times. */
 #define MSP2_DRONE_STATE_SNAPSHOT 0x2F30
 #define MSP2_DRONE_MISSION_STATE 0x2F31
+#define MSP2_DRONE_DIRECT_CTRL 0x2F32
 #define MSP_SNAPSHOT_PENDING 8
 #define MSP_GYRO_HISTORY 32
 #define MSP_SNAPSHOT_TIMEOUT_MS 60
 #define MSP_ACCEL_COMMAND 102
 #define MSP_ACCEL_HISTORY 32
+#if DRONE_HW_VERSION == 2
+#define MSP_DEFAULT_BAUD 2000000
+#else
 #define MSP_DEFAULT_BAUD 921600
+#endif
 
 #ifndef DRONE_FC_MODE_DEFINED
 #define DRONE_FC_MODE_DEFINED
@@ -35,6 +42,9 @@ typedef enum {
 #define DRONE_MISSION_FLAG_HOLD_DISARM      0x04
 #define DRONE_MISSION_FLAG_INTERLOCK_OK     0x08
 #define DRONE_MISSION_FLAG_ARMED            0x10
+#define DRONE_MISSION_FLAG_BARO_VALID       0x20
+#define DRONE_MISSION_FLAG_DIRECT_ACTIVE    0x40
+#define DRONE_MISSION_FLAG_DIRECT_SUPPORTED 0x80
 typedef struct { uint64_t time_ms; float up_m_s2; } MspAccelSample;
 
 typedef struct { uint32_t id; uint64_t sent_ms; } MspSnapshotRequest;
@@ -135,6 +145,14 @@ typedef struct {
     uint64_t last_mission_ms;
     int mission_supported;
     unsigned mission_count, mission_rejected;
+    /* Onboard FC barometer (DPS310/BMP280 via 0x2F31 v2 or standard MSP_ALTITUDE 109) */
+    float baro_alt_m;
+    float baro_vario_m_s;
+    int baro_valid;
+    uint64_t last_baro_ms;
+    unsigned baro_count;
+    uint16_t direct_ctrl_seq;
+    unsigned direct_ctrl_tx_count;
 } MspClient;
 
 static inline double msp_gyro_sample_ms(const MspClient *m)
@@ -158,6 +176,8 @@ int msp_open(MspClient *msp, const char *device);
 void msp_close(MspClient *msp);
 int msp_send_request(MspClient *msp, uint16_t command);
 int msp_send_mission_ctrl(MspClient *msp, uint8_t mode);
+int msp_send_direct_ctrl(MspClient *msp, int active, float throttle_0_1,
+                         const float rates_rad_s[3]);
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8]);
 int msp_poll(MspClient *msp);
 void msp_request_identity(MspClient *msp);

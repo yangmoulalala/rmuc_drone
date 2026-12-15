@@ -1,5 +1,6 @@
 #ifndef DRONE_FLIGHT_SAFETY_H
 #define DRONE_FLIGHT_SAFETY_H
+#include "hardware_config.h"
 #include "msp.h"
 #define SAFETY_RATE_LIMIT 2.5f
 #define SAFETY_VISION_RATE_LIMIT 1.2f
@@ -8,9 +9,15 @@
 #define SAFETY_VISION_TILT_LIMIT 0.34906585f
 #define SAFETY_STARTUP_MS 600
 #define ALIGNMENT_HISTORY MSP_GYRO_HISTORY
+#if DRONE_HW_VERSION == 2
+/* SC3336 RAW10 full-FOV 1152x320 (HTS=1350, VTS=360 @ 92.5926 Hz with VBLANK=40)
+ * has a 30.0000 us/row line period (1350 / 45 MHz); prepare_camera.sh sets exposure=70. */
+#define CAMERA_RAW10_ROW_PERIOD_US 30.000000
+#else
 /* SC3336 RAW10 wide-VFOV 800x424 (HTS=1250, VTS=480 @ 75.000 Hz with VBLANK=56)
  * has a 27.7778 us/row line period (1250 / 45 MHz); prepare_camera.sh sets exposure=70. */
 #define CAMERA_RAW10_ROW_PERIOD_US 27.777778
+#endif
 #define CAMERA_RAW10_EXPOSURE_LINES 70.0
 
 typedef enum {

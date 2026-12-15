@@ -5,6 +5,11 @@
 
 #define MSP2_SENSOR_RANGEFINDER 0x1F01
 #define MSP2_SENSOR_OPTIC_FLOW 0x1F02
+#define MICOLINK_HEAD 0xEF
+#define MICOLINK_MSG_ID_RANGE_SENSOR 0x51
+#define MTF02_PROTO_UNKNOWN 0u
+#define MTF02_PROTO_MSPV2 1u
+#define MTF02_PROTO_MICOLINK 2u
 /* Scale imported from FC; downward-facing MTF-02P requires FLIP alignment:
  * CW270_DEG_FLIP (enum 8: X'=-Y, Y'=-X) verified across 5 flight boots. */
 #define MTF02_CONFIGURED_FLOW_SCALE 4.0f
@@ -37,6 +42,8 @@ typedef struct {
     uint8_t frame[MTF02_MAX_PAYLOAD_SIZE + 9];
     unsigned frame_length;
     unsigned expected_length;
+    uint8_t protocol;
+    uint32_t last_micolink_time_ms;
     uint64_t last_flow_received_ms, last_flow_received_us;
     uint64_t last_range_received_ms, last_byte_ms;
     float flow_scale;

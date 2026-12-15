@@ -33,7 +33,11 @@ static MspClient ready(void)
     m.tuning_valid=m.deadband_valid=m.dynamics_valid=m.battery_valid=1;
     m.last_tuning_ms=m.last_deadband_ms=m.last_dynamics_ms=m.last_battery_ms=1000;
     m.rate_dynamics[0]=m.rate_dynamics[1]=100;
+#if DRONE_HW_VERSION == 2
+    m.battery_volts=7.2f;m.battery_cells=2;
+#else
     m.battery_volts=3.2f;m.battery_cells=1;
+#endif
     m.box_count=3;m.box_ids[0]=0;m.box_ids[1]=50;m.box_ids[2]=27;
     m.active_modes_length=1;
     return m;
@@ -64,11 +68,23 @@ int main(void)
     m=ready();
     assert(flight_map_action(&m,a,rc,applied)==0);
     assert(rc[0]>1500 && rc[1]<1500 && rc[2]<1500);
+#if DRONE_HW_VERSION == 2
+    assert(rc[3]>1640 && rc[3]<1700);
+#else
     assert(rc[3]>1670 && rc[3]<1674);
+#endif
     assert(fabsf(applied[0]-a[0])<1e-6f);
     for(k=1;k<4;++k)assert(fabsf(applied[k]-a[k])<0.004f);
     a[0]=1;assert(flight_map_action(&m,a,rc,applied)==0);
-    assert(rc[3]==2000 && fabsf(applied[0]-(2*powf(3.2f/3.5f,2)-1))<2e-6f);
+    assert(rc[3]==2000 && fabsf(applied[0]-(2*powf(m.battery_volts/CANDIDATE_THRUST_REF_V,2)-1))<2e-6f);
+    {
+        float dthr=0.0f, drates[3]={0}, dapp[4]={0};
+        float da[4]={0.0f, 0.25f, -0.50f, 0.15f};
+        assert(flight_map_direct(&m, da, &dthr, drates, dapp)==0);
+        assert(dthr>0.30f && dthr<0.90f);
+        assert(fabsf(drates[0]-2.5f)<1e-5f && fabsf(drates[1]+5.0f)<1e-5f && fabsf(drates[2]-1.5f)<1e-5f);
+        assert(fabsf(dapp[1]-0.25f)<1e-6f && fabsf(dapp[2]+0.50f)<1e-6f && fabsf(dapp[3]-0.15f)<1e-6f);
+    }
     a[1]=NAN;assert(flight_map_action(&m,a,rc,applied)==-1);
     assert(!strcmp(flight_mapping_block_reason(&m,2501),"battery_stale"));
     m.battery_volts=0.66f;m.battery_cells=0;

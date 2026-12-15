@@ -136,7 +136,9 @@ static void handle_snapshot(MspClient *m, uint64_t now)
 static void handle_mission_state(MspClient *m, uint64_t now)
 {
     const uint8_t *p = m->payload;
-    if (m->length != 18 || p[0] != 1) { ++m->mission_rejected; return; }
+    int is_v1 = (m->length == 18 && p[0] == 1);
+    int is_v2 = (m->length == 24 && p[0] == 2);
+    if (!is_v1 && !is_v2) { ++m->mission_rejected; return; }
     m->mission_fc_flags = p[1];
     for (int i = 0; i < 3; ++i)
         m->mission_accel_g[i] = le_i16(p + 2 + 2 * i) * 0.001f;
@@ -144,6 +146,13 @@ static void handle_mission_state(MspClient *m, uint64_t now)
     m->mission_forward_decel_peak_g = ((uint16_t)p[10] | ((uint16_t)p[11] << 8)) * 0.001f;
     m->mission_jerk_peak_g_s = ((uint16_t)p[12] | ((uint16_t)p[13] << 8)) * 0.1f;
     m->mission_fc_us = le_u32(p + 14);
+    if (is_v2 && (m->mission_fc_flags & DRONE_MISSION_FLAG_BARO_VALID)) {
+        m->baro_alt_m = (float)(int32_t)le_u32(p + 18) * 0.01f;
+        m->baro_vario_m_s = (float)le_i16(p + 22) * 0.01f;
+        m->baro_valid = 1;
+        m->last_baro_ms = now;
+        ++m->baro_count;
+    }
     m->last_mission_ms = now;
     m->mission_supported = 1;
     ++m->mission_count;
@@ -277,6 +286,12 @@ static void handle_message(MspClient *msp)
         handle_bf_attitude(msp,now);
     } else if(msp_is_betaflight(msp) && msp->command==MSP_ACCEL_COMMAND) {
         handle_bf_imu(msp,now);
+    } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_ALTITUDE) {
+        if(msp->length>=6) {
+            msp->baro_alt_m=(float)(int32_t)le_u32(p)*0.01f;
+            msp->baro_vario_m_s=(float)le_i16(p+4)*0.01f;
+            msp->baro_valid=1;msp->last_baro_ms=now;++msp->baro_count;
+        }
     } else if(msp_is_betaflight(msp) && msp->command==MSP_BF_STATUS) {
         if(msp->length>=21) {
             unsigned extra=p[15]&15;
@@ -454,6 +469,15 @@ static speed_t baud_to_speed(unsigned baud)
 #ifdef B921600
     case 921600: return B921600;
 #endif
+#ifdef B1000000
+    case 1000000: return B1000000;
+#endif
+#ifdef B1500000
+    case 1500000: return B1500000;
+#endif
+#ifdef B2000000
+    case 2000000: return B2000000;
+#endif
     default:
 #ifdef B921600
         return B921600;
@@ -495,7 +519,9 @@ int msp_open(MspClient *msp, const char *device)
     const char *env = getenv("DRONE_FC_BAUD");
     if (env && *env) {
         unsigned long parsed = strtoul(env, NULL, 10);
-        if (parsed == 115200 || parsed == 230400 || parsed == 460800 || parsed == 921600)
+        if (parsed == 115200 || parsed == 230400 || parsed == 460800 ||
+            parsed == 921600 || parsed == 1000000 || parsed == 1500000 ||
+            parsed == 2000000)
             baud = (unsigned)parsed;
     }
     return msp_open_baud(msp, device, baud);
@@ -606,6 +632,47 @@ int msp_send_mission_ctrl(MspClient *msp, uint8_t mode)
     if (!msp || msp->fd < 0 || mode > DRONE_FC_MODE_HOLD_DISARM) return -1;
     for (unsigned i = 3; i < 9; ++i) packet[9] = crc8_dvb_s2(packet[9], packet[i]);
     return write(msp->fd, packet, sizeof(packet)) == (ssize_t)sizeof(packet) ? 0 : -1;
+}
+
+int msp_send_direct_ctrl(MspClient *msp, int active, float throttle_0_1,
+                         const float rates_rad_s[3])
+{
+    uint8_t packet[21];
+    const float rad2deg = 57.29577951308232f;
+    if (!msp || msp->fd < 0) return -1;
+    float thr = (active && isfinite(throttle_0_1)) ? fminf(1.0f, fmaxf(0.0f, throttle_0_1)) : 0.0f;
+    uint16_t thr_pm = (uint16_t)lroundf(thr * 10000.0f);
+    int16_t r_ddeg[3] = {0, 0, 0};
+    if (active && rates_rad_s) {
+        for (int i = 0; i < 3; ++i) {
+            if (!isfinite(rates_rad_s[i])) return -1;
+            float dps = fminf(1000.0f, fmaxf(-1000.0f, rates_rad_s[i] * rad2deg));
+            r_ddeg[i] = (int16_t)lroundf(dps * 10.0f);
+        }
+    }
+    uint16_t seq = ++msp->direct_ctrl_seq;
+    packet[0] = '$'; packet[1] = 'X'; packet[2] = '<';
+    packet[3] = 0;
+    packet[4] = (uint8_t)(MSP2_DRONE_DIRECT_CTRL & 0xff);
+    packet[5] = (uint8_t)(MSP2_DRONE_DIRECT_CTRL >> 8);
+    packet[6] = 12; packet[7] = 0;
+    packet[8] = 1; /* version 1 */
+    packet[9] = active ? 1 : 0;
+    packet[10] = (uint8_t)(thr_pm & 0xff);
+    packet[11] = (uint8_t)(thr_pm >> 8);
+    for (int i = 0; i < 3; ++i) {
+        uint16_t u = (uint16_t)r_ddeg[i];
+        packet[12 + 2 * i] = (uint8_t)(u & 0xff);
+        packet[13 + 2 * i] = (uint8_t)(u >> 8);
+    }
+    packet[18] = (uint8_t)(seq & 0xff);
+    packet[19] = (uint8_t)(seq >> 8);
+    uint8_t crc = 0;
+    for (unsigned i = 3; i < 20; ++i) crc = crc8_dvb_s2(crc, packet[i]);
+    packet[20] = crc;
+    if (write(msp->fd, packet, sizeof(packet)) != (ssize_t)sizeof(packet)) return -1;
+    ++msp->direct_ctrl_tx_count;
+    return 0;
 }
 
 int msp_set_raw_rc(MspClient *msp, const uint16_t channels[8])

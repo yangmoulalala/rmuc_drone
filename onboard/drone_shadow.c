@@ -417,11 +417,10 @@ static void defaults(Options *opt)
     opt->raw10=0;opt->intrinsics_mask=0;
     opt->camera_model_path=NULL;
     opt->policy_hz=70;opt->rc_hz=70;
-    /* Derived from 640x480 bench calibration for 800x424 (2x H-skip X_OFF=178,
-     * 3x V-skip Y_START=10) as defaults until bench-calibrated. */
-    opt->fx=819.718415f;
-    opt->fy=548.974081f;
-    opt->cx=369.090489f;opt->cy=210.340000f;
+    opt->fx=CAMERA_FX;
+    opt->fy=CAMERA_FY;
+    opt->cx=CAMERA_CX;
+    opt->cy=CAMERA_CY;
 }
 
 static int parse_camera_number(const char *text,float *value)
@@ -553,7 +552,8 @@ static int parse_options(int argc, char **argv, Options *opt)
         }
         else if (!strcmp(argv[i], "--low-battery") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->low_battery_v) ||
-                opt->low_battery_v < 2.4f || opt->low_battery_v > 4.2f) return -1;
+                opt->low_battery_v < HARDWARE_LOW_BAT_ARG_MIN_V ||
+                opt->low_battery_v > HARDWARE_LOW_BAT_ARG_MAX_V) return -1;
         }
         else if (!strcmp(argv[i], "--impact-g") && i + 1 < argc) {
             if (parse_camera_number(argv[++i], &opt->impact_g) ||
@@ -1104,6 +1104,12 @@ int main(int argc, char **argv)
                 ap_core.state == AP_FAULT_DISARM;
             const uint8_t safe_fallback_mode = mission_holding_disarm ?
                 DRONE_FC_MODE_HOLD_DISARM : DRONE_FC_MODE_NORMAL;
+            float direct_thr_0_1 = 0.0f;
+            float direct_rates_rad_s[3] = {0.0f, 0.0f, 0.0f};
+            int use_direct_ctrl = 0;
+            static int direct_ctrl_was_active = 0;
+            const int fc_supports_direct =
+                msp.mission_supported && (msp.mission_fc_flags & DRONE_MISSION_FLAG_DIRECT_SUPPORTED);
             mission_command = 0;
             const char *mblock = control_block_reason(&msp, 5, mission_now_ms, camera_calibrated);
             if (!mblock && opt.output_mode != OUTPUT_SHADOW && !output_enabled)
@@ -1168,11 +1174,24 @@ int main(int argc, char **argv)
                         block_reason = NULL;
                     } else {
                         /* Clamp effective battery voltage during active mission so a
-                         * momentary sag below 2.5 V never cuts RC mid-air. */
+                         * momentary sag below min voltage never cuts RC mid-air. */
                         MspClient msp_map = msp;
-                        if (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < 2.55f)
-                            msp_map.battery_volts = 2.55f;
-                        if (flight_map_action(&msp_map, ap_out.action, semantic, mapped_action) == 0) {
+                        if (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < HARDWARE_VBAT_CLIP_LO)
+                            msp_map.battery_volts = HARDWARE_VBAT_CLIP_LO;
+                        if (fc_supports_direct &&
+                            flight_map_direct(&msp_map, ap_out.action,
+                                              &direct_thr_0_1, direct_rates_rad_s,
+                                              mapped_action) == 0) {
+                            /* Populate semantic[] shadow for viewer/telemetry visibility */
+                            semantic[0] = (uint16_t)(1500 + (int)lroundf(mapped_action[1] * 500.0f));
+                            semantic[1] = (uint16_t)(1500 + (int)lroundf(mapped_action[2] * 500.0f));
+                            semantic[2] = (uint16_t)(1500 - (int)lroundf(mapped_action[3] * 500.0f));
+                            semantic[3] = (uint16_t)(1000 + (int)lroundf(direct_thr_0_1 * 1000.0f));
+                            memcpy(safe_action, ap_out.action, sizeof(safe_action));
+                            use_direct_ctrl = 1;
+                            mission_command = 1;
+                            block_reason = NULL;
+                        } else if (flight_map_action(&msp_map, ap_out.action, semantic, mapped_action) == 0) {
                             memcpy(safe_action, ap_out.action, sizeof(safe_action));
                             mission_command = 1;
                             block_reason = NULL;
@@ -1202,10 +1221,29 @@ int main(int argc, char **argv)
             if (output_enabled) map_primary_channels(&msp, semantic, rc_sent);
             requested_action = mission_command ? mapped_action : stopped;
             rc_output_active = output_enabled && mission_command;
-            if (!rc_output_active) memcpy(sent_action, stopped, sizeof(sent_action));
+            if (!rc_output_active) {
+                memcpy(sent_action, stopped, sizeof(sent_action));
+                if (direct_ctrl_was_active && have_link) {
+                    const float z_rates[3] = {0.0f, 0.0f, 0.0f};
+                    (void)fc_link_send_direct_ctrl(&link, 0, 0.0f, z_rates);
+                    direct_ctrl_was_active = 0;
+                }
+            }
             if (rc_output_active && ((camera_worker.started && opt.rc_hz >= opt.policy_hz) ||
                                      rate_due(monotonic_us(), &next_rc_us, opt.rc_hz))) {
-                if (fc_link_send_rc(&link, rc_sent) == 0) {
+                int tx_rc;
+                if (use_direct_ctrl) {
+                    tx_rc = fc_link_send_direct_ctrl(&link, 1, direct_thr_0_1, direct_rates_rad_s);
+                    if (tx_rc == 0) direct_ctrl_was_active = 1;
+                } else {
+                    if (direct_ctrl_was_active) {
+                        const float z_rates[3] = {0.0f, 0.0f, 0.0f};
+                        (void)fc_link_send_direct_ctrl(&link, 0, 0.0f, z_rates);
+                        direct_ctrl_was_active = 0;
+                    }
+                    tx_rc = fc_link_send_rc(&link, rc_sent);
+                }
+                if (tx_rc == 0) {
                     ++rc_tx_count;
                     memcpy(last_sent_rc, rc_sent, sizeof(last_sent_rc));
                     memcpy(sent_action, requested_action, sizeof(sent_action));
@@ -1359,7 +1397,7 @@ int main(int argc, char **argv)
                     "\"ba\":[%.2f,%.2f],\"k_hat\":%.3f,\"dso\":%.2f,\"cap\":%d,"
                     "\"sig\":[%.3f,%.3f],\"imp_g\":%.2f,\"fwd_g\":%.2f,\"v_imp\":%.2f,"
                     "\"hits\":%u,\"miss\":%u,\"turt\":%u,\"vis\":[%d,%.3f,%.3f,%.2f],"
-                    "\"grn\":[%d,%.0f,%.0f],"
+                    "\"grn\":[%d,%.0f,%.0f],\"baro\":[%d,%.2f,%.2f,%.2f],"
                     "\"rc\":[%u,%u,%u,%u],\"out\":%d}\n",
                     boot_id,(long)getpid(),(unsigned long long)(now-started),
                     autopilot_state_name(ap_core.state),
@@ -1384,6 +1422,7 @@ int main(int argc, char **argv)
                     ap_core.impact_count,ap_core.miss_count,ap_core.total_turtle_flips,
                     detection.valid,aligned_uv[0],aligned_uv[1],z_est,
                     detection.green_valid,detection.green_cx,detection.green_cy,
+                    ap_core.eskf.baro_valid,msp.baro_alt_m,ap_core.eskf.baro_z_m,ap_core.eskf.baro_vario_m_s,
                     rc_sent[0],rc_sent[1],rc_sent[2],rc_sent[3],rc_output_active);
                 if (length>0 && length<(int)sizeof(record)) flight_recorder_submit(&recorder,record);
                 else ++recorder.dropped;
@@ -1471,18 +1510,26 @@ int main(int argc, char **argv)
                         "feedback_missed_deadlines=%u\nfeedback_max_lateness_us=%u\nfeedback_tx_errors=%u\nfeedback_io_errors=%u\n",
                         FC_FEEDBACK_HZ,msp.snapshot_requests,msp.snapshot_timeouts,link_stats.missed_deadlines,
                         link_stats.max_lateness_us,link_stats.tx_errors,link_stats.io_errors);
-                fprintf(health,"mtf_device=%s\nmtf_protocol=MSPv2-0x1F01-0x1F02\nmtf_open=%d\n"
+                const char *mtf_proto_str = (mtf.protocol == MTF02_PROTO_MICOLINK) ? "Micolink-0x51" :
+                                            (mtf.protocol == MTF02_PROTO_MSPV2) ? "MSPv2-0x1F01-0x1F02" : "auto";
+                fprintf(health,"mtf_device=%s\nmtf_protocol=%s\nmtf_open=%d\n"
                         "mtf_frames=%u\nmtf_checksum_errors=%u\nmtf_malformed_frames=%u\n"
                         "mtf_ignored_frames=%u\nmtf_rx_bytes=%u\nmtf_io_errors=%u\n"
                         "mtf_valid=%d\nmtf_age_ms=%llu\nmtf_distance_mm=%d\n"
                         "mtf_flow_x=%d\nmtf_flow_y=%d\nmtf_flow_quality=%u\nmtf_range_quality=%u\n"
                         "mtf_alignment=%u\nmtf_rotation_deg=%.1f\nmtf_flow_delay_ms=%.1f\n",
-                        opt.mtf_device,have_mtf && mtf.fd>=0,mtf.frames,mtf.checksum_errors,mtf.malformed_frames,
+                        opt.mtf_device,mtf_proto_str,have_mtf && mtf.fd>=0,mtf.frames,mtf.checksum_errors,mtf.malformed_frames,
                         mtf.ignored_frames,mtf.rx_bytes,mtf.io_errors,mtf_sample.valid,
                         (unsigned long long)(mtf_sample.received_ms && now>=mtf_sample.received_ms?
                             now-mtf_sample.received_ms:0),mtf_sample.distance_mm,mtf_sample.flow_x,
                         mtf_sample.flow_y,mtf_sample.flow_quality,mtf_sample.range_quality,
                         opt.mtf_alignment,opt.mtf_rotation_deg,opt.mtf_flow_delay_ms);
+                fprintf(health,"baro_valid=%d\nbaro_alt_m=%.3f\nbaro_vario_m_s=%.3f\n"
+                        "fc_direct_supported=%d\nfc_direct_active=%d\ndirect_ctrl_tx_count=%u\n",
+                        msp.baro_valid,msp.baro_alt_m,msp.baro_vario_m_s,
+                        (msp.mission_fc_flags & DRONE_MISSION_FLAG_DIRECT_SUPPORTED) != 0,
+                        (msp.mission_fc_flags & DRONE_MISSION_FLAG_DIRECT_ACTIVE) != 0,
+                        msp.direct_ctrl_tx_count);
                 fprintf(health,"mission_state=%s\nmission_reason=%s\n"
                         "mission_fc_mode=%u\nmission_fc_flags=%u\nmission_supported=%d\n"
                         "mission_impact_peak_g=%.3f\nmission_forward_decel_peak_g=%.3f\n"

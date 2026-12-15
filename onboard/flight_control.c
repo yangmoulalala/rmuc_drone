@@ -88,7 +88,9 @@ unsigned flight_rate_rc(const MspClient *m, int axis, float rate)
 const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
 {
     int bf=msp_is_betaflight(m);
-    if(bf) {
+    int direct_ok = bf && m->mission_supported &&
+                    (m->mission_fc_flags & DRONE_MISSION_FLAG_DIRECT_SUPPORTED);
+    if(bf && !direct_ok) {
         if(!m->tuning_valid || now<m->last_tuning_ms || now-m->last_tuning_ms>3000 ||
            !m->deadband_valid || now<m->last_deadband_ms || now-m->last_deadband_ms>3000 ||
            !m->bf_rx_valid || now<m->last_bf_rx_ms || now-m->last_bf_rx_ms>3000)
@@ -100,7 +102,7 @@ const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
                 return "rc_profile_invalid";
         if(m->bf_throttle_limit_type || m->bf_throttle_limit_percent!=100 ||
            m->bf_thr_mid!=50 || m->bf_thr_expo || m->bf_thr_hover!=50)return "unsupported_bf_throttle_profile";
-    } else {
+    } else if (!bf) {
     if (strcmp(m->fc_variant, "INAV") || m->fc_major != 10) return "unsupported_fc_mapping";
     if (!m->tuning_valid || now-m->last_tuning_ms > 3000 ||
         !m->deadband_valid || now-m->last_deadband_ms > 3000 ||
@@ -113,9 +115,9 @@ const char *flight_mapping_block_reason(const MspClient *m, uint64_t now)
         m->rate_dynamics[4] || m->rate_dynamics[5]) return "rate_dynamics_active";
     }
     if (!m->battery_valid || now-m->last_battery_ms > 1500) return "battery_stale";
-    /* This hardware configuration is 1S. USB-only readings are not flight voltage.
-     * 2.5..4.5 V are plausibility bounds, not a claim of calibrated model support. */
-    if (m->battery_cells != 1 || m->battery_volts < 2.5f || m->battery_volts > 4.5f)
+    /* USB-only readings are not flight voltage; bounds match HARDWARE_BATTERY_CELLS. */
+    if (m->battery_cells != HARDWARE_BATTERY_CELLS ||
+        m->battery_volts < HARDWARE_VBAT_MIN_V || m->battery_volts > HARDWARE_VBAT_MAX_V)
         return "battery_invalid";
     return NULL;
 }
@@ -127,7 +129,7 @@ int flight_map_action(const MspClient *m, const float action[4],
     int i;
     for (i=0; i<4; ++i) if (!isfinite(action[i])) return -1;
     if (!(m->battery_volts > 0) || !isfinite(m->battery_volts)) return -1;
-    voltage_scale = m->battery_volts / 3.5f;
+    voltage_scale = m->battery_volts / CANDIDATE_THRUST_REF_V;
     limit = FLIGHT_MAX_THRUST_N * voltage_scale * voltage_scale;
     force = fminf((clip(action[0], -1, 1)*0.5f+0.5f)*FLIGHT_MAX_THRUST_N, limit);
     pwm = candidate_thrust_rc_us(force, m->battery_volts);
@@ -138,6 +140,30 @@ int flight_map_action(const MspClient *m, const float action[4],
         rc[i] = (uint16_t)flight_rate_rc(m, i, clip(action[i+1], -1, 1)*FLIGHT_MAX_RATE_RAD_S);
         applied[i+1] = flight_rc_rate(m, i, rc[i])/FLIGHT_MAX_RATE_RAD_S;
         if (!isfinite(applied[i+1])) return -1;
+    }
+    return 0;
+}
+
+int flight_map_direct(const MspClient *m, const float action[4],
+                      float *throttle_0_1_out, float rates_rad_s_out[3],
+                      float applied[4])
+{
+    float force, limit, voltage_scale, pwm;
+    int i;
+    if (!m || !action || !throttle_0_1_out || !rates_rad_s_out || !applied) return -1;
+    for (i = 0; i < 4; ++i) if (!isfinite(action[i])) return -1;
+    if (!(m->battery_volts > 0) || !isfinite(m->battery_volts)) return -1;
+    voltage_scale = m->battery_volts / CANDIDATE_THRUST_REF_V;
+    limit = FLIGHT_MAX_THRUST_N * voltage_scale * voltage_scale;
+    force = fminf((clip(action[0], -1, 1) * 0.5f + 0.5f) * FLIGHT_MAX_THRUST_N, limit);
+    pwm = candidate_thrust_rc_us(force, m->battery_volts);
+    if (!isfinite(pwm)) return -1;
+    *throttle_0_1_out = clip((pwm - 1000.0f) * 0.001f, 0.0f, 1.0f);
+    applied[0] = 2.0f * force / FLIGHT_MAX_THRUST_N - 1.0f;
+    for (i = 0; i < 3; ++i) {
+        float c = clip(action[i + 1], -1.0f, 1.0f);
+        rates_rad_s_out[i] = c * FLIGHT_MAX_RATE_RAD_S;
+        applied[i + 1] = c;
     }
     return 0;
 }

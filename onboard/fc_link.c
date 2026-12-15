@@ -57,6 +57,10 @@ static void *fc_worker(void *arg)
             else if(msp_is_betaflight(&s->client) && (s->client.bf_custom_snapshot || s->mission_enabled)) {
                 uint8_t mode = s->mission_enabled ? s->mission_mode : DRONE_FC_MODE_NORMAL;
                 if(msp_send_mission_ctrl(&s->client, mode))++s->stats.tx_errors;
+            } else if(msp_is_betaflight(&s->client) && !s->client.bf_custom_snapshot) {
+                /* Stock Betaflight (no 0x2F31 v2): poll standard MSP_ALTITUDE (109) at 20 Hz for baro. */
+                period_us = 50000;
+                if(msp_send_request(&s->client, MSP_BF_ALTITUDE))++s->stats.tx_errors;
             }
             accel+=(1+(now-accel)/period_us)*period_us;
         }
@@ -99,6 +103,14 @@ int fc_link_send_rc(FcLink *s,const uint16_t channels[8])
     pthread_mutex_lock(&s->mutex);
     int result=s->stop?-1:msp_set_raw_rc(&s->client,channels);
     pthread_mutex_unlock(&s->mutex);return result;
+}
+int fc_link_send_direct_ctrl(FcLink *s, int active, float throttle_0_1,
+                             const float rates_rad_s[3])
+{
+    pthread_mutex_lock(&s->mutex);
+    int result = s->stop ? -1 : msp_send_direct_ctrl(&s->client, active, throttle_0_1, rates_rad_s);
+    pthread_mutex_unlock(&s->mutex);
+    return result;
 }
 void fc_link_set_mission_mode(FcLink *s, int enabled, uint8_t mode)
 {
