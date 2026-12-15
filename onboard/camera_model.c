@@ -16,6 +16,20 @@ void camera_sensor_to_policy_uv(const float sensor_uv[2], float policy_uv[2])
 #endif
 }
 
+/* Rotate undistorted normalized ray from raw sensor coordinates into upright
+ * OpenCV camera coordinates (+X right, +Y down) matching target_eskf.c R_bc. */
+static void apply_sensor_roll_xy(float xy[2])
+{
+#if CAMERA_SENSOR_ROLL_DEG == 180
+    xy[0] = -xy[0];
+    xy[1] = -xy[1];
+#elif CAMERA_SENSOR_ROLL_DEG == 0
+    (void)xy;
+#else
+#error "Unsupported camera sensor roll"
+#endif
+}
+
 static void project(const CameraModel *m, float x, float y, float p[2], float j[3])
 {
     const float *d=m->distortion;
@@ -169,6 +183,7 @@ int camera_build_target_measurement(const CameraModel *m,
     if (d->green_valid) {
         float gxy[2];
         if (camera_unproject(m, d->green_cx, d->green_cy, gxy) == 0) {
+            apply_sensor_roll_xy(gxy);
             out->green_valid = 1;
             out->green_norm[0] = gxy[0];
             out->green_norm[1] = gxy[1];
@@ -191,7 +206,7 @@ int camera_build_target_measurement(const CameraModel *m,
 
     if (d->lamp_pair == VISION_LAMP_PAIR) {
         /* Extract undistorted 4 endpoints ordered: [0]=L-top, [1]=L-bot, [2]=R-top, [3]=R-bot
-         * in OpenCV camera coords (+X right, +Y down). */
+         * in upright OpenCV camera coords (+X right, +Y down). */
         float ep[2][2][2]; /* [lamp][end][xy] */
         float lamp_cx[2];
         for (int lamp = 0; lamp < 2; ++lamp) {
@@ -200,6 +215,7 @@ int camera_build_target_measurement(const CameraModel *m,
                 int a = end ? 2 : 0, b = end ? 4 : 6;
                 if (camera_unproject(m, (q[a] + q[b]) * 0.5f, (q[a + 1] + q[b + 1]) * 0.5f, ep[lamp][end]) != 0)
                     return -1;
+                apply_sensor_roll_xy(ep[lamp][end]);
             }
             /* Ensure end 0 is top (smaller y_cam) and end 1 is bottom (larger y_cam). */
             if (ep[lamp][0][1] > ep[lamp][1][1]) {
@@ -234,6 +250,8 @@ int camera_build_target_measurement(const CameraModel *m,
         if (camera_unproject(m, d->lamp_centers[0], d->lamp_centers[1], a) != 0 ||
             camera_unproject(m, d->lamp_centers[2], d->lamp_centers[3], b) != 0)
             return -1;
+        apply_sensor_roll_xy(a);
+        apply_sensor_roll_xy(b);
         if (a[0] <= b[0]) {
             out->pts_norm[0][0] = a[0]; out->pts_norm[0][1] = a[1];
             out->pts_norm[1][0] = b[0]; out->pts_norm[1][1] = b[1];
@@ -252,6 +270,7 @@ int camera_build_target_measurement(const CameraModel *m,
     out->valid = 1;
     out->center_norm[0] = cm.xy[0];
     out->center_norm[1] = cm.xy[1];
+    apply_sensor_roll_xy(out->center_norm);
     camera_sensor_to_policy_uv(cm.uv, out->uv);
     out->range_m = cm.range_m;
     out->score = d->score;

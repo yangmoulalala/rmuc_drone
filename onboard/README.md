@@ -10,9 +10,9 @@
 | 统一自主飞控核心（全自主巡航 / 漏斗搜索 / 对准 / 突击 / 弹道 / 改平 / 退回 / 反乌龟 / 低电降落） | `autopilot_core.c/.h` |
 | 10 态目标相对像素空间 ESKF（含 `armor_yaw_rad` 法向估计与正交 4 端点更新） | `target_eskf.c/.h` |
 | 3D 仿真 C 共享库桥接（`libfull_sim.so`） | `full_sim_bridge.c` |
-| MTF02P 接收与后台采样（软辅助：光流/ToF 失效自动降级） | `mtf02.c/.h`、`mtf_link.c/.h` |
-| 100 Hz 飞控快照与串口线程（UART4 默认 921600，全模式常驻 `0x2F31`） | `msp.c/.h`、`fc_link.c/.h` |
-| 输出准入、安全护栏与推力/角速度逆映射（统一 2.05 N @ 3.5 V） | `control_guard.c/.h`、`flight_safety.c/.h`、`flight_control.c/.h`、`thrust_map.h` |
+| MTF02P 接收与后台采样（自动识别 Micolink `0x51` 与 MSPv2 `0x1F01/0x1F02`，软辅助降级） | `mtf02.c/.h`、`mtf_link.c/.h` |
+| 100 Hz 飞控快照与串口线程（V2 默认 2000000 / V1 921600，支持 `0x2F31` v1/v2 气压计、`0x2F32` 直驱与 `MSP_ALTITUDE`） | `msp.c/.h`、`fc_link.c/.h` |
+| 输出准入、安全护栏与推力/角速度逆映射（V2 2S 2.92 N @ 7.6 V / V1 1S 2.05 N @ 3.5 V） | `control_guard.c/.h`、`flight_safety.c/.h`、`flight_control.c/.h`、`thrust_map.h` |
 | 后台相机采集与 NEON 单遍 RAW10/NV12 稀疏检测（红/蓝灯条 + 基地绿灯） | `camera_worker.c/.h`、`raw10.c/.h`、`vision.c/.h`、`camera_model.c/.h` |
 | 遥测持久记录、并行预览与双 LED 状态指示 | `flight_recorder.c/.h`、`viewer_ipc.c/.h`、`viewer_stream.c`、`led_status.c/.h` |
 | 单元测试套件 | `tests/`（`make -C onboard test`） |
@@ -21,15 +21,15 @@
 
 ## 飞控与连接
 
-当前飞控为 Betaflight 2026.6.2 / API 1.48 / BETAFPVG473，使用原子快照 v2（`0x2F30` 100 Hz + 全模式常驻 `0x2F31`）；固件补丁与重建见 [固件说明](../firmware/betaflight/README.md)。UART4 `/dev/ttyS4` 连接飞控默认 `921600/8N1`（可用 `DRONE_FC_BAUD=115200` 兼容旧飞控 CLI 配置），UART3 `/dev/ttyS3` 连接 MTF02P `115200/8N1`（`load_uart3.sh` 与 `uart3.dts` 维护串口启用）。
+V2 默认飞控为 Betaflight 2026.6.2 / API 1.48 / `LYIF722DUAL`（STM32F722 + ICM42688P + DPS310 气压计，支持 2 Mbps 串口、`0x2F30` 100 Hz 快照、`0x2F31` v2 气压计与 **`0x2F32` 原生直驱角速率+推力帧**，自动兼容原厂 115200 固件回退至 `MSP_SET_RAW_RC`）；V1 为 `BETAFPVG473`（编译参数 `-DDRONE_HW_VERSION=1`）。固件补丁与重建见 [固件说明](../firmware/betaflight/README.md)。UART4 `/dev/ttyS4` 连接飞控（V2 默认 `2000000/8N1`，可用 `DRONE_FC_BAUD=115200|921600|2000000` 切换），UART3 `/dev/ttyS3` 连接 MTF02P `115200/8N1`。
 
 接管使用 AUX2（飞控模式 ID 50）；四主通道 MSP 掩码 15，AUX 由接收机直通控制。
 
 ## 相机与运行参数
 
-SC3336 默认 `800×424` RAW10 @ 75 FPS（2× 横向 / 3× 纵向抽样，`VISION_Y_SCALE=1.5`，CIF `/dev/video0`，stride 1024、3 个 mmap 缓冲、曝光 70、增益 284、VBLANK 56）。相机 roll=0、上仰 14°；Viewer 显示旋转独立于控制坐标。目标板 135×125 mm、灯条 56 mm，硬件参数位于 `cfg/hardware-current.json`。
+V2 默认采用 SC3336 `1152×320` RAW10 @ 92.6 FPS（2× 横向 / 4× 纵向全视场抽样，`VISION_Y_SCALE=2.0`，`HTS=1350 / VTS=360 / VBLANK=40`，行周期 30.0 µs，CIF `/dev/video0`，曝光 70、增益 284；需安装 `onboard/build/arm/sc3336-widefov.ko`）。V2 相机倒装 `CAMERA_SENSOR_ROLL_DEG=180`、上仰 14°（V1 为 0° 正装）；MTF02P 位于质心正后方 5 cm（`MTF02_OFFSET_X_M=-0.05`，ESKF 自动补偿俯仰 ToF 高度差与偏航角速率横向杠杆臂速度）；Viewer 显示旋转独立于控制坐标。目标板 135×125 mm、灯条 56 mm，V2 硬件参数位于 `cfg/hardware-v2.json`（V1 参数保留在 `cfg/hardware-current.json`）。
 
-`camera_config.sh` 从 `/oem/drone/camera_mode`、`/oem/drone/camera_model_<mode>_800x424`、`/oem/drone/runtime_params` 和 `/oem/drone/mtf_calib` 加载全部运行参数：
+`camera_config.sh` 从 `/oem/drone/camera_mode`、`/oem/drone/camera_model_<mode>_1152x320`、`/oem/drone/runtime_params` 和 `/oem/drone/mtf_calib` 加载全部运行参数：
 - `takeoff_altitude`、`aim_altitude`、`mission_profile`（`local_floor` / `same_side_pad1` / `cross_arena_pad2` / `cross_arena_20m`）、`route_waypoints`
 - `strike_speed_m_s`、`cruise_speed_m_s`、`retreat_speed`、`impact_g`
 - `low_battery`、`max_turtle`、`target_color`（`red` / `blue`）
@@ -39,7 +39,7 @@ SC3336 默认 `800×424` RAW10 @ 75 FPS（2× 横向 / 3× 纵向抽样，`VISIO
 ## 控制核心要点
 
 - **`autopilot_core.c`**：远距离绿灯归航启用巡航阻力前馈（`c1_h_ff=0.20`）、满额巡航速度上限（至配置 `cruise_speed_m_s`）并消除远距持续摇头；撞击恢复阶段启用 `FLIGHT_SAFETY_IMPACT_ARREST`（容忍 75° 倾角主动改平、偏航角速率置零保 1S 混控余量、背向靶面下坠时平滑提升保底升力防止自由落体），结合 SO(3) 陀螺超前补偿、冲刺 70 ms 俯仰速度超前与末段弹道抬头限幅（`af_min=-0.85 m/s²`、正中心 `rel_z->0` 瞄准）、两阶段退回/前倾刹车视觉重捕（盲退阶段温和横向阻尼与保升力倾角限幅）以及锚定后 `AP_STANDOFF_ALIGN` 失锁定高保持（`>350 ms` 锁定 `aim_altitude_m`、`>2.2 s` 自动回退 `AP_LONG_RANGE_FUNNEL` 扫描重搜）。
-- **`target_eskf.c`**：10 维状态（含 `armor_yaw_rad` 靶板法向），采用中心方位 + 逆跨度精确线性化横纵基线 `(u_c, v_c, d_u, d_v)` 正交 4 端点更新消除滚动快门/横滚延迟导致的单帧深度跳变与右灯条拒收，匹配真机低速水平阻力 `0.15..0.25 s^-1` 与机动降噪 `q_ba`；绿灯世界系射线带空间连续性门控（拒收单帧 `>8°` 跨源跳变、连续 `>=6` 帧才无冲击切源）与低通平滑；采用非对称地形台阶/斜坡吸收（严格限制上升棘轮、撞击后 1.2 s 锁定、低 AGL 快速衰减脱锁、台阶回跳无速度尖峰重对齐与下坠期 `vz` 符号一致性保护）及盲视靶高锚定，每次撞击膨胀 `P[9][9]` 消除无磁力计航向漂移。
+- **`target_eskf.c`**：10 维状态（含 `armor_yaw_rad` 靶板法向），采用中心方位 + 逆跨度精确线性化横纵基线 `(u_c, v_c, d_u, d_v)` 正交 4 端点更新消除滚动快门/横滚延迟导致的单帧深度跳变与右灯条拒收，匹配真机低速水平阻力 `0.15..0.25 s^-1` 与机动降噪 `q_ba`；融合飞控 DPS310 气压计（地面怠速归零、稳态悬停下洗直流偏置在线跟踪、大油门瞬态吸压门控、ToF 台阶/真实下坠仲裁否决误上升棘轮，以及弱 ToF 兜底定高/垂直速度融合）；绿灯世界系射线带空间连续性门控（拒收单帧 `>8°` 跨源跳变、连续 `>=6` 帧才无冲击切源）与低通平滑；采用非对称地形台阶/斜坡吸收（严格限制上升棘轮、撞击后 1.2 s 锁定、低 AGL 快速衰减脱锁、台阶回跳无速度尖峰重对齐与下坠期 `vz` 符号一致性保护）及盲视靶高锚定，每次撞击膨胀 `P[9][9]` 消除无磁力计航向漂移。
 
 历次真机试飞发现的根因与设计红线见 [试飞 Bug 日记](../docs/flight-bug-journal.md)。
 

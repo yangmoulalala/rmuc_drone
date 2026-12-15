@@ -1,9 +1,22 @@
 #ifndef DRONE_VISION_H
 #define DRONE_VISION_H
 
+#include "hardware_config.h"
 #include <stddef.h>
 #include <stdint.h>
 
+#if DRONE_HW_VERSION == 2
+#ifndef VISION_WIDTH
+#define VISION_WIDTH 1152
+#endif
+#ifndef VISION_HEIGHT
+#define VISION_HEIGHT 320
+#endif
+/* Physical Y/X pixel aspect ratio (4x V-skip / 2x H-skip = 2.0 for 1152x320). */
+#ifndef VISION_Y_SCALE
+#define VISION_Y_SCALE 2.0f
+#endif
+#else
 #ifndef VISION_WIDTH
 #define VISION_WIDTH 800
 #endif
@@ -13,6 +26,7 @@
 /* Physical Y/X pixel aspect ratio (3x V-skip / 2x H-skip = 1.5 for 800x424). */
 #ifndef VISION_Y_SCALE
 #define VISION_Y_SCALE 1.5f
+#endif
 #endif
 
 /* lamp_pair describes the evidence, not a boolean. POINT_PAIR has centres

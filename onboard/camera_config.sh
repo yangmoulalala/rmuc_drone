@@ -11,8 +11,8 @@ case "$CAMERA_MODE" in
     *) echo "Invalid camera mode: $CAMERA_MODE" >&2; exit 2 ;;
 esac
 set -- --device "$CAMERA_DEVICE" --pixel-format "$CAMERA_MODE" --policy-hz 70 --rc-hz 70
-camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_800x424
-camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_800x424
+camera_intrinsics_file=/oem/drone/camera_intrinsics_${CAMERA_MODE}_1152x320
+camera_model_file=/oem/drone/camera_model_${CAMERA_MODE}_1152x320
 if [ -e "$camera_model_file" ]; then
     # The runtime validates version, capture mode, dimensions and bench stage.
     # A malformed candidate fails startup instead of falling back to old values.

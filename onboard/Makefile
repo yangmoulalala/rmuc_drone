@@ -1,9 +1,9 @@
 CC ?= gcc
 CFLAGS ?= -O2 -std=gnu99 -Wall -Wextra -Werror
 LDLIBS = -lm
-# Keep original 320 fixtures as regression coverage while the app defaults to wide-FOV 800x424.
-FIXTURE_CFLAGS = -DVISION_WIDTH=320 -DVISION_HEIGHT=240 -DVISION_Y_SCALE=1.0f
-SIM_VISION_CFLAGS ?= -DVISION_WIDTH=800 -DVISION_HEIGHT=424 -DVISION_Y_SCALE=1.5f
+# Keep original 320 fixtures as regression coverage while the app defaults to V2 1152x320@92.6fps.
+FIXTURE_CFLAGS = -DDRONE_HW_VERSION=1 -DVISION_WIDTH=320 -DVISION_HEIGHT=240 -DVISION_Y_SCALE=1.0f
+SIM_VISION_CFLAGS ?= -DDRONE_HW_VERSION=1 -DVISION_WIDTH=800 -DVISION_HEIGHT=424 -DVISION_Y_SCALE=1.5f
 ARM_CC ?= ../.toolchains/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc
 NATIVE = build/native
 ARM = build/arm

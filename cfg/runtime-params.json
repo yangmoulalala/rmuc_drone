@@ -8,8 +8,8 @@
     "mission_profile": "local_floor",
     "route_waypoints": "",
     "retreat_speed": 1.4,
-    "low_battery": 2.8,
-    "impact_g": 1.0,
+    "low_battery": 6.8,
+    "impact_g": 2.8,
     "max_turtle": 3,
     "target_color": "red"
   }

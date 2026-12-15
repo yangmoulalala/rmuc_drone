@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 BASE=/oem/drone
-. "$BASE/camera_config.sh"
 SUP=/run/drone-policy-supervisor.pid
 PIDFILE=/run/drone-policy.pid
 LOCK=/run/drone-policy.lock
@@ -31,6 +30,9 @@ trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 echo $$ > "$SUP"
 while :; do
+    # Reload camera_mode, runtime_params (target_color, low_battery, ...) and mtf_calib
+    # on every launch/restart so config edits never stay stuck on boot-time arguments.
+    . "$BASE/camera_config.sh"
     if [ ! -e "$CAMERA_DEVICE" ] || [ ! -e /dev/ttyS4 ] || [ -d /run/drone-preview.lock ]; then
         sleep 2
         continue

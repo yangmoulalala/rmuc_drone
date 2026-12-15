@@ -2,10 +2,13 @@
 # Enable drone UARTs, mount MicroSD log storage, and launch guarded policy early
 # (before slow S99luckfoxconfigload / S99usb0config) so battery boot reaches
 # flight-ready LED status in ~15 s instead of >60 s.
-# UART4 (/dev/ttyS4) connects to Betaflight FC at 921600/8N1 (override via DRONE_FC_BAUD).
-/oem/drone/load_uart4.sh || true
-[ -c /dev/ttyS4 ] && stty -F /dev/ttyS4 921600 raw -echo 2>/dev/null || true
-/oem/drone/load_uart3.sh || true
+# UART4 (/dev/ttyS4) connects to Betaflight FC at 2000000/8N1 on V2 (override via DRONE_FC_BAUD).
+if [ ! -c /dev/ttyS4 ] || [ ! -c /dev/ttyS3 ]; then
+    [ -x /usr/bin/luckfox-config ] && /usr/bin/luckfox-config load >/dev/null 2>&1 || true
+fi
+/oem/drone/load_uart4.sh 2>/dev/null || true
+[ -c /dev/ttyS4 ] && stty -F /dev/ttyS4 "${DRONE_FC_BAUD:-2000000}" raw -echo 2>/dev/null || true
+/oem/drone/load_uart3.sh 2>/dev/null || true
 [ -x /oem/drone/mount_sdcard.sh ] && /oem/drone/mount_sdcard.sh || true
 [ -x /oem/drone/start_policy.sh ] && /oem/drone/start_policy.sh >/dev/null 2>&1 &
 exit 0
