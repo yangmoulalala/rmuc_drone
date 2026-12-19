@@ -192,6 +192,25 @@
 
 ---
 
+## Bug #011 · V2 硬撞击触发 `yaw_spin_recovery` + 推墙二次碰撞 + `2047` 满油门电调脱步翻车
+
+- **日期**：2026-12-15（V2 首次 3 次真实撞击装甲板试飞）
+- **日志 / 提交**：`work/v2-logs/v2_flight_4.jsonl`（2 次试飞 3 次撞击）+ 飞控 1 kHz 黑盒 `work/v2-logs/bb_v2_4.bbl`（Sess #2 Hit #1/#2、Sess #3 Hit #3）
+- **试飞现象**：V2 成功完成 3 次真实撞击（`imp=14.4~14.9 g, fwd=12.7~13.1 g`），其中 Hit #1（冲击角速较温和）57 ms 改平并完整回退复攻；但 Hit #2 与 Hit #3 在撞击后姿态失控翻滚坠地，无法回退进行下一轮。
+- **根本原因**（1 kHz 黑盒完整还原三级连锁反应）：
+  1. **撞击瞬间 `yaw_spin_recovery` 关断 Roll/Pitch PID 并砸死电机**：Hit #2（`t=31.907s`）与 Hit #3（`t=55.380s`）撞击瞬时偏航角速达 `+768 deg/s`，触发 Betaflight `yaw_spin_recovery=AUTO`，约 25 ms 内将 Roll/Pitch PID 清零（`P=[0,0,-1189], I=[0,0,0]`）并直接输出 `mot=[288, 2047, 2047, 288]`，导致机头无阻尼前栽至 `+14°..+21°`。
+  2. **`AP_IMPACT_ARREST` 对前倾撞墙截推偏晚引发二次撞墙**：原 `d_into` 在 `into_base > 0.25 (14.5°)` 才开始缓慢截推，导致 Hit #2（`+24.6°`）与 Hit #3（`+35.0°`）在前 `100 ms` 仍保持 `T=0.95..1.05 N` 悬停推力顶向装甲板，正当机身已开始拉回（`w_y=-3.69 / -1.89 rad/s`）时再次猛撞靶面（`dt=+157 ms, imp=5.42 g` / `dt=+114 ms, imp=10.65 g`）。
+  3. **2S 高推重比满油门 `2047` 饱和憋出电调脱步（主致命原因）**：V2 飞控 `motor_output_limit=100` 且重心偏左（悬停 `M2/M3=1250` vs `M0/M1=915`），而 `AP_IMPACT_ARREST` 允许角速率指令高达 `±6.0 rad/s (344 deg/s)` 及最高 `0.88 * f_max = 2.85 N (2.77*mg)` 推力（Hit #3 侧倾 `-51°` 时推到 `2.21 N, sp[3]=798`）。结果 Hit #2 前电机 `M1/M3=2047` 脱步（`vb` 反弹至 `7.83 V`，机头反向前翻 `+778 deg/s` 倒扣）；Hit #3 后左 `M2=2047` 持续 250 ms 彻底脱步停转（`mot=[464,288,2047,464]`、`vb` 弹回空载 `8.09 V` 并每 50 ms 出现单帧 `7.08 V` 电调重启电流脉冲），侧翻 `-68°` 坠地；随后 `t=57.608s` `M2=2047` 再次脱步。
+- **修复与关键位置**：
+  - [autopilot_core.c](../onboard/autopilot_core.c)（`AP_IMPACT_ARREST`）：① `d_into` 截推起点前移至 `into_base > 0.12 (7°)`、`0.36 (21°)` 达满截推（降至 `0.58 * mg`），杜绝前倾推墙二次撞击；② 救机最大推力封顶 `min(0.88 * f_max, 1.55 * mg / k_hat)`，且严重侧倾 `cos_tilt < 0.65` 下坠保底限幅 `<= 1.10 * mg / k_hat`，为 2S 混控留足 `>= 40%` 姿态纠偏余量；③ 救机角速率上限由 `6.0 / 4.8 / 3.8` 降至 `4.2 / 3.8 / 3.4 rad/s`，防止大阶跃误差把 Betaflight PID 砸死在 `2047`。
+  - **飞控侧配套 CLI 建议**（消除 `2047` 硬件脱步与 `yaw_spin_recovery` 断 PID）：`set motor_output_limit = 85`、`set yaw_spin_recovery = OFF`、`set pidsum_limit = 400`、`set pidsum_limit_yaw = 250`、`set iterm_windup = 50`（并尽量将电池右移 5–10 mm 平衡重心）。
+- **回归测试**：`onboard/tests/test_autopilot_core.c` → `test_v2_impact_arrest_headroom_and_early_wall_cut`
+- **设计红线**：
+  - `AP_IMPACT_ARREST` 在高推重比 2S 机型上禁止按 `0.88 * f_max` 直接拉满油门或输出 `> 4.5 rad/s` 大阶跃角速率，必须为电机混控保留充分余量防止 `2047` ESC 脱步；
+  - 撞击后机头只要前倾指向靶面 `> 7°`，必须立即削减推力禁止二次推墙。
+
+---
+
 ## 新增记录模板
 
 ```markdown

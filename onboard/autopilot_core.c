@@ -1434,8 +1434,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float err_ry = ey * e_scale;
 
         /* Well-damped reduced-attitude PD for Betaflight's ~45-55 ms real rate-loop lag:
-         * prevents -6.4 rad/s whip-back overshoot through level that flips thrust into Base. */
-        float max_rp = (cos_tilt < 0.65f) ? 6.0f : ((cos_tilt < 0.78f) ? 4.8f : 3.8f);
+         * cap rate demand to <= 4.2 rad/s (240 deg/s) so post-impact gyro spikes NEVER drive
+         * Betaflight P/I into 2047 motor saturation & ESC desync on high-TWR 2S setups. */
+        float max_rp = (cos_tilt < 0.65f) ? 4.2f : ((cos_tilt < 0.78f) ? 3.8f : 3.4f);
         float r_rate = clipf(4.2f * err_rx - 0.24f * wx, -max_rp, max_rp);
         float p_rate = clipf(4.2f * err_ry - 0.24f * wy, -max_rp, max_rp);
         /* Zero yaw command: let Betaflight's 4 kHz PID damp yaw spin without eating mixer headroom */
@@ -1443,14 +1444,16 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
         /* Vertical-damped lift with Thrust-Vector Direction Safety Gating:
          *  - Keep Z safely above protruding Base skirt (Z<0.95 m) and below canopy (Z>1.10 m).
-         *  - Cut thrust when pointing into Base / strongly sideways / >37 deg tilt so attitude
-         *    recovers 2x faster with zero horizontal fling (~2 cm drop over 100 ms!). */
+         *  - Cut thrust early when pointing into Base (>= 7 deg) so we NEVER push back into
+         *    the armor for a violent 2nd wall hit; cap arrest ceiling at 1.55*mg so high-TWR
+         *    2S quads retain >= 40% mixer headroom for attitude recovery without 2047 ESC desync. */
         float k_hat = clipf(ap->eskf.x[8], 0.82f, 1.15f);
         float v_inst_ar = (msp->battery_valid && isfinite(msp->battery_volts) && msp->battery_volts > HARDWARE_VBAT_VALID_MIN_V)
                               ? msp->battery_volts : ap->battery_filtered_v;
         float v_bat_ar = clipf(fmaxf(v_inst_ar, ap->battery_filtered_v), HARDWARE_VBAT_CLIP_LO, HARDWARE_VBAT_CLIP_HI);
         float f_max_ar = CANDIDATE_THRUST_MAX_N * powf(v_bat_ar / CANDIDATE_THRUST_REF_V, 2.0f);
         float mg = HARDWARE_MASS_KG * G_ACC;
+        float f_arrest_max = fminf(0.88f * f_max_ar, 1.55f * mg / k_hat);
 
         float vz_des = 0.0f;
         if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
@@ -1462,9 +1465,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                               ? -4.8f : -3.5f;
         float az_cmd = clipf(4.8f * (vz_des - v_z) + ap->hover_az_trim, az_min_ar, 6.2f);
         float f_vert = (HARDWARE_MASS_KG * (G_ACC + az_cmd)) / (k_hat * fmaxf(0.65f, cos_tilt));
-        f_vert = clipf(f_vert, 0.35f * mg / k_hat, 0.88f * f_max_ar);
+        f_vert = clipf(f_vert, 0.35f * mg / k_hat, f_arrest_max);
 
-        float d_into = clipf((into_base - 0.25f) / 0.30f, 0.0f, 1.0f);
+        float d_into = clipf((into_base - 0.12f) / 0.24f, 0.0f, 1.0f);
         float d_lat = clipf((lat_tilt - 0.38f) / 0.30f, 0.0f, 1.0f);
         float d_tilt = clipf((0.74f - cos_tilt) / 0.35f, 0.0f, 1.0f);
         float danger = fmaxf(d_into, fmaxf(d_lat, d_tilt));
@@ -1473,23 +1476,24 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         if (cos_tilt < 0.25f) {
             f_cmd = 0.42f * mg;
         } else {
-            /* Keep thrust in the Betaflight 1S torque-authority sweet spot (0.58..0.72 * mg under
-             * severe tilt/into-Base danger): prevents 1.7 N horizontal flings WITHOUT starving
-             * roll/pitch motor authority or dropping into 0.37 N free-fall! */
-            float f_danger_cap = (0.72f - 0.14f * d_tilt) * mg / k_hat;
+            /* Keep thrust in the torque-authority sweet spot (0.58..0.72 * mg under severe
+             * tilt/into-Base danger): prevents pushing back into Base or pinning motors at 2047. */
+            float f_danger_cap = (0.72f - 0.14f * fmaxf(d_tilt, d_into)) * mg / k_hat;
             if (v_z < -0.45f && cos_tilt >= 0.50f && into_base < 0.45f) {
                 /* Actively falling while upright enough to generate real vertical lift and not
-                 * pointing straight into the Base: protect vertical arrest authority instead of
-                 * starving thrust into a -5 m/s^2 free-fall! */
+                 * pointing straight into the Base: protect vertical arrest authority, while
+                 * capping severe side-tilt (< 0.65 cos_tilt) to <= 1.10*mg to preserve roll/pitch
+                 * mixer headroom and prevent 2S ESC desync! */
                 float fall_frac = clipf((-v_z - 0.45f) / 0.85f, 0.0f, 1.0f);
-                float fall_floor = (0.98f + 0.34f * fall_frac) * mg / k_hat;
+                float fall_hi = (cos_tilt < 0.65f) ? 1.10f : 1.32f;
+                float fall_floor = (0.98f + (fall_hi - 0.98f) * fall_frac) * mg / k_hat;
                 f_danger_cap = fmaxf(f_danger_cap, fall_floor);
             }
             if (ap->eskf.tof_valid && ap->eskf.h_agl_m < 0.50f && cos_tilt >= 0.62f && into_base < 0.30f) {
                 f_danger_cap = fmaxf(f_danger_cap, 1.25f * mg / k_hat);
             }
             float f_safe = f_vert + danger * (fminf(f_vert, f_danger_cap) - f_vert);
-            f_cmd = clipf(f_safe, 0.52f * mg, 0.88f * f_max_ar);
+            f_cmd = clipf(f_safe, 0.52f * mg, f_arrest_max);
         }
 
         out->rc_valid = 1;

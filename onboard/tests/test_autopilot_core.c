@@ -927,6 +927,79 @@ static void test_v2_vibration_floor_no_false_impact_and_real_hit_detect(void)
     puts("test_v2_vibration_floor_no_false_impact_and_real_hit_detect PASS");
 }
 
+static void test_v2_impact_arrest_headroom_and_early_wall_cut(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 8.00f : 3.80f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1050;
+    mtf.valid = 1; mtf.flow_quality = 95;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+    const float mg = HARDWARE_MASS_KG * 9.81f;
+
+    AutopilotConfig cfg;
+    autopilot_config_default(&cfg);
+    AutopilotCore ap;
+    autopilot_core_reset(&ap, &cfg);
+    mtf.range_received_ms = 1000;
+    mtf.received_ms = 1000;
+    msp.last_mission_ms = 1000;
+    assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+
+    ap.state = AP_IMPACT_ARREST;
+    ap.state_entered_ms = 2000;
+    ap.eskf.calib_done = 1;
+    ap.eskf.target_locked = 1;
+    ap.eskf.target_anchored = 1;
+    ap.eskf.armor_yaw_rad = 3.14159265f; /* Base at +X */
+    ap.eskf.z_arena_m = 1.05f;
+    ap.eskf.h_agl_m = 1.05f;
+    ap.eskf.tof_valid = 1;
+    ap.eskf.flow_valid = 1;
+
+    /* 1. Bug #011 Hit #2/#3: pitched +24 deg INTO Base right after impact MUST cut thrust
+     *    below 0.72*mg (instead of pushing at 1.0*mg into a 2nd wall hit) and cap pitch rate <= 4.2 rad/s! */
+    msp.roll_deg = -10.0f;
+    msp.pitch_deg = 24.0f;
+    msp.rates_rad_s[0] = -2.0f;
+    msp.rates_rad_s[1] = 4.5f;
+    msp.rates_rad_s[2] = 2.0f;
+    msp.last_mission_ms = 2060;
+    mtf.range_received_ms = 2060;
+    mtf.received_ms = 2060;
+    assert(autopilot_core_step(&ap, 2060, &in, &out) == 0);
+    assert(out.thrust_n <= 0.72f * mg);
+    assert(fabsf(out.action[2] * FLIGHT_MAX_RATE_RAD_S) <= 4.25f);
+
+    /* 2. Bug #011 Hit #3 severe side-roll (-53 deg) + fast sink (-2.4 m/s) MUST NOT pump 2.2 N
+     *    (2.1*mg) thrust that pins M2=2047 and desyncs ESC: cap <= 1.15*mg while cos_tilt < 0.65! */
+    msp.roll_deg = -53.0f;
+    msp.pitch_deg = -13.0f;
+    msp.rates_rad_s[0] = -2.7f;
+    msp.rates_rad_s[1] = -5.5f;
+    msp.rates_rad_s[2] = 3.1f;
+    ap.eskf.z_arena_m = 0.85f;
+    ap.eskf.h_agl_m = 0.85f;
+    ap.eskf.vz_m_s = -2.4f;
+    ap.eskf.x[5] = -2.4f;
+    msp.last_mission_ms = 2120;
+    mtf.range_received_ms = 2120;
+    mtf.received_ms = 2120;
+    assert(autopilot_core_step(&ap, 2120, &in, &out) == 0);
+    assert(out.thrust_n <= 1.16f * mg);
+    assert(fabsf(out.action[1] * FLIGHT_MAX_RATE_RAD_S) <= 4.25f);
+
+    puts("test_v2_impact_arrest_headroom_and_early_wall_cut PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -938,5 +1011,6 @@ int main(void)
     test_impact_arrest_falling_lift_and_fast_green_cruise();
     test_airborne_start_yaw_calm_and_ground_takeoff_level();
     test_v2_vibration_floor_no_false_impact_and_real_hit_detect();
+    test_v2_impact_arrest_headroom_and_early_wall_cut();
     return 0;
 }
