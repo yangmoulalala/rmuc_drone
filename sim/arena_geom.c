@@ -442,7 +442,7 @@ int arena_bvh_collide_ellipsoid(void *ptr,
                 sum_push[2] += pw[2];
                 ++hits;
 
-                if (t->cat == 5 || t->cat == 6) any_base_armor = (int)t->cat;
+                if (t->cat == 5 || t->cat == 6 || t->cat == 11 || t->cat == 12) any_base_armor = (int)t->cat;
 
                 if (pen_u > max_pen_u) {
                     max_pen_u = pen_u;

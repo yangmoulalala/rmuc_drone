@@ -112,17 +112,22 @@ from sim.rmuc2027_map import (
     CAT_FLOOR,
     CAT_NAMES,
     CAT_OBSTACLE,
+    CAT_OUTPOST_MINUS_X,
+    CAT_OUTPOST_MINUS_X_ARMOR,
+    CAT_OUTPOST_PLUS_X,
+    CAT_OUTPOST_PLUS_X_ARMOR,
     CAT_PAD_1,
     CAT_PAD_2,
     CAT_TOWER,
     DEFAULT_OUT_DIR,
     DEFAULT_STEP,
+    OUTPOST_ROTATION_RAD_S,
     build_sim_assets,
 )
 from sim.rmuc2027_renderer import RMUC2027CameraRenderer
 
 ROOT = Path(__file__).resolve().parents[1]
-HW_CFG_PATH = ROOT / "cfg" / "hardware-current.json"
+HW_CFG_PATH = ROOT / "cfg" / "hardware-v2.json"
 FULL_SIM_LIB = ROOT / "onboard" / "build" / "native" / "libfull_sim.so"
 ARENA_GEOM_LIB = ROOT / "onboard" / "build" / "native" / "libarena_geom.so"
 
@@ -192,6 +197,15 @@ class FullSimStepOut(ctypes.Structure):
         ("state_name", ctypes.c_char * 32),
         ("mode_name", ctypes.c_char * 32),
         ("reason", ctypes.c_char * 64),
+        ("direct_ctrl_active", ctypes.c_int),
+        ("direct_throttle", ctypes.c_float),
+        ("direct_rates", ctypes.c_float * 3),
+        ("baro_valid", ctypes.c_int),
+        ("baro_z_m", ctypes.c_float),
+        ("baro_bias_m", ctypes.c_float),
+        ("baro_veto_count", ctypes.c_uint),
+        ("vib_fwd_floor_g", ctypes.c_float),
+        ("vib_tot_floor_g", ctypes.c_float),
     ]
 
 
@@ -237,6 +251,10 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_uint,
         ctypes.c_int, ctypes.c_int,
         ctypes.POINTER(FullSimVisionOut),
+        ctypes.c_int, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int,
+        ctypes.c_float, ctypes.c_float,
+        ctypes.c_float, ctypes.c_float,
         ctypes.POINTER(FullSimStepOut),
     ]
     lib.full_sim_ctrl_step.restype = ctypes.c_int
@@ -322,6 +340,24 @@ class RMUC2027World:
         self.bvh_build_s = time.time() - t0
         self.n_tris = n_tris
 
+        # Rotating Outpost middle 3-armor local-frame BVHs
+        self.outpost_rotors: dict[str, dict[str, Any]] = {}
+        self.outpost_angles_rad: dict[str, float] = {"plus_x": 0.0, "minus_x": 0.0}
+        for okey in ("plus_x", "minus_x"):
+            vk = f"outpost_{okey}_verts"
+            if vk in data:
+                ov = np.ascontiguousarray(data[vk], dtype=np.float32)
+                oc = np.ascontiguousarray(data[f"outpost_{okey}_tri_cat"], dtype=np.uint8)
+                oax = data[f"outpost_{okey}_axis"].astype(np.float64)
+                rbvh = self.lib_geom.arena_bvh_create(ov.ctypes.data, oc.ctypes.data, len(oc))
+                if not rbvh:
+                    raise RuntimeError(f"arena_bvh_create failed for outpost {okey}")
+                self.outpost_rotors[okey] = {
+                    "bvh": rbvh,
+                    "axis": oax,
+                    "n_tris": len(oc),
+                }
+
         sc = self.profile["sensors"]["camera"]
         d = sc["distortion"]
         self.vision_ctx = self.lib_ctrl.full_sim_vision_create(
@@ -351,6 +387,13 @@ class RMUC2027World:
         self.profile = load_profile_dict(self.profile_path)
         return self.profile
 
+    def set_outpost_angles(self, plus_x_rad: float, minus_x_rad: float) -> None:
+        """Update real-time Z-rotation angles (rad) of both Outpost middle rotors (BVH + GPU)."""
+        self.outpost_angles_rad["plus_x"] = float(plus_x_rad)
+        self.outpost_angles_rad["minus_x"] = float(minus_x_rad)
+        if self.renderer is not None:
+            self.renderer.set_outpost_angles(plus_x_rad, minus_x_rad)
+
     def raycast(self, origin: np.ndarray, direction: np.ndarray, max_dist: float = 10.0) -> tuple[bool, float, np.ndarray, int]:
         hd = ctypes.c_float(0.0)
         nx, ny, nz = ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(1.0)
@@ -362,7 +405,52 @@ class RMUC2027World:
             float(max_dist),
             ctypes.byref(hd), ctypes.byref(nx), ctypes.byref(ny), ctypes.byref(nz), ctypes.byref(cat),
         )
-        return bool(hit), float(hd.value), np.array([nx.value, ny.value, nz.value], dtype=np.float64), int(cat.value)
+        best_hit = bool(hit)
+        best_d = float(hd.value) if best_hit else float(max_dist)
+        best_n = np.array([nx.value, ny.value, nz.value], dtype=np.float64)
+        best_cat = int(cat.value)
+
+        if self.outpost_rotors:
+            dlen = float(np.linalg.norm(direction))
+            if dlen > 1e-8:
+                u_dir = direction / dlen
+                for okey, rinfo in self.outpost_rotors.items():
+                    ax, ay = float(rinfo["axis"][0]), float(rinfo["axis"][1])
+                    # Quick 2D/3D cylinder proximity check before local-frame raycast
+                    rx0 = float(origin[0]) - ax
+                    ry0 = float(origin[1]) - ay
+                    t_closest = float(np.clip(-(rx0 * u_dir[0] + ry0 * u_dir[1]), 0.0, best_d))
+                    cx_q = rx0 + t_closest * u_dir[0]
+                    cy_q = ry0 + t_closest * u_dir[1]
+                    if cx_q * cx_q + cy_q * cy_q > 0.45 * 0.45:
+                        continue
+                    ang = self.outpost_angles_rad.get(okey, 0.0)
+                    c_a, s_a = math.cos(ang), math.sin(ang)
+                    # Transform ray into local rotor frame by rotating -ang around Z
+                    ox_l = c_a * rx0 + s_a * ry0
+                    oy_l = -s_a * rx0 + c_a * ry0
+                    dx_l = c_a * u_dir[0] + s_a * u_dir[1]
+                    dy_l = -s_a * u_dir[0] + c_a * u_dir[1]
+                    rhd = ctypes.c_float(0.0)
+                    rnx, rny, rnz = ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(1.0)
+                    rcat = ctypes.c_int(-1)
+                    rhit = self.lib_geom.arena_bvh_raycast(
+                        rinfo["bvh"],
+                        float(ox_l), float(oy_l), float(origin[2]),
+                        float(dx_l), float(dy_l), float(u_dir[2]),
+                        float(best_d),
+                        ctypes.byref(rhd), ctypes.byref(rnx), ctypes.byref(rny), ctypes.byref(rnz), ctypes.byref(rcat),
+                    )
+                    if rhit and float(rhd.value) < best_d:
+                        best_hit = True
+                        best_d = float(rhd.value)
+                        # Rotate normal back to world frame (+ang)
+                        wnx = c_a * rnx.value - s_a * rny.value
+                        wny = s_a * rnx.value + c_a * rny.value
+                        best_n = np.array([wnx, wny, rnz.value], dtype=np.float64)
+                        best_cat = int(rcat.value)
+
+        return best_hit, (best_d if best_hit else 0.0), best_n, best_cat
 
     def collide_ellipsoid(self, center: np.ndarray, rx: float, ry: float, rz: float) -> tuple[int, np.ndarray, np.ndarray, int]:
         px, py, pz = ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(0.0)
@@ -375,12 +463,59 @@ class RMUC2027World:
             ctypes.byref(px), ctypes.byref(py), ctypes.byref(pz),
             ctypes.byref(nx), ctypes.byref(ny), ctypes.byref(nz), ctypes.byref(cat),
         )
-        return (
-            int(hits),
-            np.array([px.value, py.value, pz.value], dtype=np.float64),
-            np.array([nx.value, ny.value, nz.value], dtype=np.float64),
-            int(cat.value),
-        )
+        total_hits = int(hits)
+        out_push = np.array([px.value, py.value, pz.value], dtype=np.float64)
+        out_n = np.array([nx.value, ny.value, nz.value], dtype=np.float64)
+        out_cat = int(cat.value)
+
+        if self.outpost_rotors:
+            cz = float(center[2])
+            if 1.20 - rz <= cz <= 1.70 + rz:
+                r_bound = 0.40 + max(rx, ry)
+                r_bound2 = r_bound * r_bound
+                for okey, rinfo in self.outpost_rotors.items():
+                    ax, ay = float(rinfo["axis"][0]), float(rinfo["axis"][1])
+                    dx = float(center[0]) - ax
+                    dy = float(center[1]) - ay
+                    if dx * dx + dy * dy > r_bound2:
+                        continue
+                    ang = self.outpost_angles_rad.get(okey, 0.0)
+                    c_a, s_a = math.cos(ang), math.sin(ang)
+                    # Drone ellipsoid is circularly symmetric in XY (rx == ry), so rotating by -ang is exact!
+                    lx = c_a * dx + s_a * dy
+                    ly = -s_a * dx + c_a * dy
+                    rpx, rpy, rpz = ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(0.0)
+                    rnx, rny, rnz = ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(1.0)
+                    rcat = ctypes.c_int(-1)
+                    rhits = self.lib_geom.arena_bvh_collide_ellipsoid(
+                        rinfo["bvh"],
+                        float(lx), float(ly), float(cz),
+                        float(rx), float(ry), float(rz),
+                        ctypes.byref(rpx), ctypes.byref(rpy), ctypes.byref(rpz),
+                        ctypes.byref(rnx), ctypes.byref(rny), ctypes.byref(rnz), ctypes.byref(rcat),
+                    )
+                    if rhits > 0:
+                        wpx = c_a * rpx.value - s_a * rpy.value
+                        wpy = s_a * rpx.value + c_a * rpy.value
+                        wnx = c_a * rnx.value - s_a * rny.value
+                        wny = s_a * rnx.value + c_a * rny.value
+                        r_push = np.array([wpx, wpy, rpz.value], dtype=np.float64)
+                        r_n = np.array([wnx, wny, rnz.value], dtype=np.float64)
+                        if total_hits == 0:
+                            out_push = r_push
+                            out_n = r_n
+                            out_cat = int(rcat.value)
+                        else:
+                            # Combine static + rotor contact, prioritizing rotating armor category
+                            r_mag = float(np.linalg.norm(r_push))
+                            s_mag = float(np.linalg.norm(out_push))
+                            out_push = np.clip(out_push + r_push, -0.10, 0.10)
+                            if int(rcat.value) in (CAT_OUTPOST_PLUS_X_ARMOR, CAT_OUTPOST_MINUS_X_ARMOR) or r_mag >= s_mag:
+                                out_n = r_n
+                                out_cat = int(rcat.value)
+                        total_hits += int(rhits)
+
+        return total_hits, out_push, out_n, out_cat
 
     def detect_vision_nv12(self, nv12: np.ndarray, gyro_norm_rad_s: float = 0.0, t_exp_ms: float = 0.0) -> FullSimVisionOut:
         out = FullSimVisionOut()
@@ -398,6 +533,11 @@ class RMUC2027World:
         if getattr(self, "vision_ctx", None):
             self.lib_ctrl.full_sim_vision_destroy(self.vision_ctx)
             self.vision_ctx = None
+        if getattr(self, "outpost_rotors", None):
+            for rinfo in self.outpost_rotors.values():
+                if rinfo.get("bvh"):
+                    self.lib_geom.arena_bvh_destroy(rinfo["bvh"])
+            self.outpost_rotors.clear()
         if getattr(self, "bvh", None):
             self.lib_geom.arena_bvh_destroy(self.bvh)
             self.bvh = None
@@ -426,13 +566,17 @@ class RMUC2027SimConfig:
     route_waypoints: list[list[float]] = field(default_factory=list)
     retreat_speed_m_s: float = 1.40
     min_clearance_agl_m: float = 0.45
-    low_battery_volts: float | None = None  # None -> profile default (2.80 V)
-    impact_fwd_decel_g: float = 1.00
+    low_battery_volts: float | None = None  # None -> profile default (6.80 V on V2 2S)
+    impact_fwd_decel_g: float | None = None  # None -> profile default (2.80 g on V2)
     max_turtle_attempts: int = 3
     target_color: str = "red"
     enable_green_beacon: bool = True       # Base green guide light (~10-20 cm above armor, within ~1 m, moving)
+    outpost_rotation_rad_s: float = OUTPOST_ROTATION_RAD_S  # RMUC rule: 0.8*pi rad/s (0.4 rev/s) constant rotation
+    outpost_rotation_dir: int = 0          # 0 = random +-1 per match (RMUC rule); +1 = CCW, -1 = CW
+    outpost_initial_angle_deg: float | None = None  # None -> random [0, 360) when randomized, else 0.0
     disable_mtf_flow: bool = False         # Fault-injection: disable MTF02P optical flow
     disable_mtf_tof: bool = False          # Fault-injection: disable MTF02P ToF rangefinder
+    disable_baro: bool = False             # Fault-injection: disable DPS310 barometer
     human_arm: bool = True
     human_override: bool = True
 
@@ -478,7 +622,12 @@ class RMUC2027Session:
         low_bat_v = (
             float(self.cfg.low_battery_volts)
             if self.cfg.low_battery_volts is not None
-            else (float(self.hw_real.bat_low_land_v) if self.hw_real is not None else 2.80)
+            else (float(self.hw_real.bat_low_land_v) if self.hw_real is not None else 6.80)
+        )
+        imp_g = (
+            float(self.cfg.impact_fwd_decel_g)
+            if self.cfg.impact_fwd_decel_g is not None
+            else (float(self.hw_real.impact_fwd_default_g) if self.hw_real is not None else 2.80)
         )
         col_int = 1 if str(self.cfg.target_color).lower() == "blue" else 0
         prof_int = self._resolve_profile_int()
@@ -503,7 +652,7 @@ class RMUC2027Session:
             float(self.cfg.retreat_speed_m_s),
             float(self.cfg.min_clearance_agl_m),
             low_bat_v,
-            float(self.cfg.impact_fwd_decel_g),
+            imp_g,
             int(self.cfg.max_turtle_attempts),
             col_int,
             wp_cnt,
@@ -563,6 +712,24 @@ class RMUC2027Session:
         if n_arm_norm > 1e-6:
             self.target_armor_normal = self.target_armor_normal / n_arm_norm
         self.target_base = preset_info["target_base"]
+        self.target_type = str(preset_info.get("target_type", "base"))
+        self.target_outpost = str(preset_info.get("target_outpost", self.target_base))
+        self.outpost_meta = self.world.meta.get("outposts", {})
+
+        # RMUC competition Outpost rotation: constant 0.8*pi rad/s, same random direction on both sides
+        if int(self.cfg.outpost_rotation_dir) in (-1, 1):
+            self.outpost_dir = int(self.cfg.outpost_rotation_dir)
+        else:
+            self.outpost_dir = int(self.rng.choice([-1, 1]))
+        self.outpost_omega_rad_s = float(self.cfg.outpost_rotation_rad_s) * float(self.outpost_dir)
+        if self.cfg.outpost_initial_angle_deg is not None:
+            self.outpost_theta0_rad = math.radians(float(self.cfg.outpost_initial_angle_deg))
+        elif hw.randomized:
+            self.outpost_theta0_rad = float(self.rng.uniform(0.0, 2.0 * math.pi))
+        else:
+            self.outpost_theta0_rad = 0.0
+        self.outpost_angle_rad = self.outpost_theta0_rad
+        self.world.set_outpost_angles(self.outpost_angle_rad, self.outpost_angle_rad)
         sc_cam = profile.get("sensors", {}).get("camera", {})
         self.armor_hit_width_m = float(
             self.cfg.armor_hit_width_m
@@ -634,12 +801,13 @@ class RMUC2027Session:
 
         prof_int = self._resolve_profile_int()
         low_bat_v = float(self.cfg.low_battery_volts) if self.cfg.low_battery_volts is not None else float(hw.bat_low_land_v)
+        imp_g = float(self.cfg.impact_fwd_decel_g) if self.cfg.impact_fwd_decel_g is not None else float(hw.impact_fwd_default_g)
         self.ctrl_handle = self.world.lib_ctrl.full_sim_ctrl_create(
             prof_int,
             float(self.cfg.strike_speed_m_s),
             float(self.cfg.cruise_speed_m_s),
             low_bat_v,
-            float(self.cfg.impact_fwd_decel_g),
+            imp_g,
             int(max(0, min(6, self.cfg.max_turtle_attempts))),
         )
         if not self.ctrl_handle:
@@ -732,15 +900,36 @@ class RMUC2027Session:
             maxlen=cam_delay_len,
         )
 
-        # MTF02P 49 Hz schedule + 37 ms delayed flow buffer
+        # MTF02P 49 Hz schedule + delayed flow buffer + dark-floor fq=0 burst state
         self.next_mtf_ms = 0.0
         self.last_mtf_ms = -20
         self.flow_history: list[tuple[float, float, float]] = []
+        self.flow_dark_until_ms = -1
         self.last_tof_valid = bool(hit_mtf_0)
         self.last_tof_m = max(hw.mtf_tof_min_m, d_mtf_0) if hit_mtf_0 else hw.mtf_tof_max_m
         self.last_valid_tof_m = self.last_tof_m if hit_mtf_0 else max(hw.mtf_tof_min_m, init_agl)
         self.last_tof_cat = cat_mtf_0 if hit_mtf_0 else (cat_dn if hit_dn else -1)
         self.last_flow_quality = hw.mtf_flow_q_bright
+
+        # DPS310 barometer state (noise + drift + propwash suction + ground-effect depression)
+        self.baro_offset_m = float(self.rng.uniform(-2.0, 2.0)) if hw.randomized else 0.0
+        self.baro_drift_accum_m = 0.0
+        self.baro_prev_T = self.T
+        self.baro_suction_m = 0.0
+        self.baro_alt_lpf = float(self.p[2]) + self.baro_offset_m
+        self.baro_prev_alt_lpf = self.baro_alt_lpf
+        self.baro_alt_meas = self.baro_alt_lpf
+        self.baro_vario_meas = 0.0
+
+        # 4-motor X-quad mixer, saturation, yaw_spin_recovery & 2047 ESC desync state
+        self.motors_out = np.full(4, hw.motor_idle, dtype=np.float64)
+        self.motor_pin_ms = np.zeros(4, dtype=np.float64)
+        self.motor_sat_steps = 0
+        self.motor_armed_steps = 0
+        self.esc_desync_until_ms = -1
+        self.esc_desync_motor = -1
+        self.esc_desync_count = 0
+        self.yaw_spin_until_ms = -1
 
         init_cmd_T = (hw.mass_kg * 9.81) if (is_airborne_start and self.fc_armed) else 0.0
         self.cmd_last_deliver_ms = 0.0
@@ -761,24 +950,119 @@ class RMUC2027Session:
         self.last_hit_event_ms = -1000
         self.trajectory: list[list[float]] = [[float(self.p[0]), float(self.p[1]), float(self.p[2])]]
 
+    def _get_outpost_armors_at(self, okey: str, theta_rad: float) -> list[dict[str, Any]]:
+        """Compute exact world-frame center, outward normal, and tangential velocity of all 3 outpost armors."""
+        om = self.outpost_meta.get(okey)
+        if not om:
+            return []
+        ax, ay = float(om["axis_xy"][0]), float(om["axis_xy"][1])
+        c_t, s_t = math.cos(theta_rad), math.sin(theta_rad)
+        out: list[dict[str, Any]] = []
+        for arm in om.get("armors", []):
+            c0 = arm["center"]
+            n0 = arm["normal"]
+            lx, ly, lz = float(c0[0]) - ax, float(c0[1]) - ay, float(c0[2])
+            wx = ax + c_t * lx - s_t * ly
+            wy = ay + s_t * lx + c_t * ly
+            wnx = c_t * float(n0[0]) - s_t * float(n0[1])
+            wny = s_t * float(n0[0]) + c_t * float(n0[1])
+            wnz = float(n0[2])
+            nrm = np.array([wnx, wny, wnz], dtype=np.float64)
+            nl = float(np.linalg.norm(nrm))
+            if nl > 1e-6:
+                nrm /= nl
+            # Plate tangential velocity: omega x r_xy
+            vx = -self.outpost_omega_rad_s * (wy - ay)
+            vy = self.outpost_omega_rad_s * (wx - ax)
+            out.append({
+                "name": str(arm.get("name", "")),
+                "center": np.array([wx, wy, lz], dtype=np.float64),
+                "normal": nrm,
+                "vel": np.array([vx, vy, 0.0], dtype=np.float64),
+                "width_m": float(arm.get("width_m", self.armor_hit_width_m)),
+                "height_m": float(arm.get("height_m", self.armor_hit_height_m)),
+            })
+        return out
+
     def _classify_target_armor_hit(
         self, cat: int, n_hit: np.ndarray, hw: SampledDroneHardware
     ) -> tuple[bool, bool, np.ndarray, tuple[float, float, float], str]:
-        """Check whether a collision contact point lands inside the target 135x125mm front armor plate.
+        """Check whether a collision contact point lands inside a target armor plate (Base or rotating Outpost).
 
-        Returns (is_target_base, is_armor_hit, contact_pos, (d_n, d_lat, d_z), miss_tag).
+        Returns (is_target_struct, is_armor_hit, contact_pos, (d_n, d_lat, d_z), miss_tag).
         """
+        # Surface contact point on the drone's collision ellipsoid along the hit normal
+        p_contact = self.p - np.array(
+            [hw.half_box_m * n_hit[0], hw.half_box_m * n_hit[1], hw.half_thick_m * n_hit[2]],
+            dtype=np.float64,
+        )
+
+        if self.target_type == "outpost":
+            target_cats = (
+                (CAT_OUTPOST_PLUS_X, CAT_OUTPOST_PLUS_X_ARMOR)
+                if self.target_outpost == "plus_x"
+                else (CAT_OUTPOST_MINUS_X, CAT_OUTPOST_MINUS_X_ARMOR)
+            )
+            is_target_struct = cat in target_cats
+            armors = self._get_outpost_armors_at(self.target_outpost, self.outpost_angle_rad)
+            best_dist = 1e9
+            best_offs = (0.0, 0.0, 0.0)
+            best_hit = False
+            best_miss_tag = "非装甲"
+            half_w = 0.5 * self.armor_hit_width_m
+            half_h = 0.5 * self.armor_hit_height_m
+
+            for arm in armors:
+                c_arm = arm["center"]
+                n_arm = arm["normal"]
+                lat_arm = np.cross(np.array([0.0, 0.0, 1.0], dtype=np.float64), n_arm)
+                ln = float(np.linalg.norm(lat_arm))
+                if ln > 1e-6:
+                    lat_arm /= ln
+                up_arm = np.cross(n_arm, lat_arm)
+                un = float(np.linalg.norm(up_arm))
+                if un > 1e-6:
+                    up_arm /= un
+                rel = p_contact - c_arm
+                d_n = float(np.dot(rel, n_arm))
+                d_lat = float(np.dot(rel, lat_arm))
+                d_up = float(np.dot(rel, up_arm))
+                facing = float(np.dot(n_hit, n_arm))
+                dist_k = float(np.linalg.norm(rel))
+
+                in_depth = -0.065 <= d_n <= 0.065
+                in_lat = abs(d_lat) <= half_w
+                in_up = abs(d_up) <= half_h
+                hit_k = bool(is_target_struct and facing > 0.45 and in_depth and in_lat and in_up)
+
+                if hit_k:
+                    return True, True, p_contact, (d_n, d_lat, d_up), f"outpost_{arm['name']}"
+                if dist_k < best_dist:
+                    best_dist = dist_k
+                    best_offs = (d_n, d_lat, d_up)
+                    miss_parts: list[str] = []
+                    if is_target_struct:
+                        if cat not in (CAT_OUTPOST_PLUS_X_ARMOR, CAT_OUTPOST_MINUS_X_ARMOR) and (facing <= 0.45 or not in_depth):
+                            miss_parts.append("撞立柱/支架")
+                        else:
+                            if d_up < -half_h:
+                                miss_parts.append("偏下")
+                            elif d_up > half_h:
+                                miss_parts.append("偏上")
+                            if abs(d_lat) > half_w:
+                                miss_parts.append("偏侧")
+                            if facing <= 0.45 or not in_depth:
+                                miss_parts.append("非正面装甲")
+                    best_miss_tag = "/".join(miss_parts) if miss_parts else "非装甲"
+
+            return is_target_struct, best_hit, p_contact, best_offs, best_miss_tag
+
         target_cats = (
             (CAT_BASE_PLUS_X, CAT_BASE_PLUS_X_ARMOR)
             if self.target_base == "plus_x"
             else (CAT_BASE_MINUS_X, CAT_BASE_MINUS_X_ARMOR)
         )
         is_target_base = cat in target_cats
-        # Surface contact point on the drone's collision ellipsoid along the hit normal
-        p_contact = self.p - np.array(
-            [hw.half_box_m * n_hit[0], hw.half_box_m * n_hit[1], hw.half_thick_m * n_hit[2]],
-            dtype=np.float64,
-        )
         n_arm = self.target_armor_normal
         up_arm = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         lat_arm = np.cross(up_arm, n_arm)
@@ -800,23 +1084,25 @@ class RMUC2027Session:
         in_z = abs(d_z) <= half_h
         is_armor_hit = bool(is_target_base and facing > 0.55 and in_depth and in_lat and in_z)
 
-        miss_parts: list[str] = []
+        miss_parts_b: list[str] = []
         if not is_armor_hit and is_target_base:
             if d_z < -half_h:
-                miss_parts.append("偏下")
+                miss_parts_b.append("偏下")
             elif d_z > half_h:
-                miss_parts.append("偏上")
+                miss_parts_b.append("偏上")
             if abs(d_lat) > half_w:
-                miss_parts.append("偏侧")
+                miss_parts_b.append("偏侧")
             if facing <= 0.55 or not in_depth:
-                miss_parts.append("非正面装甲")
-        miss_tag = "/".join(miss_parts) if miss_parts else "非装甲"
+                miss_parts_b.append("非正面装甲")
+        if is_armor_hit:
+            return is_target_base, True, p_contact, (d_n, d_lat, d_z), "base_front_upper"
+        miss_tag = "/".join(miss_parts_b) if miss_parts_b else "非装甲"
         return is_target_base, is_armor_hit, p_contact, (d_n, d_lat, d_z), miss_tag
 
-    def _rc_throttle_to_thrust(self, rc_us: int, voltage: float) -> float:
+    def _throttle_u_to_thrust(self, u_raw: float, voltage: float) -> float:
         hw = self.hw_real
         assert hw is not None
-        u = float(np.clip((rc_us - 1000.0) / 1000.0, 0.0, 1.0))
+        u = float(np.clip(u_raw, 0.0, 1.0))
         f_lo = hw.plant_c1 * hw.lo_u + hw.plant_c2 * hw.lo_u * hw.lo_u
         f_hi = hw.plant_c1 * hw.hi_u + hw.plant_c2 * hw.hi_u * hw.hi_u
         if u < hw.lo_u:
@@ -825,8 +1111,11 @@ class RMUC2027Session:
             f_ref = f_hi + (u - hw.hi_u) * ((hw.tail_full_thrust_n - f_hi) / (1.0 - hw.hi_u))
         else:
             f_ref = hw.plant_c1 * u + hw.plant_c2 * u * u
-        v_per_cell = voltage / max(1, hw.bat_cells)
-        return float(f_ref * (v_per_cell / hw.ref_v) ** 2 * hw.thrust_scale)
+        # hw.ref_v is pack reference voltage (7.6 V on V2 2S, 3.5 V on V1 1S), matching thrust_map.h
+        return float(f_ref * (voltage / hw.ref_v) ** 2 * hw.thrust_scale)
+
+    def _rc_throttle_to_thrust(self, rc_us: int, voltage: float) -> float:
+        return self._throttle_u_to_thrust((rc_us - 1000.0) / 1000.0, voltage)
 
     def inject_crash_invert(self) -> None:
         hw = self.hw_real
@@ -866,6 +1155,10 @@ class RMUC2027Session:
         self.t_s = self.step_idx * self.dt_ctrl
         self.now_ms = int(round(self.t_s * 1000.0))
         now_ms = self.now_ms
+
+        # Advance Outpost middle 3-armor rotation (RMUC rule: constant 0.8*pi rad/s)
+        self.outpost_angle_rad = self.outpost_theta0_rad + self.outpost_omega_rad_s * self.t_s
+        self.world.set_outpost_angles(self.outpost_angle_rad, self.outpost_angle_rad)
 
         R = quat_to_R(self.q)
         cos_tilt_true = float(R[2, 2])
@@ -1069,21 +1362,58 @@ class RMUC2027Session:
                     flow_rx = float(fx_d + self.rng.normal(0.0, hw.mtf_flow_noise_rad_s))
                     flow_ry = float(fy_d + self.rng.normal(0.0, hw.mtf_flow_noise_rad_s))
                 flow_q = self._estimate_surface_flow_quality(hit_cat)
-                # Center-tower dark shadow / low-texture optical flow dropout
+                # Center-tower dark shadow / low-texture optical flow dropout (including real V2 dark-floor fq=0 bursts)
                 near_tower_dark = (abs(self.p[0]) < 1.85 and abs(self.p[1]) < 1.85 and self.p[2] < 1.35)
-                if near_tower_dark and hw.randomized and self.rng.random() < 0.25 * hw.randomization_strength:
+                if now_ms < self.flow_dark_until_ms:
+                    flow_q = 0
+                elif hw.randomized and hw.mtf_flow_dark_dropout_prob > 0.0:
+                    p_dark = hw.mtf_flow_dark_dropout_prob * hw.randomization_strength * (2.5 if near_tower_dark else 0.35)
+                    if self.rng.random() < p_dark:
+                        self.flow_dark_until_ms = now_ms + int(self.rng.uniform(100.0, 320.0))
+                        flow_q = 0
+                if flow_q > 0 and near_tower_dark and hw.randomized and self.rng.random() < 0.25 * hw.randomization_strength:
                     flow_q = int(self.rng.integers(12, 34))
                 self.last_flow_quality = flow_q
                 flow_new = 1
 
-        # 4. 40 Hz 0x2F31 mission telemetry + 150 ms real MSP battery poll cadence
+        # 4. 40 Hz 0x2F31 v2 mission telemetry (accel + peak-hold + DPS310 baro) + 150 ms battery poll
         if now_ms >= self.next_bat_poll_ms:
             self.v_reported = bat.v_terminal
             self.next_bat_poll_ms = now_ms + hw.bat_poll_ms
         mission_telem_new = 0
+        baro_valid_step = 0
         if now_ms >= self.next_0x2f31_ms:
-            self.next_0x2f31_ms = now_ms + 25
+            self.next_0x2f31_ms = now_ms + int(round(max(10.0, hw.baro_period_ms)))
             mission_telem_new = 1
+            if hw.baro_enabled and not self.cfg.disable_baro:
+                dt_b = max(0.01, hw.baro_period_ms * 1e-3)
+                mg = hw.mass_kg * 9.81
+                self.baro_drift_accum_m += hw.baro_drift_m_s * dt_b
+                dT_dt = max(0.0, (self.T - self.baro_prev_T) / dt_b)
+                self.baro_prev_T = self.T
+                suction_tgt = 0.0
+                propwash_off = 0.0
+                ge_baro = 0.0
+                if self.fc_armed and self.T > 0.15:
+                    propwash_off = hw.baro_hover_propwash_m * min(1.5, self.T / max(0.2, mg))
+                    suction_tgt = hw.baro_punch_suction_gain * min(
+                        2.5, dT_dt / 4.0 + max(0.0, self.T / max(0.2, mg) - 1.25)
+                    )
+                    agl_b = (self.last_tof_m * max(0.35, cos_tilt_true)) if (self.last_tof_valid and cos_tilt_true > 0.35) else 2.0
+                    ge_baro = hw.baro_ground_effect_offset_m * max(
+                        0.0, 1.0 - agl_b / max(0.05, hw.baro_ground_effect_height_m)
+                    )
+                self.baro_suction_m += min(1.0, dt_b / 0.12) * (suction_tgt - self.baro_suction_m)
+                raw_baro = (
+                    float(self.p[2]) + self.baro_offset_m + self.baro_drift_accum_m
+                    + propwash_off + self.baro_suction_m + ge_baro
+                    + float(self.rng.normal(0.0, hw.baro_noise_m))
+                )
+                self.baro_prev_alt_lpf = self.baro_alt_lpf
+                self.baro_alt_lpf += 0.55 * (raw_baro - self.baro_alt_lpf)
+                self.baro_alt_meas = self.baro_alt_lpf
+                self.baro_vario_meas = float(np.clip((self.baro_alt_lpf - self.baro_prev_alt_lpf) / dt_b, -6.0, 6.0))
+                baro_valid_step = 1
         if now_ms - self.impact_peak_ms > 120:
             self.impact_peak_g = 0.0
         if now_ms - self.fwd_decel_peak_ms > 120:
@@ -1109,13 +1439,17 @@ class RMUC2027Session:
             flow_dt_ms,
             vis_new_frame, 1 if self.camera_stalled else 0,
             ctypes.byref(self.last_vis),
+            baro_valid_step, float(self.baro_alt_meas), float(self.baro_vario_meas),
+            1 if hw.rc_direct_ctrl_enabled else 0,
+            float(hw.imu_delay_ms), float(hw.imu_gyro_delay_ms),
+            float(hw.mtf_flow_delay_ms), float(hw.mtf_calib_yaw_deg),
             ctypes.byref(out),
         )
         if rc != 0:
             raise RuntimeError(f"full_sim_ctrl_step failed at t={self.t_s:.2f}s")
         self.last_out = out
 
-        st_name = out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(out.state, f"STATE_{out.state}")
+        st_name = out.state_name.decode("utf-8", errors="ignore") or f"STATE_{out.state}"
         if not self.states_visited or self.states_visited[-1] != st_name:
             self.states_visited.append(st_name)
             self.events.append({
@@ -1133,6 +1467,15 @@ class RMUC2027Session:
                 w_cmd = np.zeros(3)
                 raw_roll = int(out.semantic_rc[0])
                 raw_pitch = int(out.semantic_rc[1])
+            elif out.direct_ctrl_active:
+                T_cmd = self._throttle_u_to_thrust(float(out.direct_throttle), bat.v_terminal)
+                w_cmd = np.array([
+                    float(out.direct_rates[0]),
+                    float(out.direct_rates[1]),
+                    float(out.direct_rates[2]),
+                ], dtype=np.float64)
+                raw_roll = 1500
+                raw_pitch = 1500
             else:
                 T_cmd = self._rc_throttle_to_thrust(int(out.semantic_rc[3]), bat.v_terminal)
                 w_cmd = np.array([
@@ -1178,19 +1521,99 @@ class RMUC2027Session:
         k_T = min(1.0, h / max(1e-4, hw.tau_thrust_s))
         k_w = min(1.0, h / max(1e-4, hw.tau_rate_s))
 
-        # Voltage-capped max physical thrust + realistic Betaflight high-throttle mixer
-        # headroom loss (real 2026-12-07 flight lost ~15% collective lift under high roll/pitch
-        # rate demand above ~75% throttle as motors clip against battery ceiling).
-        v_cell_now = bat.v_terminal / max(1, hw.bat_cells)
-        max_T_now = hw.max_thrust_n * (v_cell_now / hw.ref_v) ** 2 * hw.thrust_scale
-        T_exec = min(T_exec, max_T_now)
-        if max_T_now > 0.2 and T_exec > 0.62 * max_T_now:
-            rp_dem = min(3.5, float(math.hypot(w_exec[0], w_exec[1])))
-            thr_frac = (T_exec / max_T_now - 0.62) / 0.38
-            mixer_scale = max(0.80, 1.0 - 0.045 * rp_dem * thr_frac)
-            T_exec *= mixer_scale
+        # Voltage-capped max physical thrust + 4-motor X-quad mixer saturation,
+        # optional yaw_spin_recovery, and 2047 ESC desync model (Bugs #008 & #011).
+        max_T_now = hw.max_thrust_n * (bat.v_terminal / hw.ref_v) ** 2 * hw.thrust_scale
+        max_T_lim = max_T_now * min(1.0, max(0.5, hw.motor_output_limit)) ** 1.65
+        T_exec = min(T_exec, max_T_lim)
+        w_eff = w_exec.copy()
+        desync_alpha = np.zeros(3, dtype=np.float64)
 
-        for _ in range(self.n_sub):
+        if self.fc_armed and not flip_exec and max_T_now > 0.2 and T_exec > 0.05:
+            self.motor_armed_steps += 1
+            # Invert approximate thrust fraction to motor throttle u in [motor_idle, 1.0]
+            u_thr = float(np.clip(math.sqrt(max(0.0, T_exec / max_T_now)), hw.motor_idle, 1.0))
+            cg_roll_u = float(np.clip((hw.cg_offset_m[1] / max(0.04, hw.wheelbase_m)) * 2.0, -0.18, 0.18))
+            cg_pitch_u = float(np.clip(-(hw.cg_offset_m[0] / max(0.04, hw.wheelbase_m)) * 2.0, -0.18, 0.18))
+            e_w = w_exec - self.w
+            u_r = float(np.clip(cg_roll_u + 0.075 * e_w[0], -0.45, 0.45))
+            u_p = float(np.clip(cg_pitch_u + 0.075 * e_w[1], -0.45, 0.45))
+            u_y = float(np.clip(0.055 * e_w[2], -0.30, 0.30))
+
+            # Optional Betaflight yaw_spin_recovery=AUTO reproduction (Bug #011)
+            if hw.yaw_spin_recovery_enabled and abs(self.w[2]) > math.radians(520.0):
+                self.yaw_spin_until_ms = max(self.yaw_spin_until_ms, now_ms + 25)
+            if now_ms < self.yaw_spin_until_ms:
+                u_r = 0.0
+                u_p = 0.0
+                u_y = -math.copysign(0.45, self.w[2] if abs(self.w[2]) > 0.1 else 1.0)
+                w_eff[0] = self.w[0]
+                w_eff[1] = self.w[1]
+
+            # Betaflight X-quad mixer: M0=RR, M1=FR, M2=RL, M3=FL
+            m_raw = np.array([
+                u_thr - u_r + u_p + u_y,
+                u_thr - u_r - u_p - u_y,
+                u_thr + u_r + u_p - u_y,
+                u_thr + u_r - u_p + u_y,
+            ], dtype=np.float64)
+            m_lim = min(1.0, max(0.5, hw.motor_output_limit))
+            m_out = np.clip(m_raw, hw.motor_idle, m_lim)
+            self.motors_out = m_out
+
+            clipped_hi = np.any(m_raw > m_lim + 1e-3)
+            if clipped_hi:
+                self.motor_sat_steps += 1
+                # Realistic mixer headroom loss when motors clip against motor_output_limit
+                u_ach = float(np.mean(m_out))
+                if u_thr > 1e-3:
+                    T_exec = min(T_exec, max_T_now * (u_ach * u_ach))
+                # Achieved roll/pitch/yaw differential ratio
+                r_ach = 0.25 * ((m_out[2] + m_out[3]) - (m_out[0] + m_out[1])) - cg_roll_u
+                p_ach = 0.25 * ((m_out[0] + m_out[2]) - (m_out[1] + m_out[3])) - cg_pitch_u
+                r_req = u_r - cg_roll_u
+                p_req = u_p - cg_pitch_u
+                if abs(r_req) > 0.02:
+                    s_r = float(np.clip(r_ach / r_req, 0.25, 1.0))
+                    w_eff[0] = self.w[0] + s_r * (w_eff[0] - self.w[0])
+                if abs(p_req) > 0.02:
+                    s_p = float(np.clip(p_ach / p_req, 0.25, 1.0))
+                    w_eff[1] = self.w[1] + s_p * (w_eff[1] - self.w[1])
+
+            # Track continuous 2047 pin for ESC desync risk (only possible when m_lim >= esc_desync_thresh)
+            dt_ms_step = self.dt_ctrl * 1000.0
+            for mi in range(4):
+                if m_out[mi] >= hw.esc_desync_thresh:
+                    self.motor_pin_ms[mi] += dt_ms_step
+                    if hw.esc_desync_enabled and self.motor_pin_ms[mi] >= hw.esc_desync_hold_ms and now_ms >= self.esc_desync_until_ms:
+                        self.esc_desync_until_ms = now_ms + 280
+                        self.esc_desync_motor = mi
+                        self.esc_desync_count += 1
+                        self.motor_pin_ms[mi] = 0.0
+                        self.events.append({
+                            "t_s": round(self.t_s, 2),
+                            "event": f"ESC_DESYNC (M{mi})",
+                            "reason": f"pinned>={hw.esc_desync_hold_ms:.0f}ms",
+                        })
+                else:
+                    self.motor_pin_ms[mi] = max(0.0, self.motor_pin_ms[mi] - 1.5 * dt_ms_step)
+
+            # Active ESC desync: dead corner motor loses thrust & induces severe roll/pitch tumble
+            if now_ms < self.esc_desync_until_ms and 0 <= self.esc_desync_motor < 4:
+                T_exec *= 0.72
+                dead_roll = (-1.0 if self.esc_desync_motor in (2, 3) else 1.0) * 32.0
+                dead_pitch = (-1.0 if self.esc_desync_motor in (0, 2) else 1.0) * 32.0
+                desync_alpha = np.array([dead_roll, dead_pitch, 0.0], dtype=np.float64)
+        else:
+            self.motors_out[:] = hw.motor_idle if self.fc_armed else 0.0
+            self.motor_pin_ms[:] = 0.0
+
+        for sub_i in range(self.n_sub):
+            # Sync rotating outpost rotor angle to exact 840 Hz physics substep timestamp
+            t_sub = self.t_s + (sub_i + 1) * h
+            self.outpost_angle_rad = self.outpost_theta0_rad + self.outpost_omega_rad_s * t_sub
+            self.world.outpost_angles_rad["plus_x"] = self.outpost_angle_rad
+            self.world.outpost_angles_rad["minus_x"] = self.outpost_angle_rad
             R = quat_to_R(self.q)
             on_surface = self.surface_contact and (abs(self.v[2]) < 0.30)
             self.surface_contact = False
@@ -1221,7 +1644,7 @@ class RMUC2027Session:
                 if on_surface and self.T < hw.mass_kg * 9.81 * 0.78:
                     self.w = self.w + (0.0 - self.w) * min(1.0, 10.0 * h)
                 else:
-                    self.w = self.w + (w_exec - self.w) * k_w
+                    self.w = self.w + (w_eff - self.w) * k_w + desync_alpha * h
 
             agl_ge = (self.last_tof_m * max(0.35, float(R[2, 2]))) if (self.last_tof_valid and R[2, 2] > 0.35) else 10.0
             ge = 1.0 + hw.ground_effect_gain * max(0.0, 1.0 - agl_ge / max(0.05, hw.ground_effect_height_m))
@@ -1260,26 +1683,42 @@ class RMUC2027Session:
                 self.p = self.p + push
                 if n_hit[2] > 0.65:
                     self.surface_contact = True
-                vn = float(np.dot(self.v, n_hit))
+                # Account for moving surface tangential velocity on rotating Outpost rotor
+                v_surf = np.zeros(3, dtype=np.float64)
+                if (
+                    abs(self.outpost_omega_rad_s) > 1e-6
+                    and cat in (CAT_OUTPOST_PLUS_X, CAT_OUTPOST_MINUS_X, CAT_OUTPOST_PLUS_X_ARMOR, CAT_OUTPOST_MINUS_X_ARMOR)
+                    and 1.24 <= self.p[2] <= 1.66
+                ):
+                    okey_hit = "plus_x" if cat in (CAT_OUTPOST_PLUS_X, CAT_OUTPOST_PLUS_X_ARMOR) else "minus_x"
+                    om_hit = self.outpost_meta.get(okey_hit)
+                    if om_hit:
+                        ax_h, ay_h = float(om_hit["axis_xy"][0]), float(om_hit["axis_xy"][1])
+                        p_c = self.p - np.array([hw.half_box_m * n_hit[0], hw.half_box_m * n_hit[1], hw.half_thick_m * n_hit[2]])
+                        if math.hypot(p_c[0] - ax_h, p_c[1] - ay_h) > 0.19:
+                            v_surf[0] = -self.outpost_omega_rad_s * (p_c[1] - ay_h)
+                            v_surf[1] = self.outpost_omega_rad_s * (p_c[0] - ax_h)
+                v_rel_hit = self.v - v_surf
+                vn = float(np.dot(v_rel_hit, n_hit))
                 if vn < 0.0:
-                    imp_speed = float(np.linalg.norm(self.v))
+                    imp_speed = float(np.linalg.norm(v_rel_hit))
                     is_horiz_hit = (n_hit[2] <= 0.65) and (-vn > 0.35)
                     restitution = 0.36 if is_horiz_hit else (0.05 if -vn < 0.6 else 0.18)
                     self.v = self.v - (1.0 + restitution) * vn * n_hit
-                    vt = self.v - np.dot(self.v, n_hit) * n_hit
+                    vt = (self.v - v_surf) - np.dot(self.v - v_surf, n_hit) * n_hit
                     if not is_horiz_hit:
                         self.v -= vt * min(0.95, 18.0 * h)
                         if abs(self.v[2]) < 0.06 and n_hit[2] > 0.7:
                             self.v[2] = 0.0
                     else:
-                        # Realistic impact angular rate impulse (3..12 rad/s scaled by speed & eccentricity,
-                        # including nose-down pitch tumble observed in real boot_id=8b590648 logs)
+                        # Realistic V2 impact angular rate impulse (4..14.5 rad/s scaled by speed & eccentricity,
+                        # matching bb_v2_4.bbl up to +877 deg/s pitch & +-768 deg/s yaw!)
                         spd_scale = float(np.clip(-vn / 1.8, 0.55, 1.55))
                         imp_mag = float(self.rng.uniform(hw.impact_rate_min_rad_s, hw.impact_rate_max_rad_s)) * spd_scale
                         pitch_bias = float(self.rng.choice([-1.0, 1.0], p=[0.35, 0.65])) * imp_mag * 0.65
-                        self.w[0] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.48), -12.0, 12.0))
-                        self.w[1] += float(np.clip(pitch_bias + self.rng.normal(0.0, imp_mag * 0.30), -12.0, 12.0))
-                        self.w[2] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.35), -9.0, 9.0))
+                        self.w[0] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.45), -14.0, 14.0))
+                        self.w[1] += float(np.clip(pitch_bias + self.rng.normal(0.0, imp_mag * 0.32), -16.0, 16.0))
+                        self.w[2] += float(np.clip(self.rng.normal(0.0, imp_mag * 0.50), -14.0, 14.0))
                         # Post-impact AHRS transient error (+-12 deg decaying over 0.3..0.8 s)
                         if hw.impact_ahrs_err_deg > 0.0:
                             ahrs_amp = hw.impact_ahrs_err_deg * min(1.2, spd_scale)
@@ -1320,20 +1759,22 @@ class RMUC2027Session:
                             "dist_to_target_m": round(float(np.linalg.norm(p_contact - self.target_armor_center)), 3),
                         }
                         if is_armor_hit:
+                            rec["hit_plate"] = miss_tag
                             self.base_hits.append(rec)
                             self.events.append({
                                 "t_s": rec["t_s"],
                                 "event": "ARMOR_HIT",
                                 "speed": rec["speed_m_s"],
-                                "reason": f"dy={d_lat:+.3f}m dz={d_z:+.3f}m",
+                                "reason": f"{miss_tag} dy={d_lat:+.3f}m dz={d_z:+.3f}m" if self.target_type == "outpost" else f"dy={d_lat:+.3f}m dz={d_z:+.3f}m",
                             })
                         elif is_target_base:
                             rec["miss_reason"] = miss_tag
                             self.base_miss_hits.append(rec)
                             self.obstacle_hits.append(rec)
+                            ev_prefix = "OUTPOST_MISS" if self.target_type == "outpost" else "BASE_MISS"
                             self.events.append({
                                 "t_s": rec["t_s"],
-                                "event": f"BASE_MISS ({miss_tag})",
+                                "event": f"{ev_prefix} ({miss_tag})",
                                 "speed": rec["speed_m_s"],
                                 "reason": f"dy={d_lat:+.3f}m dz={d_z:+.3f}m",
                             })
@@ -1349,17 +1790,18 @@ class RMUC2027Session:
                 self.v[0] *= 0.90
                 self.v[1] *= 0.90
 
-            # Continuous 1 kHz pre-LPF PT1 accelerometer + prop vibration in mounted IMU frame
+            # Continuous 1 kHz pre-LPF PT1 accelerometer + V2 3-axis prop vibration in mounted IMU frame
             # True specific force includes surface contact normal force: (dv/dt - g_world).
             if not hard_impact_sub:
                 spec_w = (self.v - v_before) / h - g_world
                 spec_b_g = (R_imu_sub.T @ spec_w) / 9.81
                 if self.fc_armed and self.T > 0.15:
-                    vib_scale = hw.imu_prop_vib_g * (0.4 + 0.6 * min(1.0, self.T / 1.5))
+                    mg = hw.mass_kg * 9.81
+                    vib_scale = hw.imu_prop_vib_g * (0.35 + 0.65 * min(1.35, self.T / max(0.2, 1.2 * mg)))
                     spec_b_g = spec_b_g + np.array([
-                        float(self.rng.normal(0.0, 0.25 * vib_scale)),
-                        float(self.rng.normal(0.0, 0.50 * vib_scale)),
-                        float(self.rng.normal(0.0, 0.85 * vib_scale)),
+                        float(self.rng.normal(0.0, hw.imu_prop_vib_xyz_scale[0] * vib_scale)),
+                        float(self.rng.normal(0.0, hw.imu_prop_vib_xyz_scale[1] * vib_scale)),
+                        float(self.rng.normal(0.0, hw.imu_prop_vib_xyz_scale[2] * vib_scale)),
                     ])
                 spec_b_g = np.clip(spec_b_g, -hw.imu_accel_clip_g, hw.imu_accel_clip_g)
                 self.acc_pt1_g = self.acc_pt1_g + hw.imu_accel_pt1_alpha * (spec_b_g - self.acc_pt1_g)
@@ -1407,7 +1849,7 @@ class RMUC2027Session:
         roll, pitch, yaw_cw = R_to_euler_deg(R)
         out = self.last_out
         vis = self.last_vis
-        st_name = out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(out.state, f"STATE_{out.state}")
+        st_name = out.state_name.decode("utf-8", errors="ignore") or f"STATE_{out.state}"
         dist_target = float(np.linalg.norm(self.p - self.target_armor_center))
         first_hit_s = round(float(self.base_hits[0]["t_s"]), 3) if self.base_hits else None
         max_consec = 0
@@ -1426,6 +1868,9 @@ class RMUC2027Session:
             "seed": int(self.resolved_seed),
             "seed_locked": bool(self.cfg.seed_locked),
             "preset": self.cfg.preset,
+            "target_type": self.target_type,
+            "outpost_omega_rad_s": round(float(self.outpost_omega_rad_s), 4),
+            "outpost_angle_deg": round(math.degrees(self.outpost_angle_rad) % 360.0, 1),
             "pos": [round(float(x), 3) for x in self.p],
             "vel": [round(float(x), 3) for x in self.v],
             "speed_m_s": round(float(np.linalg.norm(self.v)), 3),
@@ -1475,6 +1920,18 @@ class RMUC2027Session:
             "rc_valid": bool(out.rc_valid),
             "rc": [int(out.semantic_rc[i]) for i in range(4)],
             "impact_peak_g": round(float(self.impact_peak_g), 2),
+            "fwd_decel_peak_g": round(float(self.fwd_decel_peak_g), 2),
+            "vib_fwd_floor_g": round(float(out.vib_fwd_floor_g), 2),
+            "vib_tot_floor_g": round(float(out.vib_tot_floor_g), 2),
+            "baro_valid": bool(out.baro_valid),
+            "baro_alt_m": round(float(self.baro_alt_meas), 3),
+            "baro_z_est_m": round(float(out.baro_z_m), 3),
+            "baro_bias_m": round(float(out.baro_bias_m), 3),
+            "baro_veto_count": int(out.baro_veto_count),
+            "direct_ctrl_active": bool(out.direct_ctrl_active),
+            "motors": [round(float(x), 3) for x in self.motors_out],
+            "motor_sat_pct": round(100.0 * self.motor_sat_steps / max(1, self.motor_armed_steps), 2),
+            "esc_desync_count": int(self.esc_desync_count),
             "ctrl_impacts": int(out.impact_count),
             "base_hits_count": len(self.base_hits) + len(self.base_miss_hits),
             "armor_hits_count": len(self.base_hits),
@@ -1539,7 +1996,10 @@ class RMUC2027Session:
                 cv2.circle(bgr, (int(round(vis.cx)), int(round(vis.cy))), 6, (0, 255, 80), 2)
                 cv2.drawMarker(bgr, (int(round(vis.cx)), int(round(vis.cy))), (0, 255, 80), cv2.MARKER_CROSS, 14, 1)
 
-        st = self.last_out.state_name.decode("utf-8", errors="ignore") or STATE_NAMES.get(self.last_out.state, f"S{self.last_out.state}")
+        if self.hw_real is not None and abs(self.hw_real.cam_sensor_roll_deg - 180.0) < 1.0:
+            bgr = cv2.rotate(bgr, cv2.ROTATE_180)
+
+        st = self.last_out.state_name.decode("utf-8", errors="ignore") or f"S{self.last_out.state}"
         pair_tag = {0: "NO_TARGET", 1: "LAMP_PAIR", 2: "POINT_PAIR"}.get(int(vis.lamp_pair), "?")
         vis_tag = f"{pair_tag} r={vis.range_m:.2f}m uv=({vis.uv[0]:+.2f},{vis.uv[1]:+.2f})" if vis.valid else "NO_TARGET"
         cv2.rectangle(bgr, (0, 0), (bgr.shape[1], 48), (12, 16, 22), -1)

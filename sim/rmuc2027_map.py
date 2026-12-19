@@ -46,6 +46,13 @@ CAT_BASE_PLUS_X_ARMOR = 5
 CAT_BASE_MINUS_X_ARMOR = 6
 CAT_TOWER = 7
 CAT_OBSTACLE = 8
+CAT_OUTPOST_PLUS_X = 9
+CAT_OUTPOST_MINUS_X = 10
+CAT_OUTPOST_PLUS_X_ARMOR = 11
+CAT_OUTPOST_MINUS_X_ARMOR = 12
+
+# RMUC official rule: Outpost middle armor rotates at 0.8*pi rad/s (0.4 rev/s, 2.5 s/rev)
+OUTPOST_ROTATION_RAD_S = 0.8 * math.pi
 
 CAT_NAMES = {
     CAT_FLOOR: "floor",
@@ -57,6 +64,10 @@ CAT_NAMES = {
     CAT_BASE_MINUS_X_ARMOR: "base_minus_x_armor",
     CAT_TOWER: "tower",
     CAT_OBSTACLE: "obstacle",
+    CAT_OUTPOST_PLUS_X: "outpost_plus_x",
+    CAT_OUTPOST_MINUS_X: "outpost_minus_x",
+    CAT_OUTPOST_PLUS_X_ARMOR: "outpost_plus_x_armor",
+    CAT_OUTPOST_MINUS_X_ARMOR: "outpost_minus_x_armor",
 }
 
 
@@ -164,6 +175,10 @@ def _classify_path(path: str, is_red: bool) -> int:
         return CAT_BASE_PLUS_X_ARMOR if is_red else CAT_BASE_PLUS_X
     if "_26_082500:2" in path:
         return CAT_BASE_MINUS_X_ARMOR if is_red else CAT_BASE_MINUS_X
+    if "/0005:2/" in path or path.endswith("/0005:2"):
+        return CAT_OUTPOST_PLUS_X
+    if "/0005:1/" in path or path.endswith("/0005:1"):
+        return CAT_OUTPOST_MINUS_X
     if "0_0002_ASM" in path:
         return CAT_TOWER
     if "/_0001:1" in path and path.endswith("_0001:1"):
@@ -322,6 +337,11 @@ def build_sim_assets(
     cat_min: dict[int, np.ndarray] = {}
     cat_max: dict[int, np.ndarray] = {}
     base_red_pts: dict[str, list[np.ndarray]] = {"plus_x": [], "minus_x": []}
+    # Buffer Outpost primitives so we can compute exact rotation axis and split rotating rotor vs static pillar
+    outpost_raw_prims: dict[str, list[tuple[np.ndarray, np.ndarray, tuple[float, float, float], str, np.ndarray]]] = {
+        "plus_x": [],
+        "minus_x": [],
+    }
 
     def update_bounds(cat: int, pts: np.ndarray) -> None:
         mn = pts.min(axis=0)
@@ -399,6 +419,16 @@ def build_sim_assets(
 
                 is_red = col[0] > 0.72 and col[1] < 0.22 and col[2] < 0.22
                 is_base = ("_26_082500:1" in p) or ("_26_082500:2" in p)
+                outpost_key = None
+                if "/0005:2/" in p or p.endswith("/0005:2"):
+                    outpost_key = "plus_x"
+                elif "/0005:1/" in p or p.endswith("/0005:1"):
+                    outpost_key = "minus_x"
+
+                if outpost_key is not None:
+                    outpost_raw_prims[outpost_key].append((tp, tn, col, p, area2[valid]))
+                    continue
+
                 cat = _classify_path(p, is_red)
                 # Emissive glow on Base red lamp bars!
                 is_lamp = 1 if (is_base and is_red) else 0
@@ -433,22 +463,188 @@ def build_sim_assets(
     for r in g["scenes"][0]["nodes"]:
         walk(r, np.eye(4, dtype=np.float64))
 
+    # Process both Outposts: extract exact rotation axis & 3 armor poses, split rotating middle rotor
+    # (Z in [1.25, 1.65], r_max > 0.205) from static pillar/top, and mark armor LED bars emissive.
+    outpost_meta: dict[str, dict[str, Any]] = {}
+    outpost_rotor_arrays: dict[str, dict[str, np.ndarray]] = {}
+    for okey in ("plus_x", "minus_x"):
+        prims = outpost_raw_prims[okey]
+        if not prims:
+            continue
+        cat_static = CAT_OUTPOST_PLUS_X if okey == "plus_x" else CAT_OUTPOST_MINUS_X
+        cat_armor = CAT_OUTPOST_PLUS_X_ARMOR if okey == "plus_x" else CAT_OUTPOST_MINUS_X_ARMOR
+
+        # 1. Estimate rough XY center, then find exact circumcenter of the 3 outer armor red LED clusters
+        all_op_pts = np.vstack([tp for tp, _, _, _, _ in prims])
+        cx0 = float(0.5 * (all_op_pts[:, 0].min() + all_op_pts[:, 0].max()))
+        cy0 = float(0.5 * (all_op_pts[:, 1].min() + all_op_pts[:, 1].max()))
+        red_outer_list: list[np.ndarray] = []
+        green_pts_list: list[np.ndarray] = []
+        board_pts_list: list[np.ndarray] = []
+        for tp, _, col, pstr, _ in prims:
+            is_red = col[0] > 0.72 and col[1] < 0.22 and col[2] < 0.22
+            is_grn = col[1] > 0.75 and col[0] < 0.20 and col[2] < 0.20
+            if is_red and float(tp[:, 2].mean()) > 1.28:
+                rad = np.hypot(tp[:, 0] - cx0, tp[:, 1] - cy0)
+                if float(rad.min()) > 0.18:
+                    red_outer_list.append(tp)
+            if is_grn:
+                green_pts_list.append(tp)
+            if "0:1:1:16" in pstr and float(tp[:, 2].max()) < 1.65:
+                board_pts_list.append(tp)
+
+        red_outer = np.vstack(red_outer_list)
+        # 3 stepped-height Z bands of the RMUC 2027 outpost armors
+        z_bands = [("low", 1.30, 1.41), ("mid", 1.41, 1.51), ("high", 1.51, 1.62)]
+        armor_led_ctrs: list[np.ndarray] = []
+        for _, z_lo, z_hi in z_bands:
+            sub = red_outer[(red_outer[:, 2] >= z_lo) & (red_outer[:, 2] < z_hi)]
+            armor_led_ctrs.append(sub.mean(axis=0))
+        p1, p2, p3 = [c[:2].astype(np.float64) for c in armor_led_ctrs]
+        A_circ = np.array([2.0 * (p2 - p1), 2.0 * (p3 - p1)], dtype=np.float64)
+        b_circ = np.array([float(np.dot(p2, p2) - np.dot(p1, p1)), float(np.dot(p3, p3) - np.dot(p1, p1))], dtype=np.float64)
+        axis_xy = np.linalg.solve(A_circ, b_circ)
+        ax, ay = float(axis_xy[0]), float(axis_xy[1])
+
+        # Compute exact armor plate metadata (center, outward normal, radius, angle0, width, height, tilt)
+        board_pts_all = np.vstack(board_pts_list) if board_pts_list else red_outer
+        armors_info: list[dict[str, Any]] = []
+        for aname, z_lo, z_hi in z_bands:
+            led_sub = red_outer[(red_outer[:, 2] >= z_lo) & (red_outer[:, 2] < z_hi)]
+            c_led = led_sub.mean(axis=0).astype(np.float64)
+            # Match corresponding armor backing board by closest Z/angle
+            ang_led = math.atan2(c_led[1] - ay, c_led[0] - ax)
+            b_angs = np.arctan2(board_pts_all[:, 1] - ay, board_pts_all[:, 0] - ax)
+            d_ang = np.abs(np.arctan2(np.sin(b_angs - ang_led), np.cos(b_angs - ang_led)))
+            b_sub = board_pts_all[d_ang < math.radians(35.0)]
+            pts_fit = b_sub if len(b_sub) >= 12 else led_sub
+            c_arm = pts_fit.mean(axis=0).astype(np.float64)
+            _, _, vt = np.linalg.svd(pts_fit - c_arm, full_matrices=False)
+            nrm = vt[2].astype(np.float64)
+            if nrm[0] * (c_arm[0] - ax) + nrm[1] * (c_arm[1] - ay) < 0.0:
+                nrm = -nrm
+            nrm /= max(1e-9, float(np.linalg.norm(nrm)))
+            u_tan = np.cross(np.array([0.0, 0.0, 1.0]), nrm)
+            u_tan /= max(1e-9, float(np.linalg.norm(u_tan)))
+            u_up = np.cross(nrm, u_tan)
+            u_up /= max(1e-9, float(np.linalg.norm(u_up)))
+            pw = (pts_fit - c_arm) @ u_tan
+            ph = (pts_fit - c_arm) @ u_up
+            # Use LED face center (exact front surface of armor where red bars sit)
+            r_xy = float(math.hypot(c_led[0] - ax, c_led[1] - ay))
+            ang0 = float(math.atan2(c_led[1] - ay, c_led[0] - ax))
+            armors_info.append({
+                "name": aname,
+                "center": [round(float(c_led[0]), 4), round(float(c_led[1]), 4), round(float(c_led[2]), 4)],
+                "normal": [round(float(nrm[0]), 5), round(float(nrm[1]), 5), round(float(nrm[2]), 5)],
+                "radius_m": round(r_xy, 5),
+                "angle0_rad": round(ang0, 6),
+                "z_m": round(float(c_led[2]), 4),
+                "width_m": round(float(pw.max() - pw.min()), 4),
+                "height_m": round(float(ph.max() - ph.min()), 4),
+                "tilt_deg": round(math.degrees(math.asin(float(np.clip(nrm[2], -1.0, 1.0)))), 2),
+            })
+
+        # 2. Split primitives into static outpost vs rotating middle rotor
+        rot_pos: list[np.ndarray] = []
+        rot_nrm: list[np.ndarray] = []
+        rot_col: list[np.ndarray] = []
+        rot_em: list[np.ndarray] = []
+        rot_cat: list[np.ndarray] = []
+
+        for tp, tn, col, pstr, area2_v in prims:
+            n_tri = len(tp) // 3
+            tri3 = tp.reshape(n_tri, 3, 3)
+            z_mn = float(tp[:, 2].min())
+            z_mx = float(tp[:, 2].max())
+            rad = np.hypot(tp[:, 0] - ax, tp[:, 1] - ay)
+            r_mn = float(rad.min())
+            r_mx = float(rad.max())
+
+            is_red = col[0] > 0.72 and col[1] < 0.22 and col[2] < 0.22
+            is_rotor = (z_mn >= 1.25) and (z_mx <= 1.65) and (r_mx > 0.205)
+            is_armor_led = is_rotor and is_red and (z_mn > 1.28) and (r_mn > 0.20)
+            is_armor_board = is_rotor and ("0:1:1:16" in pstr)
+            is_lamp = 1 if is_armor_led else 0
+            cat = cat_armor if (is_armor_led or is_armor_board) else cat_static
+
+            update_bounds(cat, tp)
+            # Also keep static copy in web GLB (full armor detail)
+            qkey = (round(col[0], 2), round(col[1], 2), round(col[2], 2), is_lamp)
+            if cat == cat_armor:
+                web_groups[qkey].append((tp, tn))
+            else:
+                big = area2_v >= 1.6e-5
+                if np.any(big):
+                    web_groups[qkey].append((
+                        tri3[big].reshape(-1, 3),
+                        tn.reshape(n_tri, 3, 3)[big].reshape(-1, 3),
+                    ))
+
+            if is_rotor:
+                # Store rotor vertices in local axis-centered frame: (x - ax, y - ay, z)
+                tp_loc = tp.copy()
+                tp_loc[:, 0] -= ax
+                tp_loc[:, 1] -= ay
+                rot_pos.append(tp_loc)
+                rot_nrm.append(tn)
+                rot_col.append(np.broadcast_to(np.array(col, dtype=np.float32), (n_tri * 3, 3)).copy())
+                rot_em.append(np.full(n_tri * 3, float(is_lamp), dtype=np.float32))
+                rot_cat.append(np.full(n_tri, cat, dtype=np.uint8))
+            else:
+                all_tri_pos.append(tp)
+                all_tri_nrm.append(tn)
+                all_tri_col.append(np.broadcast_to(np.array(col, dtype=np.float32), (n_tri * 3, 3)).copy())
+                all_tri_em.append(np.full(n_tri * 3, 0.0, dtype=np.float32))
+                all_tri_cat.append(np.full(n_tri, cat, dtype=np.uint8))
+
+        outpost_rotor_arrays[okey] = {
+            "verts": np.vstack(rot_pos).astype(np.float32),
+            "norms": np.vstack(rot_nrm).astype(np.float32),
+            "colors": np.vstack(rot_col).astype(np.float32),
+            "emissive": np.concatenate(rot_em).astype(np.float32),
+            "tri_cat": np.concatenate(rot_cat).astype(np.uint8),
+            "axis": np.array([ax, ay, 0.0], dtype=np.float32),
+        }
+        print(
+            f"[rmuc2027_map] Outpost {okey}: axis=({ax:+.4f},{ay:+.4f}), "
+            f"rotor_tris={len(outpost_rotor_arrays[okey]['tri_cat']):,}, "
+            f"armors_z={[a['z_m'] for a in armors_info]}",
+            flush=True,
+        )
+        grn_ctr = np.vstack(green_pts_list).mean(axis=0).tolist() if green_pts_list else [ax, ay, 1.6865]
+        mn_op = all_op_pts.min(axis=0).tolist()
+        mx_op = all_op_pts.max(axis=0).tolist()
+        outpost_meta[okey] = {
+            "min": [round(float(x), 4) for x in mn_op],
+            "max": [round(float(x), 4) for x in mx_op],
+            "center": [round(ax, 4), round(ay, 4), round(0.5 * (mn_op[2] + mx_op[2]), 4)],
+            "axis_xy": [round(ax, 5), round(ay, 5)],
+            "rotation_rad_s": round(OUTPOST_ROTATION_RAD_S, 6),
+            "green_light": [round(float(x), 4) for x in grn_ctr],
+            "armors": armors_info,
+        }
+
     verts = np.vstack(all_tri_pos).astype(np.float32)
     norms = np.vstack(all_tri_nrm).astype(np.float32)
     colors = np.vstack(all_tri_col).astype(np.float32)
     emissive = np.concatenate(all_tri_em).astype(np.float32)
     tri_cat = np.concatenate(all_tri_cat).astype(np.uint8)
     n_total_tris = len(tri_cat)
-    print(f"[rmuc2027_map] Merged {n_total_tris:,} valid triangles in {time.time() - t0:.1f}s", flush=True)
+    print(f"[rmuc2027_map] Merged {n_total_tris:,} static arena triangles in {time.time() - t0:.1f}s", flush=True)
 
-    np.savez(
-        sim_npz,
-        verts=verts,
-        norms=norms,
-        colors=colors,
-        emissive=emissive,
-        tri_cat=tri_cat,
-    )
+    npz_payload: dict[str, np.ndarray] = {
+        "verts": verts,
+        "norms": norms,
+        "colors": colors,
+        "emissive": emissive,
+        "tri_cat": tri_cat,
+    }
+    for okey, rdict in outpost_rotor_arrays.items():
+        for field, arr in rdict.items():
+            npz_payload[f"outpost_{okey}_{field}"] = arr
+
+    np.savez(sim_npz, **npz_payload)
     print(f"[rmuc2027_map] Wrote {sim_npz} ({sim_npz.stat().st_size / 1e6:.1f} MB)", flush=True)
 
     t_web = time.time()
@@ -528,11 +724,34 @@ def build_sim_assets(
     x_5m = round(armor_px["center"][0] - 4.5, 4)
     p20_spawn = [-8.8, -1.2, ground_spawn_z(-8.8, -1.2)]
 
+    # Outpost nominal target descriptors (axis center at middle armor height Z~1.46m)
+    op_px = outpost_meta["plus_x"]
+    op_mx = outpost_meta["minus_x"]
+    op_px_z = round(float(np.mean([a["z_m"] for a in op_px["armors"]])), 4)
+    op_mx_z = round(float(np.mean([a["z_m"] for a in op_mx["armors"]])), 4)
+    op_px_target = {
+        "center": [round(op_px["axis_xy"][0], 4), round(op_px["axis_xy"][1], 4), op_px_z],
+        "normal": [-1.0, 0.0, 0.0],
+        "radius_m": op_px["armors"][0]["radius_m"],
+        "armors": op_px["armors"],
+    }
+    op_mx_target = {
+        "center": [round(op_mx["axis_xy"][0], 4), round(op_mx["axis_xy"][1], 4), op_mx_z],
+        "normal": [1.0, 0.0, 0.0],
+        "radius_m": op_mx["armors"][0]["radius_m"],
+        "armors": op_mx["armors"],
+    }
+    op_px_3m_x = round(op_px["axis_xy"][0] - 2.8, 4)
+    op_px_3m_y = round(op_px["axis_xy"][1], 4)
+    op_mx_3m_x = round(op_mx["axis_xy"][0] + 2.8, 4)
+    op_mx_3m_y = round(op_mx["axis_xy"][1], 4)
+
     presets = {
         "cross_arena_20m_to_base_plus_x": {
             "label": "全场20m纯自主跨场进攻：己方后场(-8.8,-1.2) → +X基地 (20.3m)",
             "spawn_pos": p20_spawn,
             "spawn_yaw_deg": 0.0,
+            "target_type": "base",
             "target_base": "plus_x",
             "target_armor": armor_px,
             "distance_m": round(math.hypot(armor_px["center"][0] - p20_spawn[0], armor_px["center"][1] - p20_spawn[1]), 2),
@@ -542,6 +761,7 @@ def build_sim_assets(
             "label": "跨场绕塔进攻：起飞降落点:2 → +X基地 (12.75m，默认)",
             "spawn_pos": p2_top,
             "spawn_yaw_deg": yaw_cw_deg(p2_top[:2], armor_px["center"][:2]),
+            "target_type": "base",
             "target_base": "plus_x",
             "target_armor": armor_px,
             "distance_m": round(math.hypot(armor_px["center"][0] - p2_top[0], armor_px["center"][1] - p2_top[1]), 2),
@@ -551,6 +771,7 @@ def build_sim_assets(
             "label": "同侧直视进攻：起飞降落点:1 → +X基地 (10.5m)",
             "spawn_pos": p1_top,
             "spawn_yaw_deg": yaw_cw_deg(p1_top[:2], armor_px["center"][:2]),
+            "target_type": "base",
             "target_base": "plus_x",
             "target_armor": armor_px,
             "distance_m": round(math.hypot(armor_px["center"][0] - p1_top[0], armor_px["center"][1] - p1_top[1]), 2),
@@ -560,6 +781,7 @@ def build_sim_assets(
             "label": "同侧直视进攻：起飞降落点:2 → -X基地 (10.5m)",
             "spawn_pos": p2_top,
             "spawn_yaw_deg": yaw_cw_deg(p2_top[:2], armor_mx["center"][:2]),
+            "target_type": "base",
             "target_base": "minus_x",
             "target_armor": armor_mx,
             "distance_m": round(math.hypot(armor_mx["center"][0] - p2_top[0], armor_mx["center"][1] - p2_top[1]), 2),
@@ -569,6 +791,7 @@ def build_sim_assets(
             "label": "基地前近距闭环验证：+X基地前方 2.8m 起飞",
             "spawn_pos": [x_3m, 0.0, ground_spawn_z(x_3m, 0.0)],
             "spawn_yaw_deg": 0.0,
+            "target_type": "base",
             "target_base": "plus_x",
             "target_armor": armor_px,
             "distance_m": 2.8,
@@ -578,10 +801,44 @@ def build_sim_assets(
             "label": "基地前背向搜索验证：+X基地前方 4.5m（背向150°）",
             "spawn_pos": [x_5m, 0.25, ground_spawn_z(x_5m, 0.25)],
             "spawn_yaw_deg": 150.0,
+            "target_type": "base",
             "target_base": "plus_x",
             "target_armor": armor_px,
             "distance_m": 4.5,
             "description": "在 +X 基地前方 4.5m 背向起飞，验证 360° 航向搜索锁目标与视觉闭环攻击。",
+        },
+        "midrange_outpost_plus_x_3m": {
+            "label": "前哨站近距旋转装甲进攻：+X前哨站前方 2.8m (0.8π rad/s)",
+            "spawn_pos": [op_px_3m_x, op_px_3m_y, ground_spawn_z(op_px_3m_x, op_px_3m_y)],
+            "spawn_yaw_deg": 0.0,
+            "target_type": "outpost",
+            "target_base": "plus_x",
+            "target_outpost": "plus_x",
+            "target_armor": op_px_target,
+            "distance_m": 2.8,
+            "description": "在 +X/+Y 前哨站正前方 2.8m 起飞，攻击按比赛规则 0.8π rad/s (0.4 rev/s) 匀速旋转的 3 块前哨站中部装甲板。",
+        },
+        "same_side_pad1_to_outpost_plus_x": {
+            "label": "前哨站同侧起飞进攻：起飞降落点:1 → +X前哨站 (3.53m)",
+            "spawn_pos": p1_top,
+            "spawn_yaw_deg": yaw_cw_deg(p1_top[:2], op_px["axis_xy"]),
+            "target_type": "outpost",
+            "target_base": "plus_x",
+            "target_outpost": "plus_x",
+            "target_armor": op_px_target,
+            "distance_m": round(math.hypot(op_px["axis_xy"][0] - p1_top[0], op_px["axis_xy"][1] - p1_top[1]), 2),
+            "description": "从中心塔起飞降落点:1 (Z=1.64m) 起飞，直视进攻 +X/+Y 旋转前哨站 (0.8π rad/s)。",
+        },
+        "midrange_outpost_minus_x_3m": {
+            "label": "前哨站近距旋转装甲进攻：-X前哨站前方 2.8m (0.8π rad/s)",
+            "spawn_pos": [op_mx_3m_x, op_mx_3m_y, ground_spawn_z(op_mx_3m_x, op_mx_3m_y)],
+            "spawn_yaw_deg": 180.0,
+            "target_type": "outpost",
+            "target_base": "minus_x",
+            "target_outpost": "minus_x",
+            "target_armor": op_mx_target,
+            "distance_m": 2.8,
+            "description": "在 -X/-Y 前哨站正前方 2.8m 起飞，攻击按比赛规则 0.8π rad/s 匀速旋转的 3 块前哨站中部装甲板。",
         },
     }
 
@@ -602,6 +859,7 @@ def build_sim_assets(
             "plus_x": {**base_px, "front_upper_armor": armor_px},
             "minus_x": {**base_mx, "front_upper_armor": armor_mx},
         },
+        "outposts": outpost_meta,
         "default_preset": "cross_arena_pad2_to_base_plus_x",
         "presets": presets,
     }

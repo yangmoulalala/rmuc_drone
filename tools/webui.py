@@ -459,6 +459,9 @@ def main() -> None:
     ap.add_argument("--preset", type=str, default="cross_arena_pad2_to_base_plus_x", help="Default simulation scenario preset")
     ap.add_argument("--cad-only-armor", action="store_true", help="Disable vertical 135x125mm target board overlay")
     ap.add_argument("--takeoff-altitude", type=float, default=None, help="Takeoff height above launch surface in meters (0.25..3.0)")
+    ap.add_argument("--aim-altitude", type=float, default=None, help="Override target aim altitude in meters (0 = auto visual Z)")
+    ap.add_argument("--outpost-omega", type=float, default=None, help="Override Outpost rotation speed in rad/s (default: 0.8*pi ~= 2.5133)")
+    ap.add_argument("--outpost-dir", type=int, default=0, choices=(-1, 0, 1), help="Outpost rotation direction (0=random, +1=CCW, -1=CW)")
     ap.add_argument("--headless", action="store_true", help="Run headless 3D simulation without launching Web UI")
     ap.add_argument("--duration", type=float, default=26.0, help="Headless simulation duration (s)")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path in headless mode")
@@ -474,12 +477,17 @@ def main() -> None:
         seed_locked=(args.seed is not None),
         profile_path=args.profile,
         randomize=False if args.no_randomize else None,
+        outpost_rotation_dir=args.outpost_dir,
     )
+    if args.outpost_omega is not None:
+        cfg.outpost_rotation_rad_s = float(args.outpost_omega)
 
     if args.headless:
         _apply_runtime_params_to_cfg(cfg, saved_params)
         if args.takeoff_altitude is not None:
             cfg.takeoff_altitude_m = max(0.25, min(3.0, float(args.takeoff_altitude)))
+        if args.aim_altitude is not None:
+            cfg.aim_altitude_m = 0.0 if args.aim_altitude <= 0.0 else max(0.30, min(3.0, float(args.aim_altitude)))
         run_headless_sim(cfg, duration_s=args.duration, out_path=args.out)
         return
 
@@ -487,6 +495,8 @@ def main() -> None:
     _apply_runtime_params_to_cfg(cfg, saved_params)
     if args.takeoff_altitude is not None:
         cfg.takeoff_altitude_m = max(0.25, min(3.0, float(args.takeoff_altitude)))
+    if args.aim_altitude is not None:
+        cfg.aim_altitude_m = 0.0 if args.aim_altitude <= 0.0 else max(0.30, min(3.0, float(args.aim_altitude)))
     sim_mgr = SimManager(cfg)
     real_mgr = RealDroneManager()
     server = _DaemonHTTPServer(("0.0.0.0", args.port), make_handler(sim_mgr, web_glb, real_mgr, params_store))

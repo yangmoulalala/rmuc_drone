@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-HW_CFG_PATH = ROOT / "cfg" / "hardware-current.json"
+HW_CFG_PATH = ROOT / "cfg" / "hardware-v2.json"
 DEFAULT_MESH_NPZ = ROOT / "work" / "rmuc2027_sim" / "rmuc2027_sim_mesh.npz"
 DEFAULT_META_JSON = ROOT / "work" / "rmuc2027_sim" / "rmuc2027_metadata.json"
 
@@ -34,6 +34,7 @@ in vec3 in_col;
 in float in_em;
 
 uniform mat4 u_mvp;
+uniform mat4 u_model;
 uniform float u_emissive_boost;
 
 out vec3 v_nrm;
@@ -42,11 +43,12 @@ out float v_em;
 out vec3 v_pos;
 
 void main() {
-    gl_Position = u_mvp * vec4(in_pos, 1.0);
-    v_nrm = normalize(in_nrm);
+    vec4 wp = u_model * vec4(in_pos, 1.0);
+    gl_Position = u_mvp * wp;
+    v_nrm = normalize(mat3(u_model) * in_nrm);
     v_col = in_col;
     v_em = in_em * u_emissive_boost;
-    v_pos = in_pos;
+    v_pos = wp.xyz;
 }
 """
 
@@ -76,7 +78,7 @@ void main() {
 
     // Subtle procedural floor checkerboard micro-texture for realistic optical flow feel
     vec3 base = v_col;
-    bool friendly_side = (v_pos.x * u_red_sign_x < -4.0);
+    bool friendly_side = (v_pos.x * u_red_sign_x < -2.0);
     if (friendly_side && base.r > 0.65 && base.b < 0.25) {
         base = vec3(base.b, max(base.g, 0.28), base.r);
     }
@@ -357,15 +359,36 @@ class RMUC2027CameraRenderer:
         arena_interleaved = np.hstack([verts, norms, colors, emissive[:, None]]).astype(np.float32)
         self.vbo_arena = self.ctx.buffer(arena_interleaved.tobytes())
 
+        # Rotating Outpost middle 3-armor rotors (stored in local axis-centered frame)
+        self.outpost_rotors: dict[str, dict[str, Any]] = {}
+        self.outpost_angles_rad: dict[str, float] = {"plus_x": 0.0, "minus_x": 0.0}
+        self._eye4_bytes = np.eye(4, dtype=np.float32).tobytes()
+        for okey in ("plus_x", "minus_x"):
+            vk = f"outpost_{okey}_verts"
+            if vk in data:
+                ov = data[vk].astype(np.float32)
+                on = data[f"outpost_{okey}_norms"].astype(np.float32)
+                oc = data[f"outpost_{okey}_colors"].astype(np.float32)
+                oe = data[f"outpost_{okey}_emissive"].astype(np.float32)
+                oax = data[f"outpost_{okey}_axis"].astype(np.float64)
+                o_inter = np.hstack([ov, on, oc, oe[:, None]]).astype(np.float32)
+                self.outpost_rotors[okey] = {
+                    "vbo": self.ctx.buffer(o_inter.tobytes()),
+                    "axis": oax,
+                }
+
         # Optional vertical 135x125 mm target boards mounted directly on the front of both Bases
+        board_w = float(sc.get("target_width_m", c["target_width"]))
+        board_h = float(sc.get("target_height_m", c["target_height"]))
+        lamp_len = float(sc.get("lamp_length_m", c["lamp_length"]))
         b_parts = []
         for bkey in ("plus_x", "minus_x"):
             arm = self.meta["bases"][bkey]["front_upper_armor"]
             bp, bn, bc, be = _build_vertical_board_mesh(
                 arm["center"], arm["normal"],
-                board_w=float(c["target_width"]),
-                board_h=float(c["target_height"]),
-                lamp_len=float(c["lamp_length"]),
+                board_w=board_w,
+                board_h=board_h,
+                lamp_len=lamp_len,
             )
             b_parts.append(np.hstack([bp, bn, bc, be[:, None]]))
         board_arr = np.vstack(b_parts).astype(np.float32)
@@ -373,7 +396,7 @@ class RMUC2027CameraRenderer:
         self.vbo_boards = self.ctx.buffer(board_arr.tobytes())
         self.add_vertical_boards = add_vertical_boards
 
-        # Ground robot distractor armor plates (Z = 0.30..0.42 m) simulating arena enemy robots
+        # Ground robot distractor armor plates (Z = 0.30..0.42 m) + off-axis green reflection/glint distractors
         d_parts = []
         for d_ctr, d_nrm in (
             ([6.2, -1.7, 0.36], [-1.0, 0.2, 0.0]),
@@ -383,11 +406,19 @@ class RMUC2027CameraRenderer:
         ):
             dp, dn, dc, de = _build_vertical_board_mesh(
                 d_ctr, d_nrm,
-                board_w=float(c["target_width"]),
-                board_h=float(c["target_height"]),
-                lamp_len=float(c["lamp_length"]),
+                board_w=board_w,
+                board_h=board_h,
+                lamp_len=lamp_len,
             )
             d_parts.append(np.hstack([dp, dn, dc, de[:, None]]))
+        # Off-axis secondary green lights near arena perimeter (tests Bug #006/#009 continuity gating)
+        for g_dist_ctr in (
+            np.array([9.4, 5.1, 1.15], dtype=np.float32),
+            np.array([9.4, -5.1, 1.15], dtype=np.float32),
+            np.array([-9.4, 5.1, 1.15], dtype=np.float32),
+            np.array([-9.4, -5.1, 1.15], dtype=np.float32),
+        ):
+            d_parts.append(_build_green_beacon_box(g_dist_ctr, half_size=(0.028, 0.028, 0.028), rgb=(0.08, 0.85, 0.14)))
         dist_arr = np.vstack(d_parts).astype(np.float32)
         self.vbo_distractors = self.ctx.buffer(dist_arr.tobytes())
         self.enable_distractor_lights = True
@@ -419,6 +450,10 @@ class RMUC2027CameraRenderer:
         self.vao_green_beacons = self.ctx.vertex_array(
             self.prog_scene, [(self.vbo_green_beacons, "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
         )
+        for rinfo in self.outpost_rotors.values():
+            rinfo["vao"] = self.ctx.vertex_array(
+                self.prog_scene, [(rinfo["vbo"], "3f 3f 3f 1f", "in_pos", "in_nrm", "in_col", "in_em")]
+            )
 
         # Fullscreen quad for blur + distortion passes
         quad = np.array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1], dtype=np.float32)
@@ -506,6 +541,11 @@ class RMUC2027CameraRenderer:
         ]).astype(np.float32)
         self.vbo_green_beacons.write(g_arr.tobytes())
 
+    def set_outpost_angles(self, plus_x_rad: float, minus_x_rad: float) -> None:
+        """Update real-time Z-rotation angles (rad) of the two Outpost middle armor rotors."""
+        self.outpost_angles_rad["plus_x"] = float(plus_x_rad)
+        self.outpost_angles_rad["minus_x"] = float(minus_x_rad)
+
     def _compute_mvp(self, p_body: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Build MVP mapping Arena Z-up world coordinates -> OpenGL clip space."""
         cam_pos = p_body + R_bw @ self.cam_off
@@ -537,6 +577,7 @@ class RMUC2027CameraRenderer:
         self.ctx.clear(0.11, 0.13, 0.17, 1.0)
         self.ctx.enable(self.ctx.DEPTH_TEST)
         self.prog_scene["u_mvp"].write(mvp.tobytes())
+        self.prog_scene["u_model"].write(self._eye4_bytes)
         self.prog_scene["u_emissive_boost"].value = 1.0
         self.prog_scene["u_red_sign_x"].value = self.red_sign_x
         self.prog_scene["u_enemy_blue"].value = self.enemy_blue
@@ -547,6 +588,18 @@ class RMUC2027CameraRenderer:
             self.vao_distractors.render()
         if self.enable_green_beacon:
             self.vao_green_beacons.render()
+        for okey, rinfo in self.outpost_rotors.items():
+            ang = self.outpost_angles_rad.get(okey, 0.0)
+            c_a, s_a = math.cos(ang), math.sin(ang)
+            ax, ay = float(rinfo["axis"][0]), float(rinfo["axis"][1])
+            M = np.array([
+                [c_a, -s_a, 0.0, ax],
+                [s_a,  c_a, 0.0, ay],
+                [0.0,  0.0, 1.0, 0.0],
+                [0.0,  0.0, 0.0, 1.0],
+            ], dtype=np.float32)
+            self.prog_scene["u_model"].write(M.T.copy().tobytes())
+            rinfo["vao"].render()
 
         # Pass 2: Crisp optical halo blur on LED glow attachment (tight radius preserves slender core)
         self.ctx.disable(self.ctx.DEPTH_TEST)
