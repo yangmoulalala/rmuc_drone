@@ -81,11 +81,10 @@ def _apply_runtime_params_to_cfg(cfg: RMUC2027SimConfig, data: dict[str, Any]) -
             cfg.retreat_speed_m_s = max(0.3, min(2.2, v))
     if "low_battery" in rp:
         v = _parse_opt_float(rp["low_battery"])
-        cfg.low_battery_volts = None if v is None else max(2.4, min(4.2, v))
+        cfg.low_battery_volts = None if v is None else max(2.4, min(8.8, v))
     if "impact_g" in rp:
         v = _parse_opt_float(rp["impact_g"])
-        if v is not None:
-            cfg.impact_fwd_decel_g = max(0.8, min(8.0, v))
+        cfg.impact_fwd_decel_g = None if v is None else max(0.8, min(8.0, v))
     if "max_turtle" in rp:
         v = _parse_opt_float(rp["max_turtle"])
         if v is not None:

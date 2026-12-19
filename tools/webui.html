@@ -195,7 +195,7 @@
     letter-spacing: 0.5px; color: var(--muted); display: flex; justify-content: space-between;
   }
   #fpv-box { position: relative; width: 100%; background: #000; border-radius: 6px; overflow: hidden; border: 1px solid #263447; }
-  #fpv-img { width: 100%; display: block; aspect-ratio: 800 / 424; object-fit: contain; }
+  #fpv-img { width: 100%; display: block; aspect-ratio: 1152 / 320; object-fit: contain; }
   .kv-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; font-size: 12px;
   }
@@ -342,7 +342,7 @@
   <aside id="sim-aside" class="hidden">
     <div class="section">
       <h3>
-        <span>SC3336 800×424 FPV + 机载 C 视觉</span>
+        <span>SC3336 1152×320 FPV + 机载 C 视觉</span>
         <span id="vis-badge" style="color:var(--muted)">NO_TARGET</span>
       </h3>
       <div id="fpv-box">
@@ -380,7 +380,7 @@
     </div>
 
     <div class="section">
-      <h3>1S 550mAh 电池与实机随机化参数</h3>
+      <h3>2S 520mAh 电池与 V2 实机随机化参数</h3>
       <div class="kv-grid">
         <div class="kv"><span>负载/开路电压</span><span id="b-volt">-</span></div>
         <div class="kv"><span>电流 / 功率</span><span id="b-curr">-</span></div>
@@ -404,10 +404,12 @@
         <div class="kv"><span>灯条像素</span><span id="t-vlpx">-</span></div>
         <div class="kv"><span>RC R/P/Y/T</span><span id="t-rc">-</span></div>
         <div class="kv"><span>光流状态</span><span id="t-flow">-</span></div>
-        <div class="kv"><span>冲击峰值</span><span id="t-impg">-</span></div>
-        <div class="kv"><span>高度估计</span><span id="t-hest">-</span></div>
+        <div class="kv"><span>冲击峰值 / 振底</span><span id="t-impg">-</span></div>
+        <div class="kv"><span>高度 / 气压计</span><span id="t-hest">-</span></div>
         <div class="kv"><span>助跑距 / T/W限速</span><span id="t-dso">-</span></div>
         <div class="kv"><span>k_hat / σ(y,z)</span><span id="t-eskf">-</span></div>
+        <div class="kv"><span>电机饱和 / 脱步</span><span id="t-mot">-</span></div>
+        <div class="kv"><span>控制链路</span><span id="t-link">-</span></div>
       </div>
     </div>
 
@@ -504,9 +506,9 @@
               <label style="color:var(--text);font-weight:600"><input id="c-overlay" type="checkbox" /> 实时画面渲染识别出的棋盘格</label>
             </div>
             <div class="row">
-              <label>列 cols <input id="c-cols" type="number" value="9" min="3" max="20" style="width:48px" /></label>
+              <label>列 cols <input id="c-cols" type="number" value="10" min="3" max="20" style="width:48px" /></label>
               <label>行 rows <input id="c-rows" type="number" value="7" min="3" max="20" style="width:48px" /></label>
-              <label>格长 mm <input id="c-sq" type="number" value="20" step="0.5" min="2" max="200" style="width:58px" /></label>
+              <label>格长 mm <input id="c-sq" type="number" value="15" step="0.5" min="2" max="200" style="width:58px" /></label>
             </div>
             <div class="row">
               <label><input id="c-fixk3" type="checkbox" checked /> 固定 k3 = 0 (Brown-Conrady)</label>
@@ -1361,8 +1363,12 @@ async function pollState() {
     setText("t-vlpx", v.lamp_px.toFixed(1) + " px");
     setText("t-rc", st.rc.join("/"));
     setText("t-flow", (st.flow_valid ? "OK" : "LOW") + ` (q=${st.flow_quality})`);
-    setText("t-impg", st.impact_peak_g.toFixed(2) + " g");
-    setText("t-hest", st.height_est_m.toFixed(2) + " m");
+    setText("t-impg", `${st.impact_peak_g.toFixed(2)}g / 底${(st.vib_fwd_floor_g ?? 0).toFixed(2)}g`);
+    setText("t-hest", `${st.height_est_m.toFixed(2)}m` + (st.baro_valid ? ` (B:${Number(st.baro_z_est_m ?? 0).toFixed(2)}m)` : ""));
+    if (st.motor_sat_pct !== undefined) {
+      setText("t-mot", `${Number(st.motor_sat_pct).toFixed(1)}% / ${st.esc_desync_count ?? 0}次`);
+    }
+    setText("t-link", st.direct_ctrl_active ? "0x2F32 直驱 2Mbps" : "MSP_SET_RAW_RC");
     if (st.d_standoff_m !== undefined) {
       setText("t-dso", `${Number(st.d_standoff_m).toFixed(2)}m / ${st.speed_capped_by_tw ? "已限速" : "满速"}`);
     }
@@ -1837,9 +1843,9 @@ async function refreshCalibUI() {
 
 function getCalibParams() {
   return {
-    cols: parseInt(document.getElementById("c-cols").value, 10) || 9,
+    cols: parseInt(document.getElementById("c-cols").value, 10) || 10,
     rows: parseInt(document.getElementById("c-rows").value, 10) || 7,
-    square_mm: parseFloat(document.getElementById("c-sq").value) || 20.0,
+    square_mm: parseFloat(document.getElementById("c-sq").value) || 15.0,
     fix_k3: document.getElementById("c-fixk3").checked,
     overlay: document.getElementById("c-overlay").checked,
   };

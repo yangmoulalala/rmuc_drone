@@ -113,6 +113,8 @@ def summarize_episodes(episodes: list[dict[str, Any]], target_strike_speed: floa
     total_sim_s = sum(e["duration_s"] for e in episodes)
     flip_eps = sum(1 for e in episodes if e["flipped_or_turtled"])
     no_reach_eps = sum(1 for e in episodes if e["min_dist_to_target_m"] > 3.5)
+    desync_eps = sum(1 for e in episodes if e.get("esc_desync_count", 0) > 0)
+    max_vib_floors = [float(e["vib_fwd_floor_g"]) for e in episodes if e.get("vib_fwd_floor_g") is not None]
 
     miss_low = 0
     miss_high = 0
@@ -172,6 +174,8 @@ def summarize_episodes(episodes: list[dict[str, Any]], target_strike_speed: floa
             "no_reach_episodes": no_reach_eps,
         },
         "flip_rate": round(flip_eps / n, 4),
+        "esc_desync_episodes": desync_eps,
+        "vib_fwd_floor_p50_g": percentile(max_vib_floors, 50.0),
         "impact_speed_mean_m_s": spd_mean,
         "impact_speed_err_m_s": spd_err,
         "cycle_time_mean_s": round(statistics.mean(all_cycles), 3) if all_cycles else None,
@@ -228,6 +232,10 @@ def _eval_worker_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
                     "max_consecutive_hits": int(snap["max_consecutive_hits"]),
                     "turtle_flips": int(snap["turtle_flips"]),
                     "flipped_or_turtled": bool(inverted_any or snap["turtle_flips"] > 0),
+                    "esc_desync_count": int(snap.get("esc_desync_count", 0)),
+                    "motor_sat_pct": float(snap.get("motor_sat_pct", 0.0)),
+                    "vib_fwd_floor_g": float(snap.get("vib_fwd_floor_g", 0.0)),
+                    "baro_veto_count": int(snap.get("baro_veto_count", 0)),
                     "hardware": snap["hardware"],
                     "all_base_hits": list(sess.base_hits),
                     "all_base_miss_hits": list(sess.base_miss_hits),
@@ -262,7 +270,7 @@ def run_eval_suite(
     enable_green_beacon: bool = True,
 ) -> dict[str, Any]:
     t_all = time.time()
-    hw_sha = hashlib.sha256((ROOT / "cfg" / "hardware-current.json").read_bytes()).hexdigest()[:12]
+    hw_sha = hashlib.sha256(Path(profile_path).read_bytes()).hexdigest()[:12]
     items = [(sc, seed) for sc in scenarios for seed in seeds]
     workers = max(1, min(int(workers), len(items)))
     all_episodes: list[dict[str, Any]] = []

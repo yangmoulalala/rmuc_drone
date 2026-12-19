@@ -28,7 +28,7 @@
 - **真机连接与实时画面**：单 SSH 复用连接，支持 Viewer 共享画面（不中断策略）、Shadow 独占台架预览、180° 显示旋转、JPEG 快照与策略服务启停。
 - **模块任务测试**（视频下方折叠面板）：
   - **相机传感器调参**：通过 `/dev/v4l-subdev2` 实时读写 SC3336 `exposure`、`analogue_gain`、`vertical_blanking`（不触碰 `/dev/video0`）。
-  - **交互式棋盘格标定**：实时渲染识别出的角点、采集样本、求解内参/畸变并一键写入 `/oem/drone/camera_model_<mode>_800x424`（归档至 `work/calibration/`）。
+  - **交互式棋盘格标定**：默认棋盘格内角点为 10 列、7 行，格长 15 mm。实时渲染识别出的角点、采集样本、求解内参/畸变并一键写入 `/oem/drone/camera_model_<mode>_800x424`（归档至 `work/calibration/`）。
   - **交互式 MTF02P 光流标定**：采集悬空旋转、已知距离平移与静态校验片段，辨识 `mtf_alignment`、`mtf_flow_delay_ms`、`mtf_flow_scale`、`mtf_rotation_deg` 并一键写入 `/oem/drone/mtf_calib`。
 - **3D 仿真平台**：按需启动/停止基于 MuJoCo/BVH + OpenGL + `libfull_sim.so` 的全自主 3D 仿真，支持场景切换、随机种子锁定、硬件域随机化重采样与故障注入（翻机反乌龟、相机卡死、低电降落、侧风）。
 - **统一「程序参数」页（真机 & 仿真共用）**：集中配置 `aim_altitude`、`takeoff_altitude`、`mission_profile`、`route_waypoints`（含一键红/蓝 Y 镜像）、`strike_speed_m_s`、`cruise_speed_m_s`、`retreat_speed`、`impact_g`、`low_battery`、`max_turtle`、`target_color` 与 `camera_mode`；保存至 `cfg/runtime-params.json` 时自动热同步 3D 仿真，并可一键同步写入真机 `/oem/drone/runtime_params` 或从真机读取。

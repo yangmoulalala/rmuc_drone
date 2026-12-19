@@ -1319,9 +1319,9 @@ class RealDroneManager:
         self.board_config: dict[str, Any] = {}
 
         # Interactive calibration session & live overlay
-        self.calib_cols = 9
+        self.calib_cols = 10
         self.calib_rows = 7
-        self.calib_square_mm = 20.0
+        self.calib_square_mm = 15.0
         self.calib_fix_k3 = True
         self.calib_overlay = False
         self.calib_live_detected = False
