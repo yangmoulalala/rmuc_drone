@@ -192,6 +192,16 @@ typedef struct {
     char state_name[32];
     char mode_name[32];
     char reason[64];
+    /* V2 telemetry & 0x2F32 direct-control outputs */
+    int direct_ctrl_active;
+    float direct_throttle;
+    float direct_rates[3];
+    int baro_valid;
+    float baro_z_m;
+    float baro_bias_m;
+    unsigned baro_veto_count;
+    float vib_fwd_floor_g;
+    float vib_tot_floor_g;
 } FullSimStepOut;
 
 static void init_sim_msp(MspClient *m)
@@ -227,9 +237,9 @@ static void init_sim_msp(MspClient *m)
     m->tuning_valid = 1;
     m->deadband_valid = 1;
     m->bf_rx_valid = 1;
-    m->battery_cells = 1;
+    m->battery_cells = HARDWARE_BATTERY_CELLS;
     m->battery_valid = 1;
-    m->battery_volts = 3.70f;
+    m->battery_volts = (DRONE_HW_VERSION == 2) ? 8.00f : 3.70f;
 }
 
 void *full_sim_ctrl_create(int profile, float strike_speed_m_s, float cruise_speed_m_s,
@@ -246,7 +256,9 @@ void *full_sim_ctrl_create(int profile, float strike_speed_m_s, float cruise_spe
         cfg.strike_speed_m_s = strike_speed_m_s;
     if (isfinite(cruise_speed_m_s) && cruise_speed_m_s >= 1.2f && cruise_speed_m_s <= 3.5f)
         cfg.cruise_speed_m_s = cruise_speed_m_s;
-    if (isfinite(low_battery_volts) && low_battery_volts >= 2.4f && low_battery_volts <= 4.2f)
+    if (isfinite(low_battery_volts) &&
+        low_battery_volts >= HARDWARE_LOW_BAT_ARG_MIN_V &&
+        low_battery_volts <= HARDWARE_LOW_BAT_ARG_MAX_V)
         cfg.low_battery_volts = low_battery_volts;
     if (isfinite(impact_fwd_decel_g) && impact_fwd_decel_g >= 0.6f && impact_fwd_decel_g <= 8.0f)
         cfg.impact_fwd_decel_g = impact_fwd_decel_g;
@@ -299,7 +311,9 @@ void full_sim_ctrl_set_params(
         cfg.retreat_speed_m_s = retreat_speed_m_s;
     if (isfinite(min_clearance_agl_m) && min_clearance_agl_m >= 0.25f && min_clearance_agl_m <= 1.2f)
         cfg.min_clearance_agl_m = min_clearance_agl_m;
-    if (isfinite(low_battery_volts) && low_battery_volts >= 2.4f && low_battery_volts <= 4.2f)
+    if (isfinite(low_battery_volts) &&
+        low_battery_volts >= HARDWARE_LOW_BAT_ARG_MIN_V &&
+        low_battery_volts <= HARDWARE_LOW_BAT_ARG_MAX_V)
         cfg.low_battery_volts = low_battery_volts;
     if (isfinite(impact_fwd_decel_g) && impact_fwd_decel_g >= 0.6f && impact_fwd_decel_g <= 8.0f)
         cfg.impact_fwd_decel_g = impact_fwd_decel_g;
@@ -352,6 +366,14 @@ int full_sim_ctrl_step(
     int vis_new_frame,
     int camera_fault,
     const FullSimVisionOut *vis_out,
+    int baro_valid,
+    float baro_alt_m,
+    float baro_vario_m_s,
+    int direct_ctrl_supported,
+    float att_delay_ms,
+    float gyro_delay_ms,
+    float mtf_flow_delay_ms,
+    float mtf_rotation_deg,
     FullSimStepOut *out)
 {
     FullSimCtrlCtx *h = (FullSimCtrlCtx *)ptr;
@@ -380,9 +402,15 @@ int full_sim_ctrl_step(
     m->rates_rad_s[0] = wx_rad_s;
     m->rates_rad_s[1] = wy_rad_s;
     m->rates_rad_s[2] = wz_rad_s;
+    double att_d = (isfinite(att_delay_ms) && att_delay_ms >= 0.0f)
+                       ? (double)att_delay_ms
+                       : ((DRONE_HW_VERSION == 2) ? 11.0 : 19.0);
+    double gyro_d = (isfinite(gyro_delay_ms) && gyro_delay_ms >= 0.0f)
+                        ? (double)gyro_delay_ms
+                        : ((DRONE_HW_VERSION == 2) ? 8.0 : 14.0);
     m->snapshot_sample_ms = (double)now_ms;
-    m->attitude_sample_ms = now_ms >= 19 ? (double)(now_ms - 19) : 0.0;
-    m->gyro_sample_ms = now_ms >= 14 ? (double)(now_ms - 14) : 0.0;
+    m->attitude_sample_ms = (double)now_ms > att_d ? ((double)now_ms - att_d) : 0.0;
+    m->gyro_sample_ms = (double)now_ms > gyro_d ? ((double)now_ms - gyro_d) : 0.0;
     if (m->gyro_history_count == MSP_GYRO_HISTORY) {
         memmove(m->gyro_history, m->gyro_history + 1,
                 sizeof(m->gyro_history) - sizeof(m->gyro_history[0]));
@@ -394,17 +422,29 @@ int full_sim_ctrl_step(
     };
     m->battery_volts = battery_volts;
     if (mission_telem_new) {
+        int dir_ok = direct_ctrl_supported ? 1 : 0;
+        int dir_act = (dir_ok && fc_interlock && human_arm && human_override && fc_armed && !fc_crashflip) ? 1 : 0;
         m->mission_supported = 1;
         m->last_mission_ms = now_ms;
         m->mission_fc_flags = DRONE_MISSION_FLAG_ACCEL_VALID |
                               (fc_crashflip ? DRONE_MISSION_FLAG_CRASHFLIP_ACTIVE : 0) |
                               (fc_interlock && human_arm && human_override ? DRONE_MISSION_FLAG_INTERLOCK_OK : 0) |
-                              (fc_armed ? DRONE_MISSION_FLAG_ARMED : 0);
+                              (fc_armed ? DRONE_MISSION_FLAG_ARMED : 0) |
+                              (baro_valid ? DRONE_MISSION_FLAG_BARO_VALID : 0) |
+                              (dir_ok ? DRONE_MISSION_FLAG_DIRECT_SUPPORTED : 0) |
+                              (dir_act ? DRONE_MISSION_FLAG_DIRECT_ACTIVE : 0);
         m->mission_accel_g[0] = acc_bx_g;
         m->mission_accel_g[1] = acc_by_g;
         m->mission_accel_g[2] = acc_bz_g;
         m->mission_impact_peak_g = impact_peak_g;
         m->mission_forward_decel_peak_g = forward_decel_peak_g;
+        if (baro_valid && isfinite(baro_alt_m) && isfinite(baro_vario_m_s)) {
+            m->baro_valid = 1;
+            m->baro_alt_m = baro_alt_m;
+            m->baro_vario_m_s = baro_vario_m_s;
+            m->last_baro_ms = now_ms;
+            ++m->baro_count;
+        }
     }
 
     if (range_new) {
@@ -421,7 +461,9 @@ int full_sim_ctrl_step(
         h->mtf.flow_delta_ms = flow_dt_ms;
         h->mtf.flow_delta_us = (uint64_t)flow_dt_ms * 1000ULL;
         h->mtf.has_flow_delay = 1;
-        h->mtf.flow_delay_ms = MTF02_DEFAULT_FLOW_DELAY_MS;
+        h->mtf.flow_delay_ms = (isfinite(mtf_flow_delay_ms) && mtf_flow_delay_ms >= 0.0f)
+                                   ? mtf_flow_delay_ms
+                                   : MTF02_DEFAULT_FLOW_DELAY_MS;
         h->mtf.valid = flow_quality > 0;
         h->mtf.received_ms = now_ms;
         h->mtf.received_us = now_ms * 1000ULL;
@@ -462,7 +504,7 @@ int full_sim_ctrl_step(
     ap_in.interlock_ok = fc_interlock;
     ap_in.camera_fault = camera_fault;
     ap_in.mtf_alignment = MTF02_CONFIGURED_ALIGNMENT;
-    ap_in.mtf_rotation_deg = 0.0f;
+    ap_in.mtf_rotation_deg = isfinite(mtf_rotation_deg) ? mtf_rotation_deg : 0.0f;
     ap_in.msp = m;
     ap_in.mtf = &h->mtf;
     ap_in.vision = (tm.valid || tm.green_valid) ? &tm : NULL;
@@ -483,9 +525,19 @@ int full_sim_ctrl_step(
             out->rc_valid = 1;
         } else {
             MspClient msp_map = *m;
-            if (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < 2.65f)
-                msp_map.battery_volts = 2.65f;
-            if (flight_map_action(&msp_map, ap_out.action, out->semantic_rc, out->applied_action) == 0) {
+            if (!isfinite(msp_map.battery_volts) || msp_map.battery_volts < HARDWARE_VBAT_CLIP_LO)
+                msp_map.battery_volts = HARDWARE_VBAT_CLIP_LO;
+            if (direct_ctrl_supported &&
+                flight_map_direct(&msp_map, ap_out.action, &out->direct_throttle,
+                                  out->direct_rates, out->applied_action) == 0) {
+                memcpy(out->action, ap_out.action, sizeof(out->action));
+                out->direct_ctrl_active = 1;
+                out->semantic_rc[3] = (uint16_t)(1000.0f + 1000.0f * out->direct_throttle + 0.5f);
+                out->semantic_rc[0] = (uint16_t)flight_rate_rc(&msp_map, 0, out->direct_rates[0]);
+                out->semantic_rc[1] = (uint16_t)flight_rate_rc(&msp_map, 1, out->direct_rates[1]);
+                out->semantic_rc[2] = (uint16_t)flight_rate_rc(&msp_map, 2, out->direct_rates[2]);
+                out->rc_valid = 1;
+            } else if (flight_map_action(&msp_map, ap_out.action, out->semantic_rc, out->applied_action) == 0) {
                 memcpy(out->action, ap_out.action, sizeof(out->action));
                 out->rc_valid = 1;
             }
@@ -510,6 +562,12 @@ int full_sim_ctrl_step(
     out->k_hat = ap_out.k_hat;
     out->sigma_lat_m = ap_out.sigma_lat_m;
     out->sigma_z_m = ap_out.sigma_z_m;
+    out->baro_valid = h->ap.eskf.baro_valid;
+    out->baro_z_m = h->ap.eskf.baro_z_m;
+    out->baro_bias_m = h->ap.eskf.baro_bias_m;
+    out->baro_veto_count = h->ap.eskf.baro_veto_count;
+    out->vib_fwd_floor_g = h->ap.vib_fwd_floor_g;
+    out->vib_tot_floor_g = h->ap.vib_tot_floor_g;
 
     strncpy(out->state_name, autopilot_state_name(ap_out.state), sizeof(out->state_name) - 1);
     strncpy(out->mode_name, "autopilot", sizeof(out->mode_name) - 1);

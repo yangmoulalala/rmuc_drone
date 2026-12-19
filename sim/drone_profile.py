@@ -29,12 +29,19 @@ def _euler_zyx_R(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarra
     return Rz @ Ry @ Rx
 
 
-def camera_mount_R_bc(tilt_up_deg: float, roll_deg: float = 0.0, yaw_deg: float = 0.0) -> np.ndarray:
-    """Camera->Body rotation matrix with arbitrary mounting tilt, roll, and yaw offsets.
+def camera_mount_R_bc(
+    tilt_up_deg: float,
+    roll_deg: float = 0.0,
+    yaw_deg: float = 0.0,
+    sensor_roll_deg: float = 0.0,
+) -> np.ndarray:
+    """Camera->Body rotation matrix with arbitrary mounting tilt, roll, yaw, and sensor optical roll.
 
     Body frame is FLU (+X fwd, +Y left, +Z up).
     Camera frame is OpenCV (+X right, +Y down, +Z optical axis).
-    At (tilt=0, roll=0, yaw=0), camera +Z = body +X, camera +X = body -Y, camera +Y = body -Z.
+    At (tilt=0, roll=0, yaw=0, sensor_roll=0), camera +Z = body +X, camera +X = body -Y, camera +Y = body -Z.
+    `sensor_roll_deg` (e.g. 180 deg on V2 upside-down camera) rotates about camera +Z (optical axis)
+    so the +14 deg upward tilt is preserved while raw image X/Y are flipped 180 deg.
     """
     a = math.radians(tilt_up_deg)
     c, s = math.cos(a), math.sin(a)
@@ -43,6 +50,15 @@ def camera_mount_R_bc(tilt_up_deg: float, roll_deg: float = 0.0, yaw_deg: float 
         [-1.0, 0.0, 0.0],
         [0.0, -c, s],
     ], dtype=np.float64)
+    if abs(sensor_roll_deg) >= 1e-9:
+        sr_rad = math.radians(sensor_roll_deg)
+        cs, ss = math.cos(sr_rad), math.sin(sr_rad)
+        R_sens = np.array([
+            [cs, -ss, 0.0],
+            [ss, cs, 0.0],
+            [0.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        R_nom = R_nom @ R_sens
     if abs(roll_deg) < 1e-9 and abs(yaw_deg) < 1e-9:
         return R_nom
     # Mounting roll (about body X / optical roll) and yaw (about body Z)
@@ -202,6 +218,13 @@ class SampledDroneHardware:
     trim_roll_deg: float
     trim_pitch_deg: float
     turtle_alpha_rad_s2: float
+    motor_idle: float
+    motor_output_limit: float
+    esc_desync_enabled: bool
+    esc_desync_thresh: float
+    esc_desync_hold_ms: float
+    yaw_spin_recovery_enabled: bool
+    impact_fwd_default_g: float
 
     # Battery parameters
     bat_cells: int
@@ -224,6 +247,7 @@ class SampledDroneHardware:
     # Mounting extrinsics (realized with installation tolerances)
     cam_offset_m: np.ndarray
     cam_tilt_up_deg: float
+    cam_sensor_roll_deg: float
     cam_roll_deg: float
     cam_yaw_deg: float
     cam_R_bc: np.ndarray
@@ -232,6 +256,7 @@ class SampledDroneHardware:
     mtf_roll_deg: float
     mtf_pitch_deg: float
     mtf_yaw_deg: float
+    mtf_calib_yaw_deg: float
     mtf_R_bm: np.ndarray
     mtf_scale_factor: float
     mtf_scale_x: float
@@ -246,12 +271,23 @@ class SampledDroneHardware:
 
     # Sensor noise & timing
     imu_delay_ms: float
+    imu_gyro_delay_ms: float
     imu_jitter_ms: float
     imu_gyro_noise_rad_s: np.ndarray
     imu_prop_vib_g: float
+    imu_prop_vib_xyz_scale: np.ndarray
     imu_accel_pt1_alpha: float
     imu_accel_clip_g: float
     imu_ahrs_post_crash_err_deg: float
+
+    baro_enabled: bool
+    baro_period_ms: float
+    baro_noise_m: float
+    baro_drift_m_s: float
+    baro_hover_propwash_m: float
+    baro_punch_suction_gain: float
+    baro_ground_effect_offset_m: float
+    baro_ground_effect_height_m: float
 
     cam_pipeline_delay_frames: int
     cam_noise_sigma: float
@@ -272,12 +308,14 @@ class SampledDroneHardware:
     mtf_flow_noise_rad_s: float
     mtf_flow_q_bright: int
     mtf_flow_q_shadow: int
+    mtf_flow_dark_dropout_prob: float
     mtf_tof_noise_m: float
     mtf_tof_outlier_prob: float
     mtf_tof_min_m: float
     mtf_tof_max_m: float
     mtf_tof_dropout_below_m: float
 
+    rc_direct_ctrl_enabled: bool
     rc_cmd_delay_frames: int
     rc_cmd_delay_ms: float
     rc_cmd_jitter_ms: float
@@ -383,23 +421,25 @@ def sample_drone_hardware(
     cm = mt["camera"]
     cam_off = np.array(cm["offset_m"], dtype=np.float64) + u_vec3("camera_offset_m_range")
     cam_tilt = float(cm["tilt_up_deg"]) + u_delta("camera_tilt_deg_range")
+    cam_sensor_roll = float(cm.get("sensor_roll_deg", 0.0))
     cam_roll = float(cm["roll_deg"]) + u_delta("camera_roll_deg_range")
     cam_yaw = float(cm["yaw_deg"]) + u_delta("camera_yaw_deg_range")
-    cam_R = camera_mount_R_bc(cam_tilt, cam_roll, cam_yaw)
+    cam_R = camera_mount_R_bc(cam_tilt, cam_roll, cam_yaw, sensor_roll_deg=cam_sensor_roll)
 
     # MTF02P mounting
     mm = mt["mtf02p"]
     mtf_off = np.array(mm["offset_m"], dtype=np.float64) + u_vec3("mtf_offset_m_range")
     mtf_roll = float(mm["roll_deg"]) + u_delta("mtf_roll_deg_range")
     mtf_pitch = float(mm["pitch_deg"]) + u_delta("mtf_pitch_deg_range")
-    mtf_yaw = float(mm["yaw_deg"]) + u_delta("mtf_yaw_deg_range")
+    mtf_calib_yaw = float(mm["yaw_deg"])
+    mtf_yaw = mtf_calib_yaw + u_delta("mtf_yaw_deg_range")
     mtf_R = _euler_zyx_R(mtf_roll, mtf_pitch, mtf_yaw)
     mtf_scale = float(mm.get("scale_factor", 1.0)) * u_scale("mtf_scale_range", 1.0)
     mtf_scale_x = float(mm.get("scale_factor_x", 1.0)) * mtf_scale * u_scale("mtf_scale_xy_range", 1.0)
     mtf_scale_y = float(mm.get("scale_factor_y", 1.0)) * mtf_scale * u_scale("mtf_scale_xy_range", 1.0)
     launch_yaw_err_deg = u_delta("launch_yaw_err_deg_range")
 
-    # IMU mounting & bias
+    # IMU mounting, bias & vibration
     im = mt["imu"]
     imu_roll = float(im["roll_deg"]) + u_delta("imu_roll_deg_range")
     imu_pitch = float(im["pitch_deg"]) + u_delta("imu_pitch_deg_range")
@@ -408,6 +448,12 @@ def sample_drone_hardware(
     imu_bias_deg = np.array(sn["imu"].get("gyro_bias_deg_s", [0.0, 0.0, 0.0]), dtype=np.float64)
     for axis in range(3):
         imu_bias_deg[axis] += u_delta("imu_gyro_bias_deg_s_range")
+    imu_prop_vib = float(sn["imu"]["prop_vib_g"]) * u_scale("prop_vib_scale_range", 1.0)
+    imu_vib_xyz = np.array(sn["imu"].get("prop_vib_xyz_scale", [0.25, 0.50, 0.85]), dtype=np.float64)
+
+    sb = sn.get("baro", {})
+    baro_enabled = bool(sb.get("enabled", False))
+    baro_drift = float(sb.get("drift_m_s", 0.003)) * (float(rng.choice([-1.0, 1.0])) if s > 0.0 else 1.0)
 
     # Sensor camera noise / exposure
     sc = sn["camera"]
@@ -465,6 +511,13 @@ def sample_drone_hardware(
         trim_roll_deg=trim_roll,
         trim_pitch_deg=trim_pitch,
         turtle_alpha_rad_s2=float(pr.get("turtle_alpha_rad_s2", 140.0)),
+        motor_idle=float(pr.get("motor_idle", 0.12)),
+        motor_output_limit=float(pr.get("motor_output_limit", 1.0)),
+        esc_desync_enabled=bool(pr.get("esc_desync_enabled", False)),
+        esc_desync_thresh=float(pr.get("esc_desync_thresh", 0.985)),
+        esc_desync_hold_ms=float(pr.get("esc_desync_hold_ms", 80.0)),
+        yaw_spin_recovery_enabled=bool(pr.get("yaw_spin_recovery_enabled", False)),
+        impact_fwd_default_g=float(pr.get("impact_fwd_default_g", 2.8 if int(bt["cells"]) >= 2 else 1.0)),
         bat_cells=int(bt["cells"]),
         bat_capacity_mah=bat_cap,
         bat_start_soc=bat_soc,
@@ -483,6 +536,7 @@ def sample_drone_hardware(
         bat_ocv_curve=bt["ocv_curve_per_cell"],
         cam_offset_m=cam_off,
         cam_tilt_up_deg=cam_tilt,
+        cam_sensor_roll_deg=cam_sensor_roll,
         cam_roll_deg=cam_roll,
         cam_yaw_deg=cam_yaw,
         cam_R_bc=cam_R,
@@ -490,6 +544,7 @@ def sample_drone_hardware(
         mtf_roll_deg=mtf_roll,
         mtf_pitch_deg=mtf_pitch,
         mtf_yaw_deg=mtf_yaw,
+        mtf_calib_yaw_deg=mtf_calib_yaw,
         mtf_R_bm=mtf_R,
         mtf_scale_factor=mtf_scale,
         mtf_scale_x=mtf_scale_x,
@@ -501,12 +556,22 @@ def sample_drone_hardware(
         imu_R_bi=imu_R,
         imu_gyro_bias_rad_s=np.radians(imu_bias_deg),
         imu_delay_ms=float(sn["imu"]["telemetry_delay_ms"]),
+        imu_gyro_delay_ms=float(sn["imu"].get("gyro_delay_ms", max(0.0, float(sn["imu"]["telemetry_delay_ms"]) - 3.0))),
         imu_jitter_ms=float(sn["imu"]["telemetry_jitter_ms"]),
         imu_gyro_noise_rad_s=np.radians(np.array(sn["imu"]["gyro_noise_deg_s"], dtype=np.float64)),
-        imu_prop_vib_g=float(sn["imu"]["prop_vib_g"]),
+        imu_prop_vib_g=imu_prop_vib,
+        imu_prop_vib_xyz_scale=imu_vib_xyz,
         imu_accel_pt1_alpha=float(sn["imu"]["accel_pt1_alpha"]),
         imu_accel_clip_g=float(sn["imu"]["accel_clip_g"]),
         imu_ahrs_post_crash_err_deg=float(sn["imu"]["ahrs_post_crash_err_deg"]),
+        baro_enabled=baro_enabled,
+        baro_period_ms=float(sb.get("period_ms", 25.0)),
+        baro_noise_m=float(sb.get("noise_m", 0.045)),
+        baro_drift_m_s=baro_drift,
+        baro_hover_propwash_m=float(sb.get("hover_propwash_m", 0.25)),
+        baro_punch_suction_gain=float(sb.get("punch_suction_gain", 0.45)),
+        baro_ground_effect_offset_m=float(sb.get("ground_effect_offset_m", -0.65)),
+        baro_ground_effect_height_m=float(sb.get("ground_effect_height_m", 0.25)),
         cam_pipeline_delay_frames=int(sc["pipeline_delay_frames"]),
         cam_noise_sigma=cam_noise,
         cam_exposure_scale=cam_exp,
@@ -525,11 +590,13 @@ def sample_drone_hardware(
         mtf_flow_noise_rad_s=float(sm["flow_noise_rad_s"]),
         mtf_flow_q_bright=fq_bright,
         mtf_flow_q_shadow=fq_shadow,
+        mtf_flow_dark_dropout_prob=float(sm.get("flow_dark_dropout_prob", 0.0)),
         mtf_tof_noise_m=float(sm["tof_noise_m"]),
         mtf_tof_outlier_prob=float(sm["tof_outlier_prob"]),
         mtf_tof_min_m=float(sm["tof_min_m"]),
         mtf_tof_max_m=float(sm["tof_max_m"]),
         mtf_tof_dropout_below_m=float(sm["tof_dropout_below_m"]),
+        rc_direct_ctrl_enabled=bool(sn["rc_link"].get("direct_ctrl_enabled", False)),
         rc_cmd_delay_frames=rc_delay_frames,
         rc_cmd_delay_ms=rc_delay_ms,
         rc_cmd_jitter_ms=rc_jitter_ms,
@@ -554,17 +621,25 @@ def sample_drone_hardware(
         "thrust_scale": round(hw.thrust_scale, 3),
         "drag_c1": round(hw.drag_c1, 3),
         "trim_rp_deg": [round(hw.trim_roll_deg, 2), round(hw.trim_pitch_deg, 2)],
+        "bat_cells": hw.bat_cells,
         "bat_mah": round(hw.bat_capacity_mah, 0),
         "bat_start_soc_pct": round(hw.bat_start_soc * 100.0, 1),
-        "bat_r_int_mohm": round(hw.bat_r_int_nominal_ohm * 1000.0, 1),
+        "bat_r_int_mohm": round(hw.bat_r_int_nominal_ohm * hw.bat_cells * 1000.0, 1),
         "cam_mount_deg": [round(hw.cam_roll_deg, 2), round(hw.cam_tilt_up_deg, 2), round(hw.cam_yaw_deg, 2)],
+        "cam_sensor_roll_deg": round(hw.cam_sensor_roll_deg, 1),
         "cam_offset_mm": [round(float(x) * 1000.0, 1) for x in hw.cam_offset_m],
         "cam_delay_frames": hw.cam_pipeline_delay_frames,
+        "mtf_offset_mm": [round(float(x) * 1000.0, 1) for x in hw.mtf_offset_m],
         "mtf_mount_deg": [round(hw.mtf_roll_deg, 2), round(hw.mtf_pitch_deg, 2), round(hw.mtf_yaw_deg, 2)],
         "mtf_scale": round(hw.mtf_scale_factor, 3),
         "mtf_scale_xy": [round(hw.mtf_scale_x, 3), round(hw.mtf_scale_y, 3)],
         "launch_yaw_err_deg": round(hw.launch_yaw_err_deg, 2),
         "imu_mount_deg": [round(hw.imu_roll_deg, 2), round(hw.imu_pitch_deg, 2), round(hw.imu_yaw_deg, 2)],
+        "imu_prop_vib_g": round(hw.imu_prop_vib_g, 2),
+        "baro_enabled": hw.baro_enabled,
+        "direct_ctrl": hw.rc_direct_ctrl_enabled,
+        "motor_output_limit": round(hw.motor_output_limit, 2),
+        "cg_offset_mm": [round(float(x) * 1000.0, 1) for x in hw.cg_offset_m],
         "wind_xy_m_s": [round(float(hw.wind_xy_m_s[0]), 2), round(float(hw.wind_xy_m_s[1]), 2)],
     }
     return hw
