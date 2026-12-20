@@ -206,6 +206,10 @@ class FullSimStepOut(ctypes.Structure):
         ("baro_veto_count", ctypes.c_uint),
         ("vib_fwd_floor_g", ctypes.c_float),
         ("vib_tot_floor_g", ctypes.c_float),
+        ("outpost_locked", ctypes.c_int),
+        ("outpost_omega_sign", ctypes.c_int),
+        ("outpost_fit_rms_m", ctypes.c_float),
+        ("outpost_strike_plate", ctypes.c_int),
     ]
 
 
@@ -237,6 +241,8 @@ def _load_full_sim_lib() -> ctypes.CDLL:
         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float),
     ]
     lib.full_sim_ctrl_set_params.restype = None
+    lib.full_sim_ctrl_set_target_mode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.full_sim_ctrl_set_target_mode.restype = None
     lib.full_sim_ctrl_destroy.argtypes = [ctypes.c_void_p]
     lib.full_sim_ctrl_destroy.restype = None
     lib.full_sim_ctrl_step.argtypes = [
@@ -612,7 +618,7 @@ class RMUC2027Session:
             return 3
         if preset == "cross_arena_pad2_to_base_plus_x":
             return 2
-        if preset in ("same_side_pad1_to_base_plus_x", "same_side_pad2_to_base_minus_x"):
+        if preset in ("same_side_pad1_to_base_plus_x", "same_side_pad2_to_base_minus_x", "same_side_pad1_to_outpost_plus_x"):
             return 1
         return 0
 
@@ -642,11 +648,17 @@ class RMUC2027Session:
             if wp_cnt > 0:
                 wps_flat = (ctypes.c_float * len(flat))(*flat)
         strike_v = float(self.cfg.strike_speed_m_s)
+        aim_z = float(self.cfg.aim_altitude_m)
+        if self.target_type == "outpost" and abs(aim_z - 1.05) < 0.02:
+            aim_z = 1.46
+        self.world.lib_ctrl.full_sim_ctrl_set_target_mode(
+            self.ctrl_handle, 1 if self.target_type == "outpost" else 0
+        )
         self.world.lib_ctrl.full_sim_ctrl_set_params(
             self.ctrl_handle,
             prof_int,
             float(self.cfg.takeoff_altitude_m),
-            float(self.cfg.aim_altitude_m),
+            aim_z,
             strike_v,
             float(self.cfg.cruise_speed_m_s),
             float(self.cfg.retreat_speed_m_s),
@@ -742,30 +754,55 @@ class RMUC2027Session:
             else sc_cam.get("target_height_m", 0.125)
         )
 
-        # Sample randomized, slowly moving Base green guide beacon offsets:
-        # ~10-20 cm above Base armor, within ~1 m horizontal radius, unfixed/moving + randomized size/brightness!
-        self._green_anchor_plus = np.array(self.world.meta["bases"]["plus_x"]["front_upper_armor"]["center"], dtype=np.float64)
-        self._green_anchor_minus = np.array(self.world.meta["bases"]["minus_x"]["front_upper_armor"]["center"], dtype=np.float64)
-        def _sample_green_motion(sign_x: float):
-            dy0 = float(self.rng.uniform(-0.55, 0.55))
-            dz0 = float(self.rng.uniform(0.10, 0.20))
-            if abs(dy0) < 0.20:
-                dz0 = max(dz0, 0.145)
-            dx0 = -sign_x * float(self.rng.uniform(-0.08, 0.18))
-            off = np.array([dx0, dy0, dz0], dtype=np.float64)
-            amp = np.array([0.0, float(self.rng.uniform(0.10, 0.24)), float(self.rng.uniform(0.015, 0.035))], dtype=np.float64)
-            freq = float(self.rng.uniform(0.35, 0.85))
-            phase = float(self.rng.uniform(0.0, 2.0 * math.pi))
-            if hw.randomized:
-                sx = float(self.rng.uniform(0.032, 0.085))
-                sy = float(self.rng.uniform(0.032, 0.085))
-                sz = float(self.rng.uniform(0.032, 0.085))
-                hsz = (sx, sy, sz)
-            else:
-                hsz = (0.055, 0.055, 0.055)
-            return off, amp, freq, phase, hsz
-        self._green_plus_cfg = _sample_green_motion(1.0)
-        self._green_minus_cfg = _sample_green_motion(-1.0)
+        # Sample randomized green guide beacon offsets:
+        #  - Base mode: ~10-20 cm above Base armor, within ~1 m horizontal radius, slowly moving.
+        #  - Outpost mode: mounted directly on the Outpost top green guide lamp window (Z ~ 1.69 m,
+        #    matching RMUC match phase where Outpost green guide light is ON while Outpost is alive).
+        if self.target_type == "outpost" and "plus_x" in self.outpost_meta and "minus_x" in self.outpost_meta:
+            self._green_anchor_plus = np.array(self.outpost_meta["plus_x"]["green_light"], dtype=np.float64)
+            self._green_anchor_minus = np.array(self.outpost_meta["minus_x"]["green_light"], dtype=np.float64)
+
+            def _sample_outpost_green(sign_x: float):
+                # Slightly proud of the top green window face so visible across the front hemisphere
+                dx0 = -sign_x * (0.030 + (float(self.rng.uniform(-0.010, 0.015)) if hw.randomized else 0.0))
+                dy0 = float(self.rng.uniform(-0.020, 0.020)) if hw.randomized else 0.0
+                dz0 = float(self.rng.uniform(-0.015, 0.020)) if hw.randomized else 0.0
+                off = np.array([dx0, dy0, dz0], dtype=np.float64)
+                amp = np.zeros(3, dtype=np.float64)
+                if hw.randomized:
+                    s = float(self.rng.uniform(0.024, 0.036))
+                    hsz = (s, s, s)
+                else:
+                    hsz = (0.030, 0.030, 0.030)
+                return off, amp, 0.0, 0.0, hsz
+
+            self._green_plus_cfg = _sample_outpost_green(1.0)
+            self._green_minus_cfg = _sample_outpost_green(-1.0)
+        else:
+            self._green_anchor_plus = np.array(self.world.meta["bases"]["plus_x"]["front_upper_armor"]["center"], dtype=np.float64)
+            self._green_anchor_minus = np.array(self.world.meta["bases"]["minus_x"]["front_upper_armor"]["center"], dtype=np.float64)
+
+            def _sample_green_motion(sign_x: float):
+                dy0 = float(self.rng.uniform(-0.55, 0.55))
+                dz0 = float(self.rng.uniform(0.10, 0.20))
+                if abs(dy0) < 0.20:
+                    dz0 = max(dz0, 0.145)
+                dx0 = -sign_x * float(self.rng.uniform(-0.08, 0.18))
+                off = np.array([dx0, dy0, dz0], dtype=np.float64)
+                amp = np.array([0.0, float(self.rng.uniform(0.10, 0.24)), float(self.rng.uniform(0.015, 0.035))], dtype=np.float64)
+                freq = float(self.rng.uniform(0.35, 0.85))
+                phase = float(self.rng.uniform(0.0, 2.0 * math.pi))
+                if hw.randomized:
+                    sx = float(self.rng.uniform(0.032, 0.085))
+                    sy = float(self.rng.uniform(0.032, 0.085))
+                    sz = float(self.rng.uniform(0.032, 0.085))
+                    hsz = (sx, sy, sz)
+                else:
+                    hsz = (0.055, 0.055, 0.055)
+                return off, amp, freq, phase, hsz
+
+            self._green_plus_cfg = _sample_green_motion(1.0)
+            self._green_minus_cfg = _sample_green_motion(-1.0)
         if hw.randomized:
             self._green_rgb = (
                 float(self.rng.uniform(0.02, 0.18)),
@@ -1871,6 +1908,12 @@ class RMUC2027Session:
             "target_type": self.target_type,
             "outpost_omega_rad_s": round(float(self.outpost_omega_rad_s), 4),
             "outpost_angle_deg": round(math.degrees(self.outpost_angle_rad) % 360.0, 1),
+            "outpost_tracker": {
+                "locked": bool(out.outpost_locked),
+                "omega_sign": int(out.outpost_omega_sign),
+                "fit_rms_m": round(float(out.outpost_fit_rms_m), 4),
+                "strike_plate": int(out.outpost_strike_plate),
+            },
             "pos": [round(float(x), 3) for x in self.p],
             "vel": [round(float(x), 3) for x in self.v],
             "speed_m_s": round(float(np.linalg.norm(self.v)), 3),

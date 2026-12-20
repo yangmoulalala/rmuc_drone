@@ -186,66 +186,31 @@ def _classify_path(path: str, is_red: bool) -> int:
     return CAT_OBSTACLE
 
 
-def _write_merged_web_glb(out_glb: Path, groups: dict[tuple[float, float, float, int], list[tuple[np.ndarray, np.ndarray]]]) -> None:
-    """Write a fast material-merged glTF 2.0 binary (Y-up meters, Arena-centered)."""
+def _write_merged_web_glb(
+    out_glb: Path,
+    groups: dict[tuple[float, float, float, int], list[tuple[np.ndarray, np.ndarray]]],
+    extra_nodes: list[dict[str, Any]] | None = None,
+) -> None:
+    """Write a fast material-merged glTF 2.0 binary (Y-up meters, Arena-centered) with rotating nodes."""
     # Arena Z-up (x, y, z) -> glTF Y-up (x, z, -y)
     buf_parts: list[bytes] = []
     buffer_views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
     materials: list[dict[str, Any]] = []
-    primitives: list[dict[str, Any]] = []
+    mat_cache: dict[tuple[float, float, float, int], int] = {}
     byte_offset = 0
 
     def pad4(b: bytes) -> bytes:
         rem = len(b) % 4
         return b if rem == 0 else b + b"\x00" * (4 - rem)
 
-    for mat_idx, ((r, g_c, b_c, is_em), chunks) in enumerate(sorted(groups.items())):
-        pos_arena = np.vstack([c[0] for c in chunks]).astype(np.float32)
-        nrm_arena = np.vstack([c[1] for c in chunks]).astype(np.float32)
-        # Convert Arena Z-up -> glTF Y-up
-        pos_gltf = np.empty_like(pos_arena)
-        pos_gltf[:, 0] = pos_arena[:, 0]
-        pos_gltf[:, 1] = pos_arena[:, 2]
-        pos_gltf[:, 2] = -pos_arena[:, 1]
-
-        nrm_gltf = np.empty_like(nrm_arena)
-        nrm_gltf[:, 0] = nrm_arena[:, 0]
-        nrm_gltf[:, 1] = nrm_arena[:, 2]
-        nrm_gltf[:, 2] = -nrm_arena[:, 1]
-
-        pos_bytes = pad4(pos_gltf.tobytes())
-        nrm_bytes = pad4(nrm_gltf.tobytes())
-
-        bv_pos = len(buffer_views)
-        buffer_views.append({"buffer": 0, "byteOffset": byte_offset, "byteLength": len(pos_bytes), "target": 34962})
-        buf_parts.append(pos_bytes)
-        byte_offset += len(pos_bytes)
-
-        bv_nrm = len(buffer_views)
-        buffer_views.append({"buffer": 0, "byteOffset": byte_offset, "byteLength": len(nrm_bytes), "target": 34962})
-        buf_parts.append(nrm_bytes)
-        byte_offset += len(nrm_bytes)
-
-        acc_pos = len(accessors)
-        accessors.append({
-            "bufferView": bv_pos,
-            "componentType": 5126,
-            "count": int(len(pos_gltf)),
-            "type": "VEC3",
-            "min": [float(x) for x in pos_gltf.min(axis=0)],
-            "max": [float(x) for x in pos_gltf.max(axis=0)],
-        })
-        acc_nrm = len(accessors)
-        accessors.append({
-            "bufferView": bv_nrm,
-            "componentType": 5126,
-            "count": int(len(nrm_gltf)),
-            "type": "VEC3",
-        })
-
+    def get_mat(key: tuple[float, float, float, int]) -> int:
+        if key in mat_cache:
+            return mat_cache[key]
+        r, g_c, b_c, is_em = key
+        idx = len(materials)
         mat_def: dict[str, Any] = {
-            "name": f"mat_{mat_idx}",
+            "name": f"mat_{idx}",
             "pbrMetallicRoughness": {
                 "baseColorFactor": [float(r), float(g_c), float(b_c), 1.0],
                 "metallicFactor": 0.08,
@@ -253,22 +218,86 @@ def _write_merged_web_glb(out_glb: Path, groups: dict[tuple[float, float, float,
             },
             "doubleSided": True,
         }
-        if is_em:
+        if is_em == 1:
             mat_def["emissiveFactor"] = [1.0, 0.12, 0.08]
+        elif is_em == 2:
+            mat_def["emissiveFactor"] = [0.08, 1.0, 0.14]
         materials.append(mat_def)
-        primitives.append({
-            "attributes": {"POSITION": acc_pos, "NORMAL": acc_nrm},
-            "material": mat_idx,
-            "mode": 4,
-        })
+        mat_cache[key] = idx
+        return idx
+
+    def build_primitives(
+        grp_map: dict[tuple[float, float, float, int], list[tuple[np.ndarray, np.ndarray]]]
+    ) -> list[dict[str, Any]]:
+        nonlocal byte_offset
+        prims: list[dict[str, Any]] = []
+        for qkey, chunks in sorted(grp_map.items()):
+            pos_arena = np.vstack([c[0] for c in chunks]).astype(np.float32)
+            nrm_arena = np.vstack([c[1] for c in chunks]).astype(np.float32)
+            # Convert Arena Z-up -> glTF Y-up
+            pos_gltf = np.empty_like(pos_arena)
+            pos_gltf[:, 0] = pos_arena[:, 0]
+            pos_gltf[:, 1] = pos_arena[:, 2]
+            pos_gltf[:, 2] = -pos_arena[:, 1]
+
+            nrm_gltf = np.empty_like(nrm_arena)
+            nrm_gltf[:, 0] = nrm_arena[:, 0]
+            nrm_gltf[:, 1] = nrm_arena[:, 2]
+            nrm_gltf[:, 2] = -nrm_arena[:, 1]
+
+            pos_bytes = pad4(pos_gltf.tobytes())
+            nrm_bytes = pad4(nrm_gltf.tobytes())
+
+            bv_pos = len(buffer_views)
+            buffer_views.append({"buffer": 0, "byteOffset": byte_offset, "byteLength": len(pos_bytes), "target": 34962})
+            buf_parts.append(pos_bytes)
+            byte_offset += len(pos_bytes)
+
+            bv_nrm = len(buffer_views)
+            buffer_views.append({"buffer": 0, "byteOffset": byte_offset, "byteLength": len(nrm_bytes), "target": 34962})
+            buf_parts.append(nrm_bytes)
+            byte_offset += len(nrm_bytes)
+
+            acc_pos = len(accessors)
+            accessors.append({
+                "bufferView": bv_pos,
+                "componentType": 5126,
+                "count": int(len(pos_gltf)),
+                "type": "VEC3",
+                "min": [float(x) for x in pos_gltf.min(axis=0)],
+                "max": [float(x) for x in pos_gltf.max(axis=0)],
+            })
+            acc_nrm = len(accessors)
+            accessors.append({
+                "bufferView": bv_nrm,
+                "componentType": 5126,
+                "count": int(len(nrm_gltf)),
+                "type": "VEC3",
+            })
+            prims.append({
+                "attributes": {"POSITION": acc_pos, "NORMAL": acc_nrm},
+                "material": get_mat(qkey),
+                "mode": 4,
+            })
+        return prims
+
+    nodes: list[dict[str, Any]] = [{"name": "RMUC2027_Arena", "mesh": 0}]
+    meshes: list[dict[str, Any]] = [{"name": "RMUC2027_Arena_Mesh", "primitives": build_primitives(groups)}]
+    for en in (extra_nodes or []):
+        m_idx = len(meshes)
+        meshes.append({"name": en["name"] + "_Mesh", "primitives": build_primitives(en["groups"])})
+        nd: dict[str, Any] = {"name": en["name"], "mesh": m_idx}
+        if "translation" in en:
+            nd["translation"] = [float(x) for x in en["translation"]]
+        nodes.append(nd)
 
     bin_blob = b"".join(buf_parts)
     gltf = {
         "asset": {"version": "2.0", "generator": "rmuc2027_map.py"},
         "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": "RMUC2027_Arena", "mesh": 0}],
-        "meshes": [{"name": "RMUC2027_Arena_Mesh", "primitives": primitives}],
+        "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes,
+        "meshes": meshes,
         "materials": materials,
         "accessors": accessors,
         "bufferViews": buffer_views,
@@ -467,6 +496,7 @@ def build_sim_assets(
     # (Z in [1.25, 1.65], r_max > 0.205) from static pillar/top, and mark armor LED bars emissive.
     outpost_meta: dict[str, dict[str, Any]] = {}
     outpost_rotor_arrays: dict[str, dict[str, np.ndarray]] = {}
+    web_rotor_nodes: list[dict[str, Any]] = []
     for okey in ("plus_x", "minus_x"):
         prims = outpost_raw_prims[okey]
         if not prims:
@@ -551,6 +581,7 @@ def build_sim_assets(
         rot_col: list[np.ndarray] = []
         rot_em: list[np.ndarray] = []
         rot_cat: list[np.ndarray] = []
+        rotor_web_groups: dict[tuple[float, float, float, int], list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
 
         for tp, tn, col, pstr, area2_v in prims:
             n_tri = len(tp) // 3
@@ -562,24 +593,16 @@ def build_sim_assets(
             r_mx = float(rad.max())
 
             is_red = col[0] > 0.72 and col[1] < 0.22 and col[2] < 0.22
+            is_grn = col[1] > 0.75 and col[0] < 0.20 and col[2] < 0.20
             is_rotor = (z_mn >= 1.25) and (z_mx <= 1.65) and (r_mx > 0.205)
             is_armor_led = is_rotor and is_red and (z_mn > 1.28) and (r_mn > 0.20)
             is_armor_board = is_rotor and ("0:1:1:16" in pstr)
             is_lamp = 1 if is_armor_led else 0
+            web_em = 1 if is_armor_led else (2 if is_grn else 0)
             cat = cat_armor if (is_armor_led or is_armor_board) else cat_static
 
             update_bounds(cat, tp)
-            # Also keep static copy in web GLB (full armor detail)
-            qkey = (round(col[0], 2), round(col[1], 2), round(col[2], 2), is_lamp)
-            if cat == cat_armor:
-                web_groups[qkey].append((tp, tn))
-            else:
-                big = area2_v >= 1.6e-5
-                if np.any(big):
-                    web_groups[qkey].append((
-                        tri3[big].reshape(-1, 3),
-                        tn.reshape(n_tri, 3, 3)[big].reshape(-1, 3),
-                    ))
+            qkey = (round(col[0], 2), round(col[1], 2), round(col[2], 2), web_em)
 
             if is_rotor:
                 # Store rotor vertices in local axis-centered frame: (x - ax, y - ay, z)
@@ -591,12 +614,28 @@ def build_sim_assets(
                 rot_col.append(np.broadcast_to(np.array(col, dtype=np.float32), (n_tri * 3, 3)).copy())
                 rot_em.append(np.full(n_tri * 3, float(is_lamp), dtype=np.float32))
                 rot_cat.append(np.full(n_tri, cat, dtype=np.uint8))
+                rotor_web_groups[qkey].append((tp_loc, tn))
             else:
+                if is_grn:
+                    web_groups[qkey].append((tp, tn))
+                else:
+                    big = area2_v >= 1.6e-5
+                    if np.any(big):
+                        web_groups[qkey].append((
+                            tri3[big].reshape(-1, 3),
+                            tn.reshape(n_tri, 3, 3)[big].reshape(-1, 3),
+                        ))
                 all_tri_pos.append(tp)
                 all_tri_nrm.append(tn)
                 all_tri_col.append(np.broadcast_to(np.array(col, dtype=np.float32), (n_tri * 3, 3)).copy())
                 all_tri_em.append(np.full(n_tri * 3, 0.0, dtype=np.float32))
                 all_tri_cat.append(np.full(n_tri, cat, dtype=np.uint8))
+
+        web_rotor_nodes.append({
+            "name": f"outpost_rotor_{okey}",
+            "translation": [ax, 0.0, -ay],
+            "groups": rotor_web_groups,
+        })
 
         outpost_rotor_arrays[okey] = {
             "verts": np.vstack(rot_pos).astype(np.float32),
@@ -648,8 +687,8 @@ def build_sim_assets(
     print(f"[rmuc2027_map] Wrote {sim_npz} ({sim_npz.stat().st_size / 1e6:.1f} MB)", flush=True)
 
     t_web = time.time()
-    _write_merged_web_glb(web_glb, web_groups)
-    print(f"[rmuc2027_map] Wrote {web_glb} ({web_glb.stat().st_size / 1e6:.1f} MB, {len(web_groups)} materials) in {time.time() - t_web:.1f}s", flush=True)
+    _write_merged_web_glb(web_glb, web_groups, extra_nodes=web_rotor_nodes)
+    print(f"[rmuc2027_map] Wrote {web_glb} ({web_glb.stat().st_size / 1e6:.1f} MB, {len(web_groups)} materials, {len(web_rotor_nodes)} rotating outpost nodes) in {time.time() - t_web:.1f}s", flush=True)
 
     # Extract exact metadata for pads, bases, and base armor plates
     def bbox_info(cat: int) -> dict[str, Any]:
