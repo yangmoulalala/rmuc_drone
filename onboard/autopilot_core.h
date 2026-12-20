@@ -19,6 +19,11 @@ typedef enum {
 } AutopilotMissionProfile;
 
 typedef enum {
+    AP_TARGET_BASE = 0,
+    AP_TARGET_OUTPOST = 1
+} AutopilotTargetMode;
+
+typedef enum {
     AP_IDLE = 0,
     AP_PREFLIGHT_CALIB = 1,
     AP_TAKEOFF_CLIMB = 2,
@@ -54,6 +59,7 @@ typedef struct {
     float low_battery_volts;       /* Low-battery landing threshold (default 2.80 V) */
     unsigned max_turtle_attempts;  /* Max CrashFlip self-righting attempts (default 3) */
     int target_color;              /* 0=red, 1=blue */
+    int target_mode;               /* AP_TARGET_BASE=0, AP_TARGET_OUTPOST=1 */
     unsigned waypoint_count;
     MissionWaypoint waypoints[AUTOPILOT_MAX_WAYPOINTS];
 } AutopilotConfig;
@@ -119,8 +125,16 @@ typedef struct {
     float abort_bad_s;
     float ballistic_fwd_speed_m_s;
     float ballistic_traveled_m;
+    float ballistic_peak_vfwd_m_s;
     float ballistic_hold_yaw_deg;
     uint64_t last_impact_ms;
+
+    /* Rotating Outpost phase-synchronized strike state */
+    int outpost_atk_yaw_set;
+    float outpost_atk_yaw_rad;
+    int outpost_strike_plate;
+    float outpost_strike_z_m;
+    uint8_t outpost_plate_hits[3];
 
     /* Escape-vector arrest & two-phase retreat state */
     float arrest_peak_tilt_rad;

@@ -102,6 +102,7 @@ typedef struct {
     int max_turtle;
     int has_max_turtle;
     int target_color;
+    int target_mode;
 } Options;
 
 enum { OUTPUT_SHADOW = 0, OUTPUT_NEUTRAL = 1, OUTPUT_POLICY = 2 };
@@ -573,6 +574,14 @@ static int parse_options(int argc, char **argv, Options *opt)
                 opt->target_color = VISION_COLOR_BLUE;
             else { fprintf(stderr, "invalid target color: %s\n", col); return -1; }
         }
+        else if (!strcmp(argv[i], "--target-mode") && i + 1 < argc) {
+            const char *tm = argv[++i];
+            if (!strcmp(tm, "base") || !strcmp(tm, "BASE") || !strcmp(tm, "0"))
+                opt->target_mode = AP_TARGET_BASE;
+            else if (!strcmp(tm, "outpost") || !strcmp(tm, "OUTPOST") || !strcmp(tm, "1"))
+                opt->target_mode = AP_TARGET_OUTPOST;
+            else { fprintf(stderr, "invalid target mode: %s\n", tm); return -1; }
+        }
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) {
             const char *mode = argv[++i];
             if (!strcmp(mode, "shadow")) opt->output_mode = OUTPUT_SHADOW;
@@ -741,6 +750,7 @@ int main(int argc, char **argv)
         if (opt.has_max_turtle)
             acfg.max_turtle_attempts = (unsigned)opt.max_turtle;
         acfg.target_color = opt.target_color;
+        acfg.target_mode = opt.target_mode;
         if (opt.custom_waypoint_count > 0) {
             acfg.waypoint_count = opt.custom_waypoint_count;
             memcpy(acfg.waypoints, opt.custom_waypoints,

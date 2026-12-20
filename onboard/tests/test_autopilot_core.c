@@ -544,9 +544,9 @@ static void test_anchored_lost_vision_research_and_calm_retreat(void)
     ap.eskf.x[0] = 0.90f;
     ap.eskf.x[1] = 0.0f;
     ap.eskf.x[2] = 0.02f; /* drifted open-loop! */
-    ap.eskf.z_arena_m = 1.45f;
-    ap.eskf.h_agl_m = 1.45f;
-    ap.eskf.prev_raw_tof_m = 1.45f;
+    ap.eskf.z_arena_m = 1.405f;
+    ap.eskf.h_agl_m = 1.405f;
+    ap.eskf.prev_raw_tof_m = 1.405f;
     ap.eskf.has_prev_raw_tof = 1;
     ap.eskf.tof_initialized = 1;
     ap.eskf.tof_valid = 1;
@@ -1000,6 +1000,161 @@ static void test_v2_impact_arrest_headroom_and_early_wall_cut(void)
     puts("test_v2_impact_arrest_headroom_and_early_wall_cut PASS");
 }
 
+static void test_rotating_outpost_phase_commit_and_ttg(void)
+{
+    /* 1. Verify AP_PROFILE_SAME_SIDE_PAD1 selects Outpost descent waypoint vs Base 2-wp route */
+    {
+        AutopilotConfig c_op, c_base;
+        autopilot_config_default(&c_op);
+        c_op.target_mode = AP_TARGET_OUTPOST;
+        autopilot_apply_profile_defaults(&c_op, AP_PROFILE_SAME_SIDE_PAD1);
+        assert(c_op.waypoint_count == 1 && c_op.waypoints[0].z_arena_m < 1.40f);
+
+        autopilot_config_default(&c_base);
+        c_base.target_mode = AP_TARGET_BASE;
+        autopilot_apply_profile_defaults(&c_base, AP_PROFILE_SAME_SIDE_PAD1);
+        assert(c_base.waypoint_count == 2);
+    }
+
+    AutopilotConfig cfg;
+    autopilot_config_default(&cfg);
+    cfg.target_mode = AP_TARGET_OUTPOST;
+    cfg.aim_altitude_m = 1.46f;
+    cfg.strike_speed_m_s = 1.45f;
+
+    AutopilotCore ap;
+    autopilot_core_reset(&ap, &cfg);
+
+    MspClient msp = {0};
+    msp.attitude_valid = 1; msp.imu_valid = 1;
+    msp.battery_valid = 1; msp.battery_cells = HARDWARE_BATTERY_CELLS;
+    msp.battery_volts = (DRONE_HW_VERSION == 2) ? 8.00f : 3.80f;
+    msp.mission_supported = 1; msp.mission_accel_g[2] = 1.0f;
+
+    Mtf02Sample mtf = {0};
+    mtf.range_valid = 1; mtf.range_quality = 255; mtf.distance_mm = 1450;
+    mtf.valid = 1; mtf.flow_quality = 95;
+
+    AutopilotInput in = {0};
+    in.human_arm = 1; in.human_override = 1; in.fc_armed = 1; in.interlock_ok = 1;
+    in.msp = &msp; in.mtf = &mtf;
+    AutopilotOutput out;
+
+    mtf.range_received_ms = 1000; mtf.received_ms = 1000; msp.last_mission_ms = 1000;
+    assert(autopilot_core_step(&ap, 1000, &in, &out) == 0);
+
+    /* Configure settled rotating Outpost lock at r_front = 0.90 m (axis at x = 1.168 m) */
+    ap.state = AP_STANDOFF_ALIGN;
+    ap.state_entered_ms = 2000;
+    ap.eskf.calib_done = 1;
+    ap.eskf.target_locked = 1;
+    ap.eskf.tof_valid = 1;
+    ap.eskf.tof_initialized = 1;
+    ap.eskf.z_arena_m = 1.405f;
+    ap.eskf.h_agl_m = 1.405f;
+    ap.eskf.prev_raw_tof_m = 1.405f;
+    ap.eskf.ego_pos[0] = 0.0f; ap.eskf.ego_pos[1] = 0.0f;
+    ap.eskf.x[3] = 0.0f; ap.eskf.x[4] = 0.0f; ap.eskf.x[5] = 0.0f;
+    ap.eskf.outpost.enabled = 1;
+    ap.eskf.outpost.axis_valid = 1;
+    ap.eskf.outpost.locked = 1;
+    ap.eskf.outpost.stationary = 0;
+    ap.eskf.outpost.omega_sign = 1;
+    ap.eskf.outpost.omega_rad_s = OUTPOST_OMEGA_MAG_RAD_S;
+    ap.eskf.outpost.axis_xy[0] = 0.90f + OUTPOST_RADIUS_M;
+    ap.eskf.outpost.axis_xy[1] = 0.0f;
+    ap.eskf.outpost.layout_complete = 1;
+    ap.eskf.outpost.mean_z_m = 1.46f;
+    ap.eskf.outpost.plate_z[0] = 1.46f;
+    ap.eskf.outpost.plate_z[1] = 1.36f;
+    ap.eskf.outpost.plate_z[2] = 1.56f;
+    ap.eskf.outpost.plate_hits[0] = 5;
+    ap.eskf.outpost.plate_hits[1] = 5;
+    ap.eskf.outpost.plate_hits[2] = 5;
+    ap.eskf.outpost.t_ref_s = 3.0;
+    ap.eskf.outpost.last_obs_ms = 2980;
+    ap.outpost_atk_yaw_rad = 0.0f;
+    ap.outpost_atk_yaw_set = 1;
+
+    /* 2. Out-of-phase (plate 0 crossing in 1.25 s vs ~0.88 s flight time): MUST NOT commit */
+    ap.eskf.outpost.phase0_rad = 3.14159265f - OUTPOST_OMEGA_MAG_RAD_S * 1.25f;
+    ap.last_step_ms = 2986;
+    mtf.range_received_ms = 3000; mtf.received_ms = 3000; msp.last_mission_ms = 3000;
+    assert(autopilot_core_step(&ap, 3000, &in, &out) == 0);
+    assert(ap.state == AP_STANDOFF_ALIGN);
+
+    /* 3. Inside phase window (plate 0 crossing in 0.95 s) BUT climbing at +0.22 m/s: MUST NOT commit */
+    ap.eskf.outpost.phase0_rad = 3.14159265f - OUTPOST_OMEGA_MAG_RAD_S * 0.95f;
+    ap.eskf.x[5] = 0.22f;
+    ap.eskf.vz_m_s = 0.22f;
+    mtf.distance_mm = 1408;
+    mtf.range_received_ms = 3014; mtf.received_ms = 3014; msp.last_mission_ms = 3014;
+    assert(autopilot_core_step(&ap, 3014, &in, &out) == 0);
+    assert(ap.state == AP_STANDOFF_ALIGN);
+
+    /* 4. Inside phase window & vertically calm -> MUST commit to AP_COMMIT_STRIKE */
+    ap.eskf.x[5] = 0.0f;
+    ap.eskf.vz_m_s = 0.0f;
+    mtf.distance_mm = 1405;
+    ap.eskf.z_arena_m = 1.405f;
+    ap.eskf.outpost.t_ref_s = 3.028;
+    ap.eskf.outpost.phase0_rad = 3.14159265f - OUTPOST_OMEGA_MAG_RAD_S * 0.95f;
+    ap.eskf.outpost.last_obs_ms = 3020;
+    mtf.range_received_ms = 3028; mtf.received_ms = 3028; msp.last_mission_ms = 3028;
+    assert(autopilot_core_step(&ap, 3028, &in, &out) == 0);
+    assert(ap.state == AP_COMMIT_STRIKE);
+    assert(ap.outpost_strike_plate == 0);
+
+    /* 5. In AP_COMMIT_STRIKE: tight TTG (0.60 m left, 0.36 s to go, v=0.2 m/s) commands strong
+     *    forward pitch; overspeeding early (0.35 m left, 0.45 s to go, v=1.9 m/s) pitches back! */
+    ap.state_entered_ms = 2800;
+    ap.eskf.ego_pos[0] = 0.30f; /* r_front = 0.60 m */
+    ap.eskf.x[3] = 0.20f;
+    ap.eskf.outpost.t_ref_s = 3.042;
+    ap.eskf.outpost.phase0_rad = 3.14159265f - OUTPOST_OMEGA_MAG_RAD_S * 0.36f;
+    mtf.range_received_ms = 3042; mtf.received_ms = 3042; msp.last_mission_ms = 3042;
+    assert(autopilot_core_step(&ap, 3042, &in, &out) == 0);
+    assert(out.action[2] > 0.08f);
+
+    ap.eskf.ego_pos[0] = 0.50f; /* r_front = 0.40 m -> r_rem = 0.34 m */
+    ap.eskf.x[3] = 1.95f;
+    msp.pitch_deg = 12.0f;
+    ap.eskf.outpost.t_ref_s = 3.056;
+    ap.eskf.outpost.phase0_rad = 3.14159265f - OUTPOST_OMEGA_MAG_RAD_S * 0.45f;
+    mtf.range_received_ms = 3056; mtf.received_ms = 3056; msp.last_mission_ms = 3056;
+    assert(autopilot_core_step(&ap, 3056, &in, &out) == 0);
+    assert(out.action[2] < -0.05f);
+
+    /* 6. Azimuthal symmetry: drone drifted +0.25 m sideways in AP_STANDOFF_ALIGN aligns to live
+     *    radial line (lat_axis == 0) and commits cleanly without fighting a stale attack corridor! */
+    ap.state = AP_STANDOFF_ALIGN;
+    ap.state_entered_ms = 3100;
+    ap.outpost_strike_plate = -1;
+    ap.eskf.ego_pos[0] = 0.02f;
+    ap.eskf.ego_pos[1] = 0.25f;
+    ap.eskf.x[3] = 0.0f; ap.eskf.x[4] = 0.0f; ap.eskf.x[5] = 0.0f;
+    ap.eskf.vz_m_s = 0.0f;
+    ap.eskf.z_arena_m = 1.405f;
+    msp.pitch_deg = 0.0f;
+    float dx_sym = ap.eskf.outpost.axis_xy[0] - ap.eskf.ego_pos[0];
+    float dy_sym = ap.eskf.outpost.axis_xy[1] - ap.eskf.ego_pos[1];
+    float atk_sym = atan2f(dy_sym, dx_sym);
+    float psi_sym = atk_sym + 3.14159265f;
+    ap.eskf.outpost.t_ref_s = 3.200;
+    ap.eskf.outpost.phase0_rad = psi_sym - OUTPOST_OMEGA_MAG_RAD_S * 0.96f;
+    ap.eskf.outpost.last_obs_ms = 3190;
+    ap.last_step_ms = 3186;
+    mtf.distance_mm = 1405;
+    for (uint64_t ts = 3200; ts <= 3320 && ap.state != AP_COMMIT_STRIKE; ts += 14) {
+        mtf.range_received_ms = ts; mtf.received_ms = ts; msp.last_mission_ms = ts;
+        assert(autopilot_core_step(&ap, ts, &in, &out) == 0);
+    }
+    assert(ap.state == AP_COMMIT_STRIKE);
+    assert(fabsf(ap.outpost_atk_yaw_rad - atk_sym) < 0.02f);
+
+    puts("test_rotating_outpost_phase_commit_and_ttg PASS");
+}
+
 int main(void)
 {
     test_adaptive_standoff_and_tw_cap();
@@ -1012,5 +1167,6 @@ int main(void)
     test_airborne_start_yaw_calm_and_ground_takeoff_level();
     test_v2_vibration_floor_no_false_impact_and_real_hit_detect();
     test_v2_impact_arrest_headroom_and_early_wall_cut();
+    test_rotating_outpost_phase_commit_and_ttg();
     return 0;
 }

@@ -1442,6 +1442,257 @@ static void test_noflow_uncalibrated_accel_and_ground_takeoff_safety(void)
            e_fwd.x[6], e_fwd.x[7]);
 }
 
+static void test_rotating_outpost_tracker_and_height_layout(void)
+{
+    MspClient msp = {0};
+    msp.attitude_valid = 1;
+    msp.imu_valid = 1;
+    msp.mission_supported = 1;
+    msp.mission_accel_g[2] = 1.0f;
+
+    /* 1. CCW (+0.8*pi rad/s) rotating outpost with 3 stepped plates {1.357, 1.456, 1.555} m */
+    const float true_ax = 1.268f, true_ay = 0.040f;
+    const float ego_z = 1.38f;
+    const float plate_z_ccw[3] = {1.357f, 1.456f, 1.555f};
+    const float phi0_ccw = 2.40f;
+
+    TargetEskf e;
+    target_eskf_init(&e, 0.0f, 0.033f, 1.46f);
+    target_eskf_set_outpost_mode(&e, 1);
+    e.calib_done = 1;
+    e.tof_initialized = 1;
+    e.tof_valid = 1;
+    e.z_arena_m = ego_z;
+    e.h_agl_m = ego_z;
+
+    for (int step = 0; step <= 135; ++step) {
+        uint64_t ms = 1000ULL + (uint64_t)(step * 20);
+        double t_s = (double)(ms - 28ULL) * 0.001;
+        /* Pick the plate most directly facing the drone at (0, 0) (psi_out ~ pi) */
+        int vis_k = -1;
+        float best_cos = 0.72f;
+        float vis_ang = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            float ang = phi0_ccw + OUTPOST_OMEGA_MAG_RAD_S * (float)t_s + (float)k * OUTPOST_PLATE_STEP_RAD;
+            float c = cosf(ang - 3.14159265f);
+            if (c > best_cos) { best_cos = c; vis_k = k; vis_ang = ang; }
+        }
+        if (vis_k >= 0) {
+            float px = true_ax + OUTPOST_RADIUS_M * cosf(vis_ang);
+            float py = true_ay + OUTPOST_RADIUS_M * sinf(vis_ang);
+            float pz = plate_z_ccw[vis_k] - ego_z;
+            TargetMeasurement m;
+            build_synthetic_measurement(px, py, pz, VISION_LAMP_PAIR, &m);
+            /* Exact camera-to-armor slant range (build_synthetic_measurement uses body-to-armor) */
+            float dx_c = px - CAMERA_OFFSET_X_M, dy_c = py, dz_c = pz - CAMERA_OFFSET_Z_M;
+            m.range_m = sqrtf(dx_c * dx_c + dy_c * dy_c + dz_c * dz_c);
+            m.t_exp_ms = (double)(ms - 28ULL);
+            /* Attach the Outpost's own top green guide beacon (~23 cm above armor):
+             * MUST track green_locked cleanly without rejecting stepped low/mid/high plates! */
+            m.green_valid = 1;
+            m.green_norm[0] = m.center_norm[0];
+            m.green_norm[1] = m.center_norm[1] - 0.16f;
+            m.green_area_px = 120.0f;
+            int acc = target_eskf_update_vision(&e, ms, &msp, &m);
+            assert(acc == 1);
+            assert(e.green_locked == 1);
+            /* Verify P[0..2] off-diagonal cross-covariances stay zeroed (positive-definite) */
+            for (int r = 0; r < 3; ++r) {
+                assert(e.P[r][r] > 0.0f);
+                for (int c = 3; c < ESKF_DIM; ++c) {
+                    assert(e.P[r][c] == 0.0f && e.P[c][r] == 0.0f);
+                }
+            }
+        }
+    }
+    assert(e.outpost.omega_sign == 1);
+    assert(e.outpost.stationary == 0);
+    assert(e.outpost.locked == 1);
+    assert(e.outpost.layout_complete == 1);
+    assert(fabsf(e.outpost.axis_xy[0] - true_ax) < 0.03f);
+    assert(fabsf(e.outpost.axis_xy[1] - true_ay) < 0.03f);
+    assert(e.outpost.fit_rms_m < 0.025f);
+    /* Verify stepped Z heights match the 3 distinct true heights within 1.5 cm */
+    int matched_mask = 0;
+    for (int k = 0; k < 3; ++k) {
+        for (int j = 0; j < 3; ++j) {
+            if (fabsf(e.outpost.plate_z[k] - plate_z_ccw[j]) < 0.015f)
+                matched_mask |= (1 << j);
+        }
+    }
+    assert(matched_mask == 7);
+    int ic_plate = -1;
+    float ic_tgo = 0.0f, ic_z = 0.0f;
+    assert(target_eskf_outpost_next_intercept(&e, 3700ULL, 0.0f, 0.55f, &ic_plate, &ic_tgo, &ic_z) == 1);
+    assert(ic_plate >= 0 && ic_plate <= 2 && ic_tgo >= 0.55f && ic_tgo < 3.2f);
+    assert(ic_z >= 1.33f && ic_z <= 1.58f);
+
+    /* Post-impact persistence & fast 4-frame local re-anchor with +6 deg yaw shock & 10 cm ego shift */
+    {
+        float saved_z[3] = {e.outpost.plate_z[0], e.outpost.plate_z[1], e.outpost.plate_z[2]};
+        assert(e.outpost.has_prior_lock == 1 && e.outpost.layout_confirmed == 1);
+        e.last_ms = 3720ULL;
+        target_eskf_on_impact(&e, 0.0f);
+        assert(e.outpost.omega_sign == 1);
+        assert(e.outpost.has_prior_lock == 1);
+        assert(e.outpost.layout_complete == 1 && e.outpost.layout_confirmed == 1);
+        assert(e.outpost.locked == 0 && e.outpost.obs_count == 0);
+        /* Simulate post-bounce ego_pos shift (-0.10, +0.04) and +6 deg apparent phase shift */
+        e.ego_pos[0] = -0.10f;
+        e.ego_pos[1] = 0.04f;
+        int re_frames = 0;
+        for (int step = 0; step < 60 && !e.outpost.locked; ++step) {
+            uint64_t ms = 4350ULL + (uint64_t)(step * 22);
+            double t_s = (double)(ms - 28ULL) * 0.001;
+            int vis_k = -1;
+            float best_cos = 0.72f, vis_ang = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                float ang = phi0_ccw + 0.105f + OUTPOST_OMEGA_MAG_RAD_S * (float)t_s + (float)k * OUTPOST_PLATE_STEP_RAD;
+                float c = cosf(ang - 3.14159265f);
+                if (c > best_cos) { best_cos = c; vis_k = k; vis_ang = ang; }
+            }
+            if (vis_k >= 0) {
+                float px_rel = (true_ax - e.ego_pos[0]) + OUTPOST_RADIUS_M * cosf(vis_ang);
+                float py_rel = (true_ay - e.ego_pos[1]) + OUTPOST_RADIUS_M * sinf(vis_ang);
+                float pz_rel = plate_z_ccw[vis_k] - ego_z;
+                TargetMeasurement m;
+                build_synthetic_measurement(px_rel, py_rel, pz_rel, VISION_LAMP_PAIR, &m);
+                float dx_c = px_rel - CAMERA_OFFSET_X_M, dy_c = py_rel, dz_c = pz_rel - CAMERA_OFFSET_Z_M;
+                m.range_m = sqrtf(dx_c * dx_c + dy_c * dy_c + dz_c * dz_c);
+                m.t_exp_ms = (double)(ms - 28ULL);
+                assert(target_eskf_update_vision(&e, ms, &msp, &m) == 1);
+                ++re_frames;
+            }
+        }
+        assert(e.outpost.locked == 1 && re_frames <= 8);
+        assert(fabsf(e.outpost.axis_xy[0] - true_ax) < 0.04f);
+        assert(fabsf(e.outpost.axis_xy[1] - true_ay) < 0.04f);
+        for (int k = 0; k < 3; ++k)
+            assert(fabsf(e.outpost.plate_z[k] - saved_z[k]) < 0.02f);
+    }
+
+    /* Outpost highland deck (terrain_z_m = 0.22 m) MUST NOT decay to 0 when target_locked == 0,
+     * single-frame short-range ToF glitches must NOT poison z_arena_m / terrain_z_m, and
+     * stepping off a deck shifts Outpost plate_z[] identically to keep z_plate - z_arena invariant! */
+    {
+        TargetEskf edeck = e;
+        edeck.target_locked = 0;
+        edeck.terrain_z_m = 0.22f;
+        edeck.z_arena_m = 1.44f;
+        edeck.h_agl_m = 1.22f;
+        edeck.prev_raw_tof_m = 1.22f;
+        edeck.has_prev_raw_tof = 1;
+        edeck.ego_pos[0] = 2.0f;
+        Mtf02Sample mtf_d = {0};
+        mtf_d.range_valid = 1; mtf_d.range_quality = 255; mtf_d.distance_mm = 1220;
+        for (int k = 1; k <= 20; ++k) {
+            uint64_t ms = edeck.last_ms + (uint64_t)(k * 20);
+            mtf_d.range_received_ms = ms;
+            target_eskf_push_thrust(&edeck, HARDWARE_MASS_KG * 9.81f, 0.02f);
+            target_eskf_predict_and_fuse_sensors(&edeck, ms, 0.02f, &msp, &mtf_d, 0, 0.0f, 1, 1);
+        }
+        assert(fabsf(edeck.terrain_z_m - 0.22f) < 0.01f);
+        assert(fabsf(edeck.z_arena_m - 1.44f) < 0.03f);
+
+        /* Single-frame short-range ToF glint (1.22 m -> 0.16 m -> 1.22 m) must be ignored */
+        uint64_t ms_g1 = edeck.last_ms + 20ULL;
+        mtf_d.distance_mm = 160; mtf_d.range_received_ms = ms_g1;
+        target_eskf_push_thrust(&edeck, HARDWARE_MASS_KG * 9.81f, 0.02f);
+        target_eskf_predict_and_fuse_sensors(&edeck, ms_g1, 0.02f, &msp, &mtf_d, 0, 0.0f, 1, 1);
+        assert(fabsf(edeck.terrain_z_m - 0.22f) < 0.01f);
+        assert(fabsf(edeck.z_arena_m - 1.44f) < 0.04f);
+        assert(edeck.vz_m_s > -0.50f);
+
+        /* Step off untracked 0.22 m deck (terrain_z_m=0 -> raw_h jumps 1.22->1.44): plate_z - z_arena stays invariant */
+        edeck.terrain_z_m = 0.0f;
+        edeck.z_arena_m = 1.22f;
+        edeck.prev_raw_tof_m = 1.22f;
+        float rel_p0_before = edeck.outpost.plate_z[0] - edeck.z_arena_m;
+        uint64_t ms_st = edeck.last_ms + 20ULL;
+        mtf_d.distance_mm = 1440; mtf_d.range_received_ms = ms_st;
+        target_eskf_push_thrust(&edeck, HARDWARE_MASS_KG * 9.81f, 0.02f);
+        target_eskf_predict_and_fuse_sensors(&edeck, ms_st, 0.02f, &msp, &mtf_d, 0, 0.0f, 1, 1);
+        assert(fabsf((edeck.outpost.plate_z[0] - edeck.z_arena_m) - rel_p0_before) < 0.01f);
+    }
+
+    /* Reject distant background Base armor (8.5 m) and far off-axis armor */
+    {
+        unsigned prev_rej = e.vis_rejects;
+        TargetMeasurement m_far;
+        build_synthetic_measurement(8.5f, 0.0f, 0.0f, VISION_LAMP_PAIR, &m_far);
+        assert(target_eskf_update_vision(&e, e.outpost.last_obs_ms + 20ULL, &msp, &m_far) == 0);
+        assert(e.vis_rejects == prev_rej + 1);
+        TargetMeasurement m_off;
+        build_synthetic_measurement(3.0f, 1.8f, 0.0f, VISION_LAMP_PAIR, &m_off);
+        assert(target_eskf_update_vision(&e, e.outpost.last_obs_ms + 40ULL, &msp, &m_off) == 0);
+        assert(e.vis_rejects == prev_rej + 2);
+    }
+
+    /* Stale axis expiration after > 3.0 s without observations */
+    {
+        TargetMeasurement m_far;
+        build_synthetic_measurement(8.5f, 0.0f, 0.0f, VISION_LAMP_PAIR, &m_far);
+        (void)target_eskf_update_vision(&e, e.outpost.last_obs_ms + 3100ULL, &msp, &m_far);
+        assert(e.outpost.axis_valid == 0 && e.outpost.locked == 0);
+    }
+
+    /* 2. CW (-0.8*pi rad/s) rotating outpost with permuted stepped heights */
+    TargetEskf ecw;
+    target_eskf_init(&ecw, 0.0f, 0.033f, 1.46f);
+    target_eskf_set_outpost_mode(&ecw, 1);
+    ecw.calib_done = 1; ecw.tof_initialized = 1; ecw.tof_valid = 1;
+    ecw.z_arena_m = ego_z; ecw.h_agl_m = ego_z;
+    const float plate_z_cw[3] = {1.555f, 1.357f, 1.456f};
+    for (int step = 0; step <= 135; ++step) {
+        uint64_t ms = 1000ULL + (uint64_t)(step * 20);
+        double t_s = (double)(ms - 28ULL) * 0.001;
+        int vis_k = -1;
+        float best_cos = 0.72f, vis_ang = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            float ang = 1.10f - OUTPOST_OMEGA_MAG_RAD_S * (float)t_s + (float)k * OUTPOST_PLATE_STEP_RAD;
+            float c = cosf(ang - 3.14159265f);
+            if (c > best_cos) { best_cos = c; vis_k = k; vis_ang = ang; }
+        }
+        if (vis_k >= 0) {
+            float px = true_ax + OUTPOST_RADIUS_M * cosf(vis_ang);
+            float py = -0.03f + OUTPOST_RADIUS_M * sinf(vis_ang);
+            float pz = plate_z_cw[vis_k] - ego_z;
+            TargetMeasurement m;
+            build_synthetic_measurement(px, py, pz, VISION_LAMP_PAIR, &m);
+            float dx_c = px - CAMERA_OFFSET_X_M, dy_c = py, dz_c = pz - CAMERA_OFFSET_Z_M;
+            m.range_m = sqrtf(dx_c * dx_c + dy_c * dy_c + dz_c * dz_c);
+            m.t_exp_ms = (double)(ms - 28ULL);
+            assert(target_eskf_update_vision(&ecw, ms, &msp, &m) == 1);
+        }
+    }
+    assert(ecw.outpost.omega_sign == -1);
+    assert(ecw.outpost.locked == 1);
+    assert(ecw.outpost.layout_complete == 1);
+    assert(fabsf(ecw.outpost.axis_xy[0] - true_ax) < 0.03f);
+
+    /* 3. Stationary Outpost (omega = 0) fallback */
+    TargetEskf estat;
+    target_eskf_init(&estat, 0.0f, 0.033f, 1.46f);
+    target_eskf_set_outpost_mode(&estat, 1);
+    estat.calib_done = 1; estat.tof_initialized = 1; estat.tof_valid = 1;
+    estat.z_arena_m = ego_z; estat.h_agl_m = ego_z;
+    for (int step = 0; step < 30; ++step) {
+        uint64_t ms = 1000ULL + (uint64_t)(step * 20);
+        TargetMeasurement m;
+        build_synthetic_measurement(1.00f, 0.0f, 0.08f, VISION_LAMP_PAIR, &m);
+        float dx_c = 1.00f - CAMERA_OFFSET_X_M, dz_c = 0.08f - CAMERA_OFFSET_Z_M;
+        m.range_m = sqrtf(dx_c * dx_c + dz_c * dz_c);
+        m.t_exp_ms = (double)(ms - 28ULL);
+        assert(target_eskf_update_vision(&estat, ms, &msp, &m) == 1);
+    }
+    assert(estat.outpost.stationary == 1 && estat.outpost.omega_sign == 0);
+
+    printf("test_rotating_outpost_tracker_and_height_layout PASS "
+           "(ccw_ax=[%.3f,%.3f] rms=%.4f cw_sign=%d stat=%d)\n",
+           e.outpost.axis_xy[0], e.outpost.axis_xy[1], e.outpost.fit_rms_m,
+           ecw.outpost.omega_sign, estat.outpost.stationary);
+}
+
 int main(void)
 {
     test_preflight_gyro_bias();
@@ -1460,5 +1711,6 @@ int main(void)
     test_barometer_fusion_arbitration_and_propwash_gating();
     test_v2_inverted_camera_and_mtf_lever_arm();
     test_noflow_uncalibrated_accel_and_ground_takeoff_safety();
+    test_rotating_outpost_tracker_and_height_layout();
     return 0;
 }

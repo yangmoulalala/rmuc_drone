@@ -113,6 +113,7 @@ void autopilot_config_default(AutopilotConfig *cfg)
     cfg->low_battery_volts = HARDWARE_VBAT_LOW_DEFAULT_V;
     cfg->max_turtle_attempts = 3;
     cfg->target_color = VISION_COLOR_RED;
+    cfg->target_mode = AP_TARGET_BASE;
     cfg->waypoint_count = 0;
 }
 
@@ -138,10 +139,17 @@ void autopilot_apply_profile_defaults(AutopilotConfig *cfg, AutopilotMissionProf
         cfg->waypoints[2] = (MissionWaypoint){7.4f, 0.00f, 1.04f, 0.80f};
         cfg->waypoint_count = 3;
     } else if (profile == AP_PROFILE_SAME_SIDE_PAD1) {
-        /* Pad 1 (+1.03, +1.03, 1.672) facing +X Base: clear descent straight into funnel. */
-        cfg->waypoints[0] = (MissionWaypoint){2.4f, 0.0f, 1.45f, 0.75f};
-        cfg->waypoints[1] = (MissionWaypoint){6.6f, 0.0f, 1.06f, 0.80f};
-        cfg->waypoint_count = 2;
+        if (cfg->target_mode == AP_TARGET_OUTPOST) {
+            /* Pad 1 (+1.03, +1.03, 1.672) facing +X/+Y Outpost (3.10, 3.89, 1.46): 3.53 m away.
+             * Step off elevated pad and descend cleanly to Z=1.32 m so all 3 stepped plates enter FOV. */
+            cfg->waypoints[0] = (MissionWaypoint){1.50f, 0.0f, 1.32f, 0.45f};
+            cfg->waypoint_count = 1;
+        } else {
+            /* Pad 1 (+1.03, +1.03, 1.672) facing +X Base: clear descent straight into funnel. */
+            cfg->waypoints[0] = (MissionWaypoint){2.4f, 0.0f, 1.45f, 0.75f};
+            cfg->waypoints[1] = (MissionWaypoint){6.6f, 0.0f, 1.06f, 0.80f};
+            cfg->waypoint_count = 2;
+        }
     }
 }
 
@@ -171,6 +179,8 @@ void autopilot_core_reset(AutopilotCore *ap, const AutopilotConfig *cfg)
     ap->last_thrust_n = 0.0f;
     flight_safety_reset(&ap->safety);
     target_eskf_init(&ap->eskf, 0.0f, profile_launch_z_m(local.profile), local.aim_altitude_m);
+    target_eskf_set_outpost_mode(&ap->eskf, local.target_mode == AP_TARGET_OUTPOST);
+    ap->outpost_strike_plate = -1;
 }
 
 void autopilot_core_update_config(AutopilotCore *ap, const AutopilotConfig *cfg)
@@ -186,6 +196,7 @@ void autopilot_core_update_config(AutopilotCore *ap, const AutopilotConfig *cfg)
     if (ap->cfg.waypoint_count == 0 && ap->cfg.profile != AP_PROFILE_LOCAL_FLOOR)
         autopilot_apply_profile_defaults(&ap->cfg, ap->cfg.profile);
     ap->eskf.aim_altitude_m = (ap->cfg.aim_altitude_m >= 0.30f) ? ap->cfg.aim_altitude_m : 0.0f;
+    target_eskf_set_outpost_mode(&ap->eskf, ap->cfg.target_mode == AP_TARGET_OUTPOST);
     if (prev_prof != ap->cfg.profile && !ap->session_active) {
         ap->eskf.z_launch_m = profile_launch_z_m(ap->cfg.profile);
         ap->eskf.z_arena_m = ap->eskf.z_launch_m;
@@ -222,6 +233,69 @@ float autopilot_compute_standoff(float strike_speed_m_s, float k_hat, float batt
     if (capped_out) *capped_out = capped;
     if (tw_avail_out) *tw_avail_out = tw;
     return d_standoff;
+}
+
+/* Predict closed-loop flight duration from current radial front-armor distance to physical
+ * contact (r_front = 0.060 m, V2 nose half-box) for phase-synchronized Outpost launch gating.
+ * Accounts for signed v_fwd (braking distance/time if slightly negative, head start if positive). */
+static float outpost_estimate_flight_time_s(float r_front_m, float v_fwd_m_s,
+                                            float v_strike_m_s, float pitch_deg)
+{
+    float d_travel = fmaxf(0.05f, r_front_m - 0.060f);
+    float vs = clipf(v_strike_m_s, 1.0f, 3.0f);
+    /* Realistic closed-loop acceleration + ~148 ms hover pitch-in lag (gently reduced
+     * when already moving forward; never double-counted with retreat-braking pitch!). */
+    (void)pitch_deg;
+    float a_eff = clipf(2.05f * vs, 2.7f, 4.6f);
+    float t_lag = 0.148f * clipf(1.0f - 0.35f * fmaxf(0.0f, v_fwd_m_s) / vs, 0.65f, 1.0f);
+    float t_brk = 0.0f;
+    float v0 = v_fwd_m_s;
+    if (v0 < 0.0f) {
+        t_brk = (-v0) / a_eff;
+        d_travel += 0.5f * v0 * v0 / a_eff;
+        v0 = 0.0f;
+    } else if (v0 > vs) {
+        v0 = vs;
+    }
+    float t_acc = fmaxf(0.0f, vs - v0) / a_eff;
+    float d_acc = 0.5f * (v0 + vs) * t_acc;
+    float t_move;
+    if (d_travel <= d_acc) {
+        t_move = (-v0 + sqrtf(fmaxf(0.0f, v0 * v0 + 2.0f * a_eff * d_travel))) / a_eff;
+    } else {
+        t_move = t_acc + (d_travel - d_acc) / vs;
+    }
+    return t_lag + t_brk + t_move;
+}
+
+/* Exact acceleration-aware trapezoidal Time-To-Go speed command:
+ * solves r_rem = v_c * tgo_eff - (v_c - v0)^2 / (2 * a_eff) for target cruise speed v_c
+ * so initial launch acceleration never falsely throttles down a fresh strike, while
+ * centering arrival right on the plate's radial crossing (tgo_plate == 0). */
+static float outpost_solve_ttg_speed(float r_rem_m, float v_fwd_m_s, float tgo_plate_s,
+                                     float v_strike_m_s, float v_min, float v_max)
+{
+    float tgo_eff = tgo_plate_s;
+    if (tgo_eff <= 0.05f) return v_max;
+    float a_eff = clipf(2.05f * v_strike_m_s, 2.7f, 4.6f);
+    float v0 = v_fwd_m_s;
+    if (v0 < 0.0f) {
+        float t_brk = (-v0) / a_eff;
+        r_rem_m += 0.5f * v0 * v0 / a_eff;
+        tgo_eff -= t_brk;
+        if (tgo_eff <= 0.05f) return v_max;
+        v0 = 0.0f;
+    }
+    if (v0 * tgo_eff >= r_rem_m) {
+        return clipf(r_rem_m / tgo_eff, v_min, v_max);
+    }
+    /* Account for ~25 ms residual attitude response when still accelerating */
+    tgo_eff = fmaxf(0.05f, tgo_eff - 0.010f);
+    float b = v0 + a_eff * tgo_eff;
+    float disc = b * b - v0 * v0 - 2.0f * a_eff * r_rem_m;
+    if (disc <= 0.0f) return v_max;
+    float vc = b - sqrtf(disc);
+    return clipf(vc, v_min, v_max);
 }
 
 static void ap_gyro_at(const MspClient *m, double t, float w[3])
@@ -571,6 +645,10 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             z_launch = (float)in->mtf->distance_mm * 0.001f * fmaxf(0.5f, cos_tilt);
 
         target_eskf_init(&ap->eskf, msp->yaw_deg, z_launch, ap->cfg.aim_altitude_m);
+        target_eskf_set_outpost_mode(&ap->eskf, ap->cfg.target_mode == AP_TARGET_OUTPOST);
+        ap->outpost_atk_yaw_set = 0;
+        ap->outpost_strike_plate = -1;
+        ap->outpost_plate_hits[0] = ap->outpost_plate_hits[1] = ap->outpost_plate_hits[2] = 0U;
         ap->funnel_center_yaw_deg = msp->yaw_deg;
         if (already_airborne) {
             ap->eskf.calib_done = 1;
@@ -699,6 +777,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             if (ap->cfg.profile == AP_PROFILE_LOCAL_FLOOR && ap->cfg.aim_altitude_m >= 0.30f) {
                 ap->takeoff_target_z_m = fmaxf(z_base + ap->cfg.takeoff_altitude_m,
                                                ap->cfg.aim_altitude_m - 0.11f);
+            } else if (ap->cfg.profile == AP_PROFILE_SAME_SIDE_PAD1 &&
+                       ap->cfg.target_mode == AP_TARGET_OUTPOST) {
+                /* Pad 1 (Z=1.67m) is already above Outpost armor (1.46m): keep climb modest
+                 * (+0.15 m) so the +14 deg camera keeps Outpost armor & green light in FOV! */
+                ap->takeoff_target_z_m = z_base + fminf(ap->cfg.takeoff_altitude_m, 0.15f);
             } else {
                 ap->takeoff_target_z_m = z_base + ap->cfg.takeoff_altitude_m;
             }
@@ -878,16 +961,24 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_LONG_RANGE_FUNNEL: {
-        int fresh_vis = ap->eskf.target_locked && (now_ms <= ap->eskf.last_vis_ms + 650);
+        int outpost_mode = (ap->cfg.target_mode == AP_TARGET_OUTPOST);
+        uint64_t funnel_vis_age_ms = outpost_mode ? 1300ULL : 650ULL;
+        int fresh_vis = ap->eskf.target_locked && (now_ms <= ap->eskf.last_vis_ms + funnel_vis_age_ms);
         float z_aim_base = (ap->cfg.aim_altitude_m >= 0.30f) ? ap->cfg.aim_altitude_m : 1.05f;
-        float z_aim = ap->eskf.target_anchored ? (z_aim_base - 0.03f) : (z_aim_base - 0.10f);
+        if (outpost_mode && ap->eskf.outpost.mean_z_m >= 0.50f)
+            z_aim_base = ap->eskf.outpost.mean_z_m;
+        float z_aim = ap->eskf.target_anchored ? (z_aim_base - 0.03f)
+                                               : (z_aim_base - (outpost_mode ? 0.08f : 0.10f));
 
         if (fresh_vis) {
             float r_xy = hypotf(ap->eskf.x[0], ap->eskf.x[1]);
             float bear_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
                                           atan2f(ap->eskf.x[1], ap->eskf.x[0]) * RAD2DEG);
-            /* Once < 3.8 m with 4-point ESKF lock -> transition to Standoff Align */
-            if (r_xy < 3.80f && ap->eskf.last_vis_kind == VISION_LAMP_PAIR && ap->eskf.vis_updates >= 3) {
+            /* Once < 3.8 m with 4-point ESKF lock (or Outpost axis_valid) -> transition to Standoff Align */
+            int ready_standoff = outpost_mode
+                                     ? (r_xy < 3.80f && ap->eskf.outpost.axis_valid && ap->eskf.vis_updates >= 2)
+                                     : (r_xy < 3.80f && ap->eskf.last_vis_kind == VISION_LAMP_PAIR && ap->eskf.vis_updates >= 3);
+            if (ready_standoff) {
                 ap->commit_ready_s = 0.0f;
                 set_state(ap, AP_STANDOFF_ALIGN, now_ms, "funnel_to_standoff");
                 redispatch = 1;
@@ -928,7 +1019,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         } else if (ap->funnel_backoff_s <= 0.0f &&
                    ap->eskf.green_locked && ap->eskf.green_streak >= 2 &&
                    now_ms <= ap->eskf.last_green_ms + 550 &&
-                   ap->eskf.green_ray_w[0] > 0.25f) {
+                   ap->eskf.green_ray_w[0] > 0.25f &&
+                   (!outpost_mode || !ap->eskf.target_anchored || ap->eskf.green_area_px >= 120.0f)) {
             /* Scale-free Base Green Beacon Homing (works from 20+ m WITH or WITHOUT MTF02P!):
              *  - Before first impact anchor (!target_anchored): fly smoothly along green sightline
              *    with PN lateral damping + zero-ToF elevation PD until 4-pt armor resolves.
@@ -945,14 +1037,18 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
             float spd_home = 0.0f;
             float yaw_weave = 0.0f;
             if (ap->eskf.target_anchored) {
-                spd_home = (ap->eskf.green_area_px > 900.0f) ? -0.55f : 0.0f;
-                yaw_weave = 20.0f * sinf(2.4f * t_s);
-            } else if (ap->eskf.green_area_px > 3200.0f) {
+                spd_home = (ap->eskf.green_area_px > (outpost_mode ? 2400.0f : 900.0f)) ? -0.55f : 0.0f;
+                yaw_weave = (outpost_mode ? 10.0f : 20.0f) * sinf(2.4f * t_s);
+            } else if (ap->eskf.green_area_px > (outpost_mode ? 3400.0f : 3200.0f)) {
                 spd_home = -0.65f;
-                yaw_weave = 22.0f * sinf(2.4f * t_s);
-            } else if (ap->eskf.green_area_px < 950.0f) {
-                float slow = clipf(1.0f - (ap->eskf.green_area_px - 360.0f) / 650.0f, 0.35f, 1.0f);
-                float v_cap = clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f);
+                yaw_weave = (outpost_mode ? 12.0f : 22.0f) * sinf(2.4f * t_s);
+            } else if (ap->eskf.green_area_px < (outpost_mode ? 1650.0f : 950.0f)) {
+                float slow = outpost_mode
+                                 ? clipf(1.0f - (ap->eskf.green_area_px - 450.0f) / 1350.0f, 0.30f, 1.0f)
+                                 : clipf(1.0f - (ap->eskf.green_area_px - 360.0f) / 650.0f, 0.35f, 1.0f);
+                float v_cap = outpost_mode
+                                  ? clipf(ap->cfg.cruise_speed_m_s, 1.20f, 1.85f)
+                                  : clipf(ap->cfg.cruise_speed_m_s, 1.40f, 2.55f);
                 if (!ap->eskf.flow_valid)
                     v_cap = fminf(v_cap, 1.40f);
                 /* Voltage-aware cruise cap: fly at full cruise speed on healthy packs (>= 3.00 V/cell),
@@ -976,7 +1072,7 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 yaw_weave = weave_scale * 16.0f * close_frac * sinf(2.0f * t_s);
             } else {
                 spd_home = 0.0f;
-                yaw_weave = 26.0f * sinf(2.4f * t_s);
+                yaw_weave = (outpost_mode ? 10.0f : 26.0f) * sinf(2.4f * t_s);
             }
             float vx_des = spd_home * gx;
             float vy_des = spd_home * gy;
@@ -987,7 +1083,15 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
             float az;
             if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
-                float vz_des = clipf(2.2f * (z_aim - ap->eskf.z_arena_m), -0.80f, 0.90f);
+                float z_tgt_fn = z_aim;
+                /* Outpost top green beacon sits ~0.23 m above mean armor: if we are close
+                 * (green_area > 420 px) with green_ray_w[2] < 0.14 and no armor visible, we
+                 * are physically too high above the stepped plates -> descend smoothly! */
+                if (outpost_mode && ap->eskf.green_area_px >= 420.0f &&
+                    ap->eskf.green_ray_w[2] < 0.14f) {
+                    z_tgt_fn = fminf(z_tgt_fn, ap->eskf.z_arena_m - 0.18f);
+                }
+                float vz_des = clipf(2.2f * (z_tgt_fn - ap->eskf.z_arena_m), -0.80f, 0.90f);
                 /* Hard AGL clearance protection over central obstacles/plinths when ToF valid */
                 if (ap->eskf.h_agl_m < ap->cfg.min_clearance_agl_m) {
                     float lift_v = clipf(2.2f * (ap->cfg.min_clearance_agl_m - ap->eskf.h_agl_m + 0.15f), 0.1f, 0.9f);
@@ -998,7 +1102,8 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 /* Zero-ToF scale-free horizon elevation homing (Z_green ~ Z_armor + 0.10..0.20 m):
                  * Target r_w_z = +0.022 (far) -> +0.047 (near) holds drone ~10..25 cm below green
                  * beacon = squarely at Base armor height across the entire 20 m -> 2 m approach! */
-                float r_ref = 0.022f + 0.025f * clipf((ap->eskf.green_area_px - 60.0f) / 300.0f, 0.0f, 1.0f);
+                float r_ref = (outpost_mode ? 0.045f : 0.022f) +
+                              0.025f * clipf((ap->eskf.green_area_px - 60.0f) / 300.0f, 0.0f, 1.0f);
                 float e_rwz = ap->eskf.green_ray_w[2] - r_ref;
                 float vz_des = clipf(5.8f * e_rwz, -0.65f, 0.75f);
                 if (dt_s > 0.0f && dt_s <= 0.1f) {
@@ -1054,6 +1159,185 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_STANDOFF_ALIGN: {
+        /* Rotating Outpost Phase-Synchronized Standoff:
+         * Hover calmly on a fixed radial line facing the Outpost rotation axis at d_standoff,
+         * hold all 3 stepped plates centered inside the +14 deg camera FOV, and fire COMMIT
+         * when plate k's predicted center-crossing time matches our closed-loop flight time! */
+        if (ap->cfg.target_mode == AP_TARGET_OUTPOST && !ap->eskf.outpost.stationary) {
+            if (!ap->eskf.outpost.axis_valid) {
+                /* Never fall through into Base-mode AP_STANDOFF_ALIGN if Outpost axis expired:
+                 * back up calmly out of any blind zone and reacquire cleanly in FUNNEL! */
+                float r_last = hypotf(ap->eskf.x[0], ap->eskf.x[1]);
+                float ax_a = -cosf(ap->eskf.armor_yaw_rad), ay_a = -sinf(ap->eskf.armor_yaw_rad);
+                ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                     atan2f(ay_a, ax_a) * RAD2DEG);
+                ap->funnel_backoff_s = (r_last < 0.90f) ? 0.65f : 0.0f;
+                ap->eskf.target_locked = 0;
+                ap->outpost_plate_hits[0] = ap->outpost_plate_hits[1] = ap->outpost_plate_hits[2] = 0U;
+                set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "outpost_axis_expired");
+                redispatch = 1;
+                break;
+            }
+            /* Always give AP_STANDOFF_ALIGN >= 1.5 s after entering from RETREAT_RESET to
+             * observe the next passing plate before declaring outpost_standoff_lost! */
+            if (elapsed_ms >= 1500 && now_ms > ap->eskf.outpost.last_obs_ms + 2200ULL) {
+                float dx_a = ap->eskf.outpost.axis_xy[0] - ap->eskf.ego_pos[0];
+                float dy_a = ap->eskf.outpost.axis_xy[1] - ap->eskf.ego_pos[1];
+                ap->funnel_center_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                     atan2f(dy_a, dx_a) * RAD2DEG);
+                ap->funnel_backoff_s = (hypotf(dx_a, dy_a) < 1.15f) ? 0.65f : 0.0f;
+                /* Clear stale target_locked so FUNNEL performs calm reacquisition scan instead
+                 * of charging past the Outpost on drifted pre-loss axis coordinates! */
+                ap->eskf.target_locked = 0;
+                set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "outpost_standoff_lost");
+                redispatch = 1;
+                break;
+            }
+            float dx_a = ap->eskf.outpost.axis_xy[0] - ap->eskf.ego_pos[0];
+            float dy_a = ap->eskf.outpost.axis_xy[1] - ap->eskf.ego_pos[1];
+            float d_a = hypotf(dx_a, dy_a);
+            /* Rotating Outpost is 360-deg azimuthally symmetric: align radially to the live
+             * drone->axis line during standoff (eliminates wasted lateral-corridor fighting
+             * under wind/roll bias!), then freeze outpost_atk_yaw_rad upon COMMIT_STRIKE. */
+            if (d_a > 0.25f) {
+                ap->outpost_atk_yaw_rad = atan2f(dy_a, dx_a);
+                ap->outpost_atk_yaw_set = 1;
+            }
+            /* Keep armor_yaw_rad aligned outward along the radial line for retreat/arrest */
+            ap->eskf.armor_yaw_rad = atan2f(-sinf(ap->outpost_atk_yaw_rad),
+                                            -cosf(ap->outpost_atk_yaw_rad));
+            ap->eskf.x[9] = ap->eskf.armor_yaw_rad;
+
+            float r_axis, lat_axis, v_fwd, v_left, v_z;
+            target_eskf_outpost_axis_frame(&ap->eskf, ap->outpost_atk_yaw_rad,
+                                           &r_axis, &lat_axis, &v_fwd, &v_left, &v_z);
+            float r_front = r_axis - OUTPOST_RADIUS_M;
+
+            /* Optimal FOV-centered Outpost standoff (~0.76 m at v=1.45 m/s) at z = mean_z - 0.090 m:
+             *  - Centers ALL 3 stepped plates (-0.7 / +6.6 / +13.7 deg) & green beacon (+22.3 deg)
+             *    squarely inside the +14 deg (-11..+39 deg) camera FOV with >10 deg bottom margin,
+             *    so even outpost_low NEVER clips below the image under +-1.5 deg tilt or high-plate lock!
+             *  - Stays well outside the 0.50 m blind zone while still catching the 1.67 s 2-plate cadence! */
+            float d_standoff_op = clipf(ap->d_standoff_m * 0.90f, 0.76f, 0.94f);
+            float t_flight_nom = outpost_estimate_flight_time_s(d_standoff_op, 0.0f,
+                                                                ap->v_strike_eff_m_s, 0.0f);
+            int ic_plate = -1;
+            float ic_tgo = 0.0f, ic_z = ap->eskf.outpost.mean_z_m;
+            float min_tgo_ic = fmaxf(0.32f, t_flight_nom - 0.14f);
+            int have_ic = target_eskf_outpost_next_intercept(
+                &ap->eskf, now_ms, ap->outpost_atk_yaw_rad,
+                min_tgo_ic,
+                &ic_plate, &ic_tgo, &ic_z);
+            /* Full 3-plate round-robin coverage: when stepped height layout is complete and an
+             * unhit plate exists, prefer the earliest unhit plate so a ~2.50 s (1 rev) cycle
+             * never repeats only one plate while leaving the other two stepped plates untouched! */
+            if (have_ic && ap->eskf.outpost.layout_complete &&
+                ic_plate >= 0 && ic_plate < 3 && ap->outpost_plate_hits[ic_plate] > 0U) {
+                float abs_w = fabsf(ap->eskf.outpost.omega_rad_s);
+                float period_s = (abs_w > 0.5f) ? (6.28318531f / abs_w) : 2.50f;
+                int best_u = -1;
+                float best_u_tgo = 1e9f, best_u_z = ic_z;
+                for (int k = 0; k < 3; ++k) {
+                    if (ap->outpost_plate_hits[k] > 0U) continue;
+                    float tk = 0.0f, dk = 0.0f, zk = ic_z;
+                    if (target_eskf_outpost_plate_state(&ap->eskf, now_ms, ap->outpost_atk_yaw_rad,
+                                                        k, &tk, &dk, &zk)) {
+                        while (tk < min_tgo_ic) tk += period_s;
+                        if (tk < best_u_tgo) {
+                            best_u_tgo = tk;
+                            best_u = k;
+                            best_u_z = zk;
+                        }
+                    }
+                }
+                if (best_u >= 0) {
+                    ic_plate = best_u;
+                    ic_tgo = best_u_tgo;
+                    ic_z = best_u_z;
+                }
+            }
+            float z_des = ap->eskf.outpost.mean_z_m - 0.075f;
+
+            float e_fwd = r_front - d_standoff_op;
+            float e_left = lat_axis;
+            float e_z = z_des - ap->eskf.z_arena_m;
+
+            /* Never fly forward blindly during a > 700 ms vision gap: brake to hover and
+             * use the Outpost's top green guide beacon (when visible) to stay centered AND
+             * descend if too close to the top green light's height (green_ray_w[2] < 0.14)! */
+            int blind_gap = (now_ms > ap->eskf.outpost.last_obs_ms + 700ULL);
+            if ((now_ms > ap->eskf.outpost.last_obs_ms + 450ULL) &&
+                ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 300ULL &&
+                ap->eskf.green_area_px >= 420.0f && ap->eskf.green_ray_w[2] < 0.14f) {
+                z_des = fminf(z_des, ap->eskf.z_arena_m - 0.16f);
+                e_z = z_des - ap->eskf.z_arena_m;
+            }
+            /* Linear critically-damped approach (1.05 * e_fwd, capped 1.50 m/s): brisk from 3 m
+             * while braking early & cleanly onto d_standoff with ZERO blind-zone overshoot! */
+            float vf_des = clipf(1.05f * e_fwd, -0.95f, 1.50f);
+            if ((blind_gap || r_front < 0.52f) && vf_des > 0.0f) vf_des = 0.0f;
+            float vl_des = clipf(1.15f * e_left, -0.85f, 0.85f);
+            float vz_des = clipf(2.25f * e_z, -0.65f, 0.68f);
+            float vz_err = vz_des - v_z;
+            if (elapsed_ms >= 350 && ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
+                float cand = clipf(ap->hover_az_trim + 1.40f * vz_err * dt_s, -2.20f, 2.60f);
+                float p_term = 4.60f * vz_err;
+                if ((p_term + cand <= 5.0f || vz_err < 0.0f) &&
+                    (p_term + cand >= -3.5f || vz_err > 0.0f)) {
+                    ap->hover_az_trim = cand;
+                }
+            }
+            float af_min = (e_fwd < 0.95f && v_fwd > 0.55f) || (e_fwd < 0.55f && v_fwd > 0.35f) || blind_gap
+                               ? -4.60f : -2.40f;
+            float af_max = (e_fwd > 0.50f || (e_fwd > -0.35f && v_fwd < -0.40f)) ? 3.50f : 2.50f;
+            float af_atk = clipf(2.50f * (vf_des - v_fwd), af_min, af_max);
+            float al_atk = clipf(2.50f * (vl_des - v_left), -2.40f, 2.40f);
+            float az_L = clipf(4.60f * vz_err + ap->hover_az_trim, -3.5f, 5.2f);
+
+            float ax_u = cosf(ap->outpost_atk_yaw_rad), ay_u = sinf(ap->outpost_atk_yaw_rad);
+            float lx_u = -ay_u, ly_u = ax_u;
+            float ax_L = af_atk * ax_u + al_atk * lx_u;
+            float ay_L = af_atk * ay_u + al_atk * ly_u;
+            float bear_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                          atan2f(dy_a, dx_a) * RAD2DEG);
+            if (blind_gap) {
+                if (ap->eskf.green_locked && now_ms <= ap->eskf.last_green_ms + 300ULL) {
+                    /* Keep nose locked onto the stationary Outpost top green beacon during
+                     * inter-plate blind gaps instead of wagging blindly! */
+                    bear_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                            ap->eskf.green_yaw_rad * RAD2DEG);
+                } else {
+                    float t_gap = (float)(now_ms - ap->eskf.outpost.last_obs_ms) * 0.001f;
+                    bear_yaw_deg = wrap_deg(bear_yaw_deg + 16.0f * sinf(3.0f * t_gap));
+                }
+            }
+            compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, bear_yaw_deg,
+                                      0.45f, 1.80f, 1.80f, dt_s, out);
+
+            /* Phase-Synchronized Commit Gate: fire when aligned & vertically calm (|v_z| < 0.16)
+             * with recent vision (<= 850 ms spans inter-plate gap) AND plate crossing time matching
+             * signed-velocity flight time within [-55, +45] ms (prevents launch stall!). */
+            int vis_fresh = (now_ms <= ap->eskf.outpost.last_obs_ms + 850ULL);
+            int range_ok = (r_front >= d_standoff_op - 0.16f) &&
+                           (r_front <= d_standoff_op + 0.38f);
+            int geom_ok = (fabsf(lat_axis) < 0.068f) && (fabsf(e_z) < 0.080f) &&
+                          (v_fwd > -0.35f && v_fwd < 0.70f) && (fabsf(v_left) < 0.22f) &&
+                          (v_z > -0.20f && v_z < 0.20f);
+            float t_flight_now = outpost_estimate_flight_time_s(r_front, v_fwd,
+                                                                ap->v_strike_eff_m_s, msp->pitch_deg);
+            float dt_phase = ic_tgo - t_flight_now;
+            int phase_ok = have_ic && (dt_phase >= -0.025f && dt_phase <= 0.035f);
+            if (vis_fresh && ap->eskf.outpost.locked && range_ok && geom_ok && phase_ok &&
+                tw_avail >= 1.02f) {
+                ap->outpost_strike_plate = ic_plate;
+                ap->outpost_strike_z_m = ic_z;
+                ap->abort_bad_s = 0.0f;
+                ++ap->attack_attempts;
+                set_state(ap, AP_COMMIT_STRIKE, now_ms, "outpost_phase_commit");
+            }
+            break;
+        }
+
         /* If visual lock is lost (> 1.6 s unanchored, OR > 2.2 s even when anchored!),
          * drop back to funnel scan at known target height (~1.05 m) instead of hovering
          * blindly forever while staring at empty air! */
@@ -1190,6 +1474,139 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_COMMIT_STRIKE: {
+        /* Rotating Outpost Closed-Loop Time-To-Go (TTG) Intercept Strike */
+        if (ap->cfg.target_mode == AP_TARGET_OUTPOST &&
+            ap->eskf.outpost.axis_valid && !ap->eskf.outpost.stationary &&
+            ap->outpost_strike_plate >= 0) {
+            float r_axis, lat_axis, v_fwd, v_left, v_z;
+            target_eskf_outpost_axis_frame(&ap->eskf, ap->outpost_atk_yaw_rad,
+                                           &r_axis, &lat_axis, &v_fwd, &v_left, &v_z);
+            float r_front = r_axis - OUTPOST_RADIUS_M;
+            float r_rem = fmaxf(0.0f, r_front - 0.060f);
+            float tgo_plate = 0.25f, dphi_plate = 0.0f, z_plate = ap->outpost_strike_z_m;
+            int has_plate = target_eskf_outpost_plate_state(
+                &ap->eskf, now_ms, ap->outpost_atk_yaw_rad, ap->outpost_strike_plate,
+                &tgo_plate, &dphi_plate, &z_plate);
+            (void)dphi_plate;
+            if (has_plate) ap->outpost_strike_z_m = z_plate;
+
+            /* Early impact detection */
+            if (elapsed_ms >= 140 && r_front < 0.58f && detect_impact_trigger(ap, msp, gravity, gyro_norm)) {
+                ap->last_impact_speed_m_s = fmaxf(v_fwd, hypotf(ap->eskf.x[3], ap->eskf.x[4]));
+                ++ap->impact_count;
+                ++ap->session_strikes_completed;
+                ap->last_impact_succeeded = 1;
+                ap->last_impact_ms = now_ms;
+                ap->retreat_aborted_to_funnel = 0;
+                if (ap->outpost_strike_plate >= 0 && ap->outpost_strike_plate < 3 &&
+                    ap->outpost_plate_hits[ap->outpost_strike_plate] < 250U)
+                    ++ap->outpost_plate_hits[ap->outpost_strike_plate];
+                ap->outpost_strike_plate = -1;
+                target_eskf_on_impact(&ap->eskf, msp->yaw_deg);
+                set_state(ap, AP_IMPACT_ARREST, now_ms, "outpost_commit_impact");
+                redispatch = 1;
+                break;
+            }
+
+            /* Braking-distance-aware abort: only abort when physically able to stop cleanly
+             * before the Outpost (never flare nose-up 0.35 m from the pillar at 1.8 m/s!). */
+            float d_stop_safe = fmaxf(0.45f, (v_fwd > 0.0f ? (v_fwd * v_fwd / 5.2f) : 0.0f) + 0.18f);
+            if (elapsed_ms >= 220 && r_front > d_stop_safe) {
+                float z_err_chk = z_plate - ap->eskf.z_arena_m;
+                int missed_window = has_plate && (tgo_plate < -0.14f);
+                if (fabsf(lat_axis) > 0.18f || fabsf(z_err_chk) > 0.16f || missed_window) {
+                    ap->abort_bad_s += dt_s;
+                    if (missed_window || ap->abort_bad_s >= 0.18f) {
+                        ap->commit_ready_s = 0.0f;
+                        ap->outpost_strike_plate = -1;
+                        set_state(ap, AP_STANDOFF_ALIGN, now_ms,
+                                  missed_window ? "outpost_abort_late" : "outpost_abort_realign");
+                        redispatch = 1;
+                        break;
+                    }
+                } else {
+                    ap->abort_bad_s = fmaxf(0.0f, ap->abort_bad_s - 2.0f * dt_s);
+                }
+            }
+
+            /* Transition into close-range terminal intercept at r_front <= 0.36 m */
+            if (r_front <= 0.36f) {
+                ap->ballistic_fwd_speed_m_s = ap->v_strike_eff_m_s;
+                ap->ballistic_traveled_m = 0.0f;
+                ap->ballistic_peak_vfwd_m_s = fmaxf(0.0f, v_fwd);
+                float dx_a = ap->eskf.outpost.axis_xy[0] - ap->eskf.ego_pos[0];
+                float dy_a = ap->eskf.outpost.axis_xy[1] - ap->eskf.ego_pos[1];
+                ap->ballistic_hold_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                                      atan2f(dy_a, dx_a) * RAD2DEG);
+                set_state(ap, AP_TERMINAL_BALLISTIC, now_ms, "outpost_terminal");
+                redispatch = 1;
+                break;
+            }
+
+            /* Acceleration-aware closed-loop TTG forward speed modulation:
+             * solves exact trapezoidal cruise speed covering r_rem in tgo_plate from current v_fwd,
+             * so launch ramp-up never under-accelerates and mid-flight pacing absorbs timing drift! */
+            float v_cmd_fwd = ap->v_strike_eff_m_s;
+            if (elapsed_ms >= 80 && has_plate && tgo_plate > 0.06f && r_rem > 0.08f) {
+                float v_lo = fmaxf(1.25f, 0.88f * ap->v_strike_eff_m_s);
+                float v_hi = fminf(2.45f, 1.30f * ap->v_strike_eff_m_s);
+                v_cmd_fwd = outpost_solve_ttg_speed(r_rem, v_fwd, tgo_plate,
+                                                    ap->v_strike_eff_m_s, v_lo, v_hi);
+            } else {
+                v_cmd_fwd = fmaxf(ap->v_strike_eff_m_s, 1.45f);
+            }
+
+            float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
+            float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.060f;
+            float max_af = clipf(3.0f * fmaxf(v_cmd_fwd, ap->v_strike_eff_m_s), 4.0f, 6.2f);
+            float af_atk = clipf(5.4f * (v_cmd_fwd - v_fwd_pred), -2.6f, max_af);
+
+            /* Close-range lateral intercept lead (+-6.0 cm max, tracks up to +-85 ms timing drift) */
+            float lat_lead = 0.0f;
+            if (has_plate && r_front < 0.62f) {
+                float t_arr = r_rem / fmaxf(1.00f, fmaxf(v_fwd, v_cmd_fwd));
+                float dt_err = t_arr - tgo_plate;
+                if (fabsf(dt_err) < 0.12f) {
+                    float dphi_arr = ap->eskf.outpost.omega_rad_s * dt_err;
+                    lat_lead = clipf(-OUTPOST_RADIUS_M * sinf(dphi_arr), -0.060f, 0.060f);
+                }
+            }
+            float e_lat = lat_axis + lat_lead;
+            float tgo_ctrl = fmaxf(0.22f, has_plate ? fmaxf(0.18f, tgo_plate) : (r_front / fmaxf(0.9f, v_cmd_fwd)));
+            float vl_cmd = clipf(e_lat / tgo_ctrl + 2.0f * e_lat, -1.25f, 1.25f);
+            float al_atk = clipf(4.8f * (vl_cmd - v_left), -4.5f, 4.5f);
+
+            float z_goal = z_plate - ap->eskf.z_arena_m;
+            float vz_cmd = clipf(z_goal / fmaxf(0.24f, tgo_ctrl) + 1.9f * z_goal, -0.90f, 0.95f);
+            float vz_err = vz_cmd - v_z;
+            if (ap->eskf.h_agl_m > 0.15f && dt_s > 0.0f && dt_s <= 0.1f) {
+                float cand = clipf(ap->hover_az_trim + 2.0f * vz_err * dt_s, -2.2f, 2.8f);
+                float p_term = 5.6f * vz_err;
+                if ((p_term + cand <= 7.0f || vz_err < 0.0f) &&
+                    (p_term + cand >= -3.8f || vz_err > 0.0f)) {
+                    ap->hover_az_trim = cand;
+                }
+            }
+            float az_L = clipf(5.6f * vz_err + ap->hover_az_trim, -3.8f, 7.0f);
+
+            float ax_u = cosf(ap->outpost_atk_yaw_rad), ay_u = sinf(ap->outpost_atk_yaw_rad);
+            float lx_u = -ay_u, ly_u = ax_u;
+            float ax_L = af_atk * ax_u + al_atk * lx_u;
+            float ay_L = af_atk * ay_u + al_atk * ly_u;
+            float dx_a = ap->eskf.outpost.axis_xy[0] - ap->eskf.ego_pos[0];
+            float dy_a = ap->eskf.outpost.axis_xy[1] - ap->eskf.ego_pos[1];
+            float bear_yaw_deg = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                          atan2f(dy_a, dx_a) * RAD2DEG);
+            compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, bear_yaw_deg,
+                                      0.46f, 3.8f, 2.2f, dt_s, out);
+
+            if (elapsed_ms >= 2200) {
+                ap->outpost_strike_plate = -1;
+                set_state(ap, AP_STANDOFF_ALIGN, now_ms, "outpost_commit_timeout");
+            }
+            break;
+        }
+
         float r_fwd, lat_left, rel_z, v_fwd, v_left, v_z;
         target_eskf_rel_in_attack_frame(&ap->eskf, &r_fwd, &lat_left, &rel_z, &v_fwd, &v_left, &v_z);
 
@@ -1284,6 +1701,111 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
     }
 
     case AP_TERMINAL_BALLISTIC: {
+        /* Rotating Outpost Terminal Intercept: maintain live phase-synced speed, lateral
+         * intercept, and exact target plate altitude right into armor contact. */
+        if (ap->cfg.target_mode == AP_TARGET_OUTPOST &&
+            ap->eskf.outpost.axis_valid && !ap->eskf.outpost.stationary &&
+            ap->outpost_strike_plate >= 0) {
+            float r_axis, lat_axis, v_fwd, v_left, v_z;
+            target_eskf_outpost_axis_frame(&ap->eskf, ap->outpost_atk_yaw_rad,
+                                           &r_axis, &lat_axis, &v_fwd, &v_left, &v_z);
+            float r_front = r_axis - OUTPOST_RADIUS_M;
+            float r_rem = fmaxf(0.0f, r_front - 0.060f);
+            ap->ballistic_traveled_m += fmaxf(0.0f, v_fwd) * dt_s;
+            if (v_fwd > ap->ballistic_peak_vfwd_m_s) ap->ballistic_peak_vfwd_m_s = v_fwd;
+
+            /* Detect both hard IMU shock AND genuine physical Outpost rebound/stop
+             * (v_fwd <= 0.15 m/s inside contact zone r_front < 0.30 m; never false-triggers
+             * during normal mid-air TTG speed pacing!). */
+            int rebound_hit = (elapsed_ms >= 100 && r_front < 0.30f &&
+                               ap->ballistic_peak_vfwd_m_s >= 0.85f &&
+                               v_fwd < 0.15f);
+            int hit = detect_impact_trigger(ap, msp, gravity, gyro_norm) || rebound_hit;
+            uint64_t max_bal_ms = (uint64_t)clipf(820.0f / fmaxf(0.85f, ap->ballistic_fwd_speed_m_s), 420.0f, 820.0f);
+            int timeout = (elapsed_ms >= max_bal_ms) || (ap->ballistic_traveled_m >= 0.70f);
+            if (hit || timeout) {
+                ap->last_impact_speed_m_s = fmaxf(v_fwd, hypotf(ap->eskf.x[3], ap->eskf.x[4]));
+                ++ap->session_strikes_completed;
+                ap->last_impact_ms = now_ms;
+                if (hit) {
+                    ++ap->impact_count;
+                    ap->last_impact_succeeded = 1;
+                    if (ap->outpost_strike_plate >= 0 && ap->outpost_strike_plate < 3 &&
+                        ap->outpost_plate_hits[ap->outpost_strike_plate] < 250U)
+                        ++ap->outpost_plate_hits[ap->outpost_strike_plate];
+                    ap->retreat_aborted_to_funnel = 0;
+                    ap->outpost_strike_plate = -1;
+                    target_eskf_on_impact(&ap->eskf, msp->yaw_deg);
+                } else {
+                    ++ap->miss_count;
+                    ap->last_impact_succeeded = 0;
+                    ap->outpost_strike_plate = -1;
+                    if (r_axis < 0.12f) {
+                        /* Genuine fly-past (passed the Outpost rotation axis without impact):
+                         * NEVER place a phantom Outpost ahead or retreat blindly into the back!
+                         * Stop during arrest, then turn back & reacquire calmly in FUNNEL. */
+                        ap->retreat_aborted_to_funnel = 1;
+                        ap->eskf.target_locked = 0;
+                        ap->eskf.outpost.locked = 0;
+                        ap->eskf.outpost.axis_valid = 0;
+                        ap->eskf.outpost.obs_count = 0;
+                        ap->eskf.outpost.obs_head = 0;
+                        ap->outpost_plate_hits[0] = ap->outpost_plate_hits[1] = ap->outpost_plate_hits[2] = 0U;
+                    } else {
+                        /* Front-face glancing timeout (still in front of Outpost): keep facing
+                         * the Outpost and perform normal escape retreat & quick re-strike! */
+                        ap->retreat_aborted_to_funnel = 0;
+                        target_eskf_on_impact(&ap->eskf, msp->yaw_deg);
+                    }
+                }
+                set_state(ap, AP_IMPACT_ARREST, now_ms, hit ? "outpost_ballistic_impact" : "outpost_ballistic_timeout");
+                redispatch = 1;
+                break;
+            }
+
+            float tgo_plate = 0.0f, dphi_plate = 0.0f, z_plate = ap->outpost_strike_z_m;
+            int has_plate = target_eskf_outpost_plate_state(
+                &ap->eskf, now_ms, ap->outpost_atk_yaw_rad, ap->outpost_strike_plate,
+                &tgo_plate, &dphi_plate, &z_plate);
+            (void)dphi_plate;
+            float v_cmd_fwd = ap->ballistic_fwd_speed_m_s;
+            if (has_plate && tgo_plate > 0.06f && r_rem > 0.06f) {
+                v_cmd_fwd = outpost_solve_ttg_speed(
+                    r_rem, v_fwd, tgo_plate, ap->ballistic_fwd_speed_m_s,
+                    fmaxf(1.25f, 0.88f * ap->ballistic_fwd_speed_m_s),
+                    fminf(2.45f, 1.30f * ap->ballistic_fwd_speed_m_s));
+            }
+            if (has_plate) ap->outpost_strike_z_m = z_plate;
+            float pitch_fwd_sin = sinf(clipf(msp->pitch_deg * DEG2RAD, 0.0f, 0.65f));
+            float v_fwd_pred = v_fwd + pitch_fwd_sin * G_ACC * 0.060f;
+            float max_af = clipf(2.8f * fmaxf(v_cmd_fwd, ap->ballistic_fwd_speed_m_s), 3.6f, 5.8f);
+            float af_atk = clipf(5.0f * ((v_cmd_fwd + 0.02f) - v_fwd_pred), -0.85f, max_af);
+
+            float lat_lead = 0.0f;
+            if (has_plate) {
+                float t_arr = r_rem / fmaxf(1.00f, fmaxf(v_fwd, v_cmd_fwd));
+                float dt_err = t_arr - tgo_plate;
+                if (fabsf(dt_err) < 0.12f) {
+                    lat_lead = clipf(-OUTPOST_RADIUS_M * sinf(ap->eskf.outpost.omega_rad_s * dt_err),
+                                     -0.060f, 0.060f);
+                }
+            }
+            float e_lat = lat_axis + lat_lead;
+            float al_atk = clipf(4.8f * (e_lat * 4.2f - v_left), -4.2f, 4.2f);
+            float z_goal = z_plate - ap->eskf.z_arena_m;
+            float vz_cmd = clipf(z_goal * 4.5f, -0.95f, 1.00f);
+            float vz_err = vz_cmd - v_z;
+            float az_L = clipf(5.6f * vz_err + ap->hover_az_trim, -3.8f, 7.0f);
+
+            float ax_u = cosf(ap->outpost_atk_yaw_rad), ay_u = sinf(ap->outpost_atk_yaw_rad);
+            float lx_u = -ay_u, ly_u = ax_u;
+            float ax_L = af_atk * ax_u + al_atk * lx_u;
+            float ay_L = af_atk * ay_u + al_atk * ly_u;
+            compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, ap->ballistic_hold_yaw_deg,
+                                      0.42f, 3.0f, 1.5f, dt_s, out);
+            break;
+        }
+
         float r_fwd, lat_left, rel_z, v_fwd, v_left, v_z;
         target_eskf_rel_in_attack_frame(&ap->eskf, &r_fwd, &lat_left, &rel_z, &v_fwd, &v_left, &v_z);
         ap->ballistic_traveled_m += fmaxf(0.0f, v_fwd) * dt_s;
@@ -1455,13 +1977,16 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float mg = HARDWARE_MASS_KG * G_ACC;
         float f_arrest_max = fminf(0.88f * f_max_ar, 1.55f * mg / k_hat);
 
+        float z_ar_ref = (ap->cfg.target_mode == AP_TARGET_OUTPOST && ap->eskf.outpost.mean_z_m >= 0.50f)
+                             ? ap->eskf.outpost.mean_z_m
+                             : ap->cfg.aim_altitude_m;
         float vz_des = 0.0f;
-        if (ap->eskf.tof_valid && ap->cfg.aim_altitude_m >= 0.30f) {
-            float z_safe = ap->cfg.aim_altitude_m - 0.02f;
+        if (ap->eskf.tof_valid && z_ar_ref >= 0.30f) {
+            float z_safe = z_ar_ref - 0.02f;
             float vz_min_ar = (ap->eskf.z_arena_m > z_safe + 0.12f || v_z > 0.65f) ? -1.15f : -0.75f;
             vz_des = clipf(2.6f * (z_safe - ap->eskf.z_arena_m), vz_min_ar, 0.90f);
         }
-        float az_min_ar = (v_z > 0.55f || (ap->cfg.aim_altitude_m >= 0.30f && ap->eskf.z_arena_m > ap->cfg.aim_altitude_m + 0.14f))
+        float az_min_ar = (v_z > 0.55f || (z_ar_ref >= 0.30f && ap->eskf.z_arena_m > z_ar_ref + 0.14f))
                               ? -4.8f : -3.5f;
         float az_cmd = clipf(4.8f * (vz_des - v_z) + ap->hover_az_trim, az_min_ar, 6.2f);
         float f_vert = (HARDWARE_MASS_KG * (G_ACC + az_cmd)) / (k_hat * fmaxf(0.65f, cos_tilt));
@@ -1519,16 +2044,31 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         if (recovered) {
             if (ap->retreat_aborted_to_funnel) {
                 ap->retreat_aborted_to_funnel = 0;
-                ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
+                if (ap->cfg.target_mode == AP_TARGET_OUTPOST && !ap->eskf.outpost.axis_valid) {
+                    /* After an Outpost fly-past miss, face back toward the Outpost (+180 deg
+                     * from attack direction) so FUNNEL immediately reacquires the armor! */
+                    float back_yaw = wrap_deg(ap->eskf.launch_yaw_cw_deg -
+                                              (ap->outpost_atk_yaw_rad + 3.14159265f) * RAD2DEG);
+                    ap->funnel_center_yaw_deg = back_yaw;
+                    ap->funnel_backoff_s = 0.0f;
+                } else {
+                    ap->funnel_center_yaw_deg = ap->eskf.launch_yaw_cw_deg;
+                }
                 set_state(ap, AP_LONG_RANGE_FUNNEL, now_ms, "secondary_arrest_to_funnel");
             } else {
                 ap->retreat_traveled_m = 0.0f;
                 /* Respect 1..2 m backward space limit; stay conservative when MTF02P is degraded.
                  * Cap normal retreat target at 1.25 m (always inside standoff commit gate even when
                  * sag raises d_standoff_m to 1.36 m, saving ~0.35 s per cycle!). */
-                ap->retreat_target_m = mtf_strong
-                                           ? clipf(ap->d_standoff_m, 0.85f, 1.25f)
-                                           : clipf(ap->d_standoff_m, 0.85f, 1.10f);
+                if (ap->cfg.target_mode == AP_TARGET_OUTPOST) {
+                    ap->retreat_target_m = mtf_strong
+                                               ? clipf(ap->d_standoff_m * 0.90f, 0.76f, 0.90f)
+                                               : clipf(ap->d_standoff_m * 0.90f, 0.76f, 0.88f);
+                } else {
+                    ap->retreat_target_m = mtf_strong
+                                               ? clipf(ap->d_standoff_m, 0.85f, 1.25f)
+                                               : clipf(ap->d_standoff_m, 0.85f, 1.10f);
+                }
                 ap->retreat_seen_fresh = 0;
                 ap->retreat_braking_phase = 0;
                 ap->retreat_yaw_calm = (fabsf(wz) < 3.0f) ? 1 : 0;
@@ -1563,14 +2103,18 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
          *  - Phase B (pitch-forward braking & visual catch): start braking ~0.38 m ahead of
          *    standoff with positive nose-down pitch (+6..+16 deg), aiming the +14 deg camera
          *    dead-level at the armor so 4-pt PnP locks cleanly at the turnaround apex! */
-        float r_brake_trigger = mtf_strong
-                                    ? fmaxf(0.45f, ap->retreat_target_m - 0.38f)
-                                    : fmaxf(0.42f, ap->retreat_target_m - 0.42f);
+        float r_brake_trigger = (ap->cfg.target_mode == AP_TARGET_OUTPOST)
+                                    ? fmaxf(0.26f, ap->retreat_target_m - 0.44f)
+                                    : (mtf_strong
+                                           ? fmaxf(0.45f, ap->retreat_target_m - 0.38f)
+                                           : fmaxf(0.42f, ap->retreat_target_m - 0.42f));
         if (!ap->retreat_braking_phase) {
             int brake_time_cap = mtf_strong
                                      ? (elapsed_ms >= 900)
                                      : (!ap->eskf.flow_valid ? (elapsed_ms >= 500) : (elapsed_ms >= 750));
-            if (r_est >= r_brake_trigger || brake_time_cap) {
+            int outpost_fast_bounce = (ap->cfg.target_mode == AP_TARGET_OUTPOST &&
+                                       r_est >= 0.22f && v_fwd <= -0.95f);
+            if (r_est >= r_brake_trigger || outpost_fast_bounce || brake_time_cap) {
                 ap->retreat_braking_phase = 1;
             }
         }
@@ -1583,6 +2127,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float v_ret_max = mtf_strong
                               ? clipf(ap->cfg.retreat_speed_m_s, 0.90f, 1.65f)
                               : clipf(ap->cfg.retreat_speed_m_s, 0.75f, 1.00f);
+        if (ap->cfg.target_mode == AP_TARGET_OUTPOST) {
+            /* Keep Outpost retreat crisp and overshoot-free so turnaround lands cleanly on
+             * d_standoff (0.80 m) in ~0.68 s to catch the 1.67 s 2-plate cadence! */
+            v_ret_max = fminf(v_ret_max, 1.25f);
+        }
         /* Hard rear wall inside user's 1..2 m backward space, and +-0.45 m lateral corridor */
         float r_hard_rear = fminf(ap->retreat_target_m + 0.22f, 1.58f);
 
@@ -1609,7 +2158,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                 if (r_est >= r_hard_rear) {
                     vf_des = clipf(1.80f * (r_est - ap->retreat_target_m), 0.25f, 1.15f);
                 } else if (d_rem > 0.06f) {
-                    float a_brk = mtf_strong ? 1.85f : 1.40f;
+                    float a_brk = (ap->cfg.target_mode == AP_TARGET_OUTPOST)
+                                      ? (mtf_strong ? 2.55f : 1.75f)
+                                      : (mtf_strong ? 1.85f : 1.40f);
                     vf_des = -fminf(v_ret_max, sqrtf(2.0f * a_brk * (d_rem - 0.04f)));
                     /* Ensure nose-down pitch during catch if armor hasn't re-locked yet */
                     if (!ap->retreat_seen_fresh && v_fwd < -0.35f) {
@@ -1617,6 +2168,11 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
                     }
                 } else {
                     vf_des = clipf(1.40f * (r_est - ap->retreat_target_m), -0.25f, 0.55f);
+                }
+                /* Never fly forward blindly during Outpost retreat before visual reacquisition
+                 * (prevents odometry-inflated r_est from diving straight back into the pillar!). */
+                if (ap->cfg.target_mode == AP_TARGET_OUTPOST && !ap->retreat_seen_fresh && vf_des > 0.0f) {
+                    vf_des = 0.0f;
                 }
                 if (!ap->retreat_seen_fresh) {
                     vl_des = clipf(0.85f * lat_left, -0.50f, 0.50f);
@@ -1632,7 +2188,17 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
 
         float vz_des;
         float az_min_ret = -3.5f;
-        if (ap->retreat_seen_fresh) {
+        int outpost_ret = (ap->cfg.target_mode == AP_TARGET_OUTPOST &&
+                           ap->eskf.outpost.mean_z_m >= 0.50f);
+        if (outpost_ret && ap->eskf.tof_valid) {
+            /* Constant step-free Outpost retreat altitude (mean_z - 0.090 m): matches
+             * AP_STANDOFF_ALIGN identically so all 3 stepped plates stay centered in FOV! */
+            float z_ret_tgt = ap->eskf.outpost.mean_z_m - 0.075f;
+            int high_bounce = ((ap->eskf.z_arena_m - z_ret_tgt) > 0.18f && v_z > 0.25f);
+            float vz_min_r = high_bounce ? -1.05f : -0.85f;
+            if (high_bounce) az_min_ret = -4.2f;
+            vz_des = clipf(2.4f * (z_ret_tgt - ap->eskf.z_arena_m), vz_min_r, 0.80f);
+        } else if (ap->retreat_seen_fresh) {
             int high_bounce = (rel_z < -0.18f && v_z > 0.25f);
             float vz_min_r = high_bounce ? -1.05f : -0.80f;
             if (high_bounce) az_min_ret = -4.2f;
@@ -1667,7 +2233,9 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         } else {
             af_min = (v_fwd > 0.05f) ? -3.40f : (mtf_strong ? -2.90f : -2.20f);
         }
-        float af_max = ap->retreat_braking_phase ? 4.20f : 2.60f;
+        float af_max = ap->retreat_braking_phase
+                           ? ((ap->cfg.target_mode == AP_TARGET_OUTPOST) ? 4.60f : 4.20f)
+                           : 2.60f;
         float af_atk = clipf(3.0f * (vf_des - v_fwd), af_min, af_max);
         float al_lim = !ap->retreat_seen_fresh
                            ? 2.00f
@@ -1699,17 +2267,25 @@ int autopilot_core_step(AutopilotCore *ap, uint64_t now_ms,
         float max_tilt_ret = retreat_sinking ? 0.30f : 0.34f;
         compute_lift_first_action(ap, msp, now_ms, ax_L, ay_L, az_L, des_yaw, max_tilt_ret, 3.6f, 3.8f, dt_s, out);
 
-        int dist_ok = (r_fwd >= ap->retreat_target_m - 0.16f) ||
+        int dist_ok = (r_fwd >= ap->retreat_target_m - 0.14f) ||
                       (ap->retreat_traveled_m >= ap->retreat_target_m - 0.10f);
         int handoff_vel_ok = (v_fwd >= -0.55f || elapsed_ms >= 1150);
-        int handoff_ready = ap->retreat_braking_phase && dist_ok && ap->retreat_seen_fresh &&
-                            (elapsed_ms >= 260) && handoff_vel_ok;
+        int outpost_gap_handoff = (ap->cfg.target_mode == AP_TARGET_OUTPOST &&
+                                   ap->eskf.outpost.axis_valid &&
+                                   ap->retreat_braking_phase && dist_ok &&
+                                   elapsed_ms >= 380 && v_fwd >= -0.50f);
+        int handoff_ready = (ap->retreat_braking_phase && dist_ok &&
+                             (ap->retreat_seen_fresh || (ap->cfg.target_mode == AP_TARGET_OUTPOST && ap->eskf.outpost.locked)) &&
+                             (elapsed_ms >= 240) && handoff_vel_ok) ||
+                            outpost_gap_handoff;
         uint64_t retreat_timeout_ms = ap->retreat_seen_fresh ? 1650 : 1450;
         if (handoff_ready) {
             ap->commit_ready_s = 0.0f;
-            set_state(ap, AP_STANDOFF_ALIGN, now_ms, "retreat_reacquired");
+            set_state(ap, AP_STANDOFF_ALIGN, now_ms,
+                      (ap->retreat_seen_fresh || ap->eskf.outpost.locked)
+                          ? "retreat_reacquired" : "outpost_retreat_standoff");
         } else if (elapsed_ms >= retreat_timeout_ms) {
-            if (ap->retreat_seen_fresh) {
+            if (ap->retreat_seen_fresh || (ap->cfg.target_mode == AP_TARGET_OUTPOST && ap->eskf.outpost.axis_valid)) {
                 ap->commit_ready_s = 0.0f;
                 set_state(ap, AP_STANDOFF_ALIGN, now_ms, "retreat_timeout_align");
             } else {

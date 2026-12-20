@@ -202,6 +202,11 @@ typedef struct {
     unsigned baro_veto_count;
     float vib_fwd_floor_g;
     float vib_tot_floor_g;
+    /* Rotating Outpost tracker diagnostics */
+    int outpost_locked;
+    int outpost_omega_sign;
+    float outpost_fit_rms_m;
+    int outpost_strike_plate;
 } FullSimStepOut;
 
 static void init_sim_msp(MspClient *m)
@@ -330,6 +335,20 @@ void full_sim_ctrl_set_params(
             cfg.waypoints[i].z_arena_m = waypoints_xyzt[4 * i + 2];
             cfg.waypoints[i].tol_m = waypoints_xyzt[4 * i + 3];
         }
+    }
+    autopilot_core_update_config(&h->ap, &cfg);
+}
+
+void full_sim_ctrl_set_target_mode(void *ptr, int target_mode)
+{
+    FullSimCtrlCtx *h = (FullSimCtrlCtx *)ptr;
+    if (!h) return;
+    AutopilotConfig cfg = h->ap.cfg;
+    int next_mode = (target_mode == AP_TARGET_OUTPOST) ? AP_TARGET_OUTPOST : AP_TARGET_BASE;
+    if (cfg.target_mode != next_mode) {
+        cfg.target_mode = next_mode;
+        if (!h->ap.session_active && cfg.profile != AP_PROFILE_LOCAL_FLOOR)
+            autopilot_apply_profile_defaults(&cfg, cfg.profile);
     }
     autopilot_core_update_config(&h->ap, &cfg);
 }
@@ -568,6 +587,10 @@ int full_sim_ctrl_step(
     out->baro_veto_count = h->ap.eskf.baro_veto_count;
     out->vib_fwd_floor_g = h->ap.vib_fwd_floor_g;
     out->vib_tot_floor_g = h->ap.vib_tot_floor_g;
+    out->outpost_locked = h->ap.eskf.outpost.locked;
+    out->outpost_omega_sign = h->ap.eskf.outpost.omega_sign;
+    out->outpost_fit_rms_m = h->ap.eskf.outpost.fit_rms_m;
+    out->outpost_strike_plate = h->ap.outpost_strike_plate;
 
     strncpy(out->state_name, autopilot_state_name(ap_out.state), sizeof(out->state_name) - 1);
     strncpy(out->mode_name, "autopilot", sizeof(out->mode_name) - 1);

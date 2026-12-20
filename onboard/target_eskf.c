@@ -168,6 +168,18 @@ static void eskf_vel_only_update(TargetEskf *e, int idx, float residual, float r
     }
 }
 
+static void outpost_shift_z_datum(OutpostTracker *ot, float dz)
+{
+    if (!ot || !ot->enabled || !isfinite(dz) || fabsf(dz) <= 1e-4f) return;
+    for (unsigned oi = 0; oi < ot->obs_count; ++oi)
+        ot->obs[oi].pos_w[2] += dz;
+    for (int k = 0; k < 3; ++k) {
+        if (ot->plate_z[k] > 0.10f) ot->plate_z[k] += dz;
+        if (ot->plate_z_meas[k] > 0.10f) ot->plate_z_meas[k] += dz;
+    }
+    if (ot->mean_z_m > 0.10f) ot->mean_z_m += dz;
+}
+
 static void clamp_state_bounds(TargetEskf *e)
 {
     for (int i = 0; i < 3; ++i) {
@@ -346,7 +358,7 @@ static void integrate_delayed_gyro_xyz(const MspClient *msp, const Mtf02Sample *
         float min_w[2] = {0.0f, 0.0f}, max_w[2] = {0.0f, 0.0f};
         for (unsigned i = 0; i < n; ++i) {
             double tm = msp->gyro_history[i].time_ms;
-            if (tm >= start - 15.0 && tm <= end + 20.0) {
+            if (tm >= start - 15.0 && tm <= end + 35.0) {
                 float wx_i = msp->gyro_history[i].rates[0];
                 float wy_i = msp->gyro_history[i].rates[1];
                 if (!have_span) {
@@ -518,12 +530,15 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
         for (int i = 0; i < 3; ++i)
             e->x[i] -= e->x[3 + i] * dt_s + 0.5f * a_ego[i] * dt_s * dt_s;
     }
-    /* When optical flow is actively updating, integrate ego_pos[0..1] strictly from
-     * filtered flow velocity below (immune to Betaflight AHRS drift); fall back to
-     * inertial integration only when optical flow is unavailable. */
-    if (!e->flow_vel_valid) {
-        for (int i = 0; i < 2; ++i)
-            e->ego_pos[i] += e->x[3 + i] * dt_s + 0.5f * a_ego[i] * dt_s * dt_s;
+    /* In Base cross-arena cruise, integrate ego_pos[0..1] from filtered flow velocity
+     * below; in Outpost local-precision mode (or when flow_vel is absent), integrate the
+     * zero-lag 70 Hz ESKF velocity x[3..4] (which fuses tilt accel + optical flow without
+     * 100-200 ms LPF lag or w_span-skipped ticks that previously caused 25 cm range lag!). */
+    if (!e->flow_vel_valid || e->outpost.enabled) {
+        if (armed && airborne) {
+            for (int i = 0; i < 2; ++i)
+                e->ego_pos[i] += e->x[3 + i] * dt_s + 0.5f * a_ego[i] * dt_s * dt_s;
+        }
     }
     for (int i = 0; i < 3; ++i) {
         e->x[3 + i] += a_ego[i] * dt_s;
@@ -666,6 +681,23 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
          * sensor world Z offset relative to COM is R_wb[6] * MTF02_OFFSET_X_M. */
         float raw_h = fmaxf(0.02f, (float)mtf->distance_mm * 0.001f * cos_tilt -
                                    R_wb[6] * MTF02_OFFSET_X_M);
+        /* Reject single-frame MTF02P short-range specular/prop-glint spikes while airborne
+         * and not rapidly descending (instantaneous >55 cm drop into <28 cm from >80 cm AGL
+         * in 20 ms is physically impossible; skip 1 frame so a single glitch can NEVER poison
+         * terrain_z_m, z_arena_m, or vz_m_s, while real obstacles persist on frame 2!). */
+        if (e->tof_initialized && mtf->range_received_ms > e->last_tof_ms &&
+            (mtf->range_received_ms - e->last_tof_ms) <= 80ULL &&
+            airborne && e->has_prev_raw_tof && e->vz_m_s > -0.60f &&
+            raw_h < 0.28f && e->prev_raw_tof_m > 0.80f &&
+            (raw_h - e->prev_raw_tof_m) < -0.55f) {
+            if (e->tof_glitch_streak == 0U) {
+                ++e->tof_glitch_streak;
+                e->last_tof_ms = mtf->range_received_ms;
+                raw_h = e->prev_raw_tof_m;
+            }
+        } else {
+            e->tof_glitch_streak = 0U;
+        }
         e->h_agl_m = raw_h;
         e->tof_valid = 1;
         if (!e->tof_initialized) {
@@ -748,10 +780,13 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 e->terrain_z_m = new_tz;
                 if (unabsorbed > 0.05f && new_tz <= 0.01f) {
                     /* ToF stepped off an untracked low obstacle (e.g. target plinth/stand
-                     * during post-impact recovery) back over open floor: realign z_arena_m
-                     * directly to raw_h WITHOUT injecting a phantom upward vz_m_s spike! */
+                     * or Outpost highland deck) back over open floor: realign z_arena_m
+                     * directly to raw_h WITHOUT injecting a phantom upward vz_m_s spike,
+                     * and shift Outpost vertical datum identically to stay datum-continuous! */
+                    float old_za = e->z_arena_m;
                     e->z_arena_m = fmaxf(0.02f, raw_h + new_tz);
                     e->ego_pos[2] = e->z_arena_m;
+                    outpost_shift_z_datum(&e->outpost, e->z_arena_m - old_za);
                 }
                 e->terrain_ascent_streak = 0;
                 e->terrain_ascent_accum_m = 0.0f;
@@ -762,7 +797,7 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                 e->terrain_z_m = next_tz;
                 ++e->terrain_ascent_streak;
                 ++e->terrain_step_count;
-            } else if (e->has_prev_raw_tof && descent_kinematically_ok && e->terrain_z_m > 0.02f &&
+            } else if (!e->outpost.enabled && e->has_prev_raw_tof && descent_kinematically_ok && e->terrain_z_m > 0.02f &&
                        raw_jump > slope_raw_thr_down && slope_err > slope_err_thr_down) {
                 e->terrain_z_m = clipf(e->terrain_z_m - slope_err, 0.0f, 2.20f);
                 e->terrain_ascent_streak = 0;
@@ -783,21 +818,24 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                  *  3) Reconcile with 4-pt PnP when over a real raised Base plinth. */
                 float r_anchor = e->target_anchored ? hypotf(e->x[0], e->x[1]) : 0.0f;
                 if (airborne && off_launch_pad && e->terrain_z_m > 0.0f && raw_h < 0.24f) {
+                    float old_tz_dec = e->terrain_z_m;
                     e->terrain_z_m *= 0.70f;
                     if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
-                } else if (e->terrain_z_m > 0.0f && e->target_anchored && r_anchor > 0.72f &&
-                           raw_h > 0.45f && fabsf(raw_jump) < 0.06f) {
+                    outpost_shift_z_datum(&e->outpost, e->terrain_z_m - old_tz_dec);
+                } else if (!e->outpost.enabled && e->terrain_z_m > 0.0f && e->target_anchored &&
+                           r_anchor > 0.72f && raw_h > 0.45f && fabsf(raw_jump) < 0.06f) {
                     e->terrain_z_m *= 0.85f;
                     if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
-                } else if (e->terrain_z_m > 0.0f && !e->target_locked &&
+                } else if (!e->outpost.enabled && e->terrain_z_m > 0.0f && !e->target_locked &&
                            ((off_launch_pad && fabsf(raw_jump) < 0.06f) ||
                             (e->terrain_z_m < 0.18f && raw_h > 0.35f))) {
                     e->terrain_z_m *= 0.92f;
                     if (e->terrain_z_m < 0.01f) e->terrain_z_m = 0.0f;
                 }
-                /* Only reconcile terrain_z_m from 4-pt PnP when actually over a raised plinth/skirt
-                 * (never invent fake terrain elevation over open floor or from a depth glitch!). */
-                if (e->aim_altitude_m >= 0.30f && raw_h > 0.25f &&
+                /* Only reconcile terrain_z_m from 4-pt PnP in Base mode when actually over a
+                 * raised plinth/skirt (Outpost has 3 stepped heights +-10 cm and sits on a real
+                 * elevated highland deck, so single-height Base PnP reconciliation is invalid). */
+                if (!e->outpost.enabled && e->aim_altitude_m >= 0.30f && raw_h > 0.25f &&
                     e->target_locked && e->last_vis_kind == VISION_LAMP_PAIR &&
                     e->last_vis_range_m > 0.45f && r_anchor > 0.35f &&
                     e->vis_updates >= 4 && e->vis_streak >= 3 && now_ms <= e->last_vis_ms + 250 &&
@@ -830,12 +868,17 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                  * vertical velocity bias can NEVER decouple x[2] from z_arena_m and cause slow
                  * runaway climbs! */
                 if (e->target_locked && now_ms > e->last_vis_ms + 250) {
-                    float z_anc = (e->target_world_anchor[2] >= 0.30f)
-                                      ? e->target_world_anchor[2]
-                                      : e->aim_altitude_m;
-                    if (z_anc >= 0.30f) {
-                        if (e->aim_altitude_m >= 0.30f)
+                    float z_anc;
+                    if (e->outpost.enabled && e->outpost.mean_z_m >= 0.50f) {
+                        z_anc = e->outpost.mean_z_m;
+                    } else {
+                        z_anc = (e->target_world_anchor[2] >= 0.30f)
+                                    ? e->target_world_anchor[2]
+                                    : e->aim_altitude_m;
+                        if (e->aim_altitude_m >= 0.30f && z_anc >= 0.30f)
                             z_anc = clipf(z_anc, e->aim_altitude_m - 0.25f, e->aim_altitude_m + 0.25f);
+                    }
+                    if (z_anc >= 0.30f) {
                         float rel_z_ref = z_anc - e->z_arena_m;
                         float az_pull = tof_dt / (0.28f + tof_dt);
                         e->x[2] += az_pull * (rel_z_ref - e->x[2]);
@@ -878,7 +921,10 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                           e->vis_updates >= 3 && now_ms <= e->last_vis_ms + 300;
         if (tight_armor && e->aim_altitude_m >= 0.30f) {
             /* 4-point armor PnP provides exact +-1.5 cm relative altitude with zero ToF! */
-            float z_pnp = clipf(e->aim_altitude_m - e->x[2], 0.05f, 3.60f);
+            float z_ref_pnp = (e->outpost.enabled && e->outpost.mean_z_m >= 0.50f)
+                                  ? e->outpost.mean_z_m
+                                  : e->aim_altitude_m;
+            float z_pnp = clipf(z_ref_pnp - e->x[2], 0.05f, 3.60f);
             e->z_arena_m += 0.45f * (z_pnp - e->z_arena_m);
             e->vz_m_s = e->x[5];
         } else if (e->baro_valid && e->baro_zero_valid) {
@@ -915,10 +961,12 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
         /* Off elevated launch pad (e.g. Pad 2 at 1.67 m), terrain_z_m cannot stay pinned at
          * launch pad elevation once ToF is absent, otherwise h_agl_m clamps to 0.033 m and
          * freezes hover_az_trim & k_hat learning whenever z_arena_m < z_launch_m! */
-        if (e->terrain_z_m > 0.10f &&
+        if (e->terrain_z_m > (e->outpost.enabled ? 0.65f : 0.10f) &&
             (e->z_arena_m < e->terrain_z_m - 0.05f ||
              hypotf(e->ego_pos[0], e->ego_pos[1]) > 0.85f)) {
+            float old_tz_rst = e->terrain_z_m;
             e->terrain_z_m = 0.0f;
+            outpost_shift_z_datum(&e->outpost, -old_tz_rst);
         }
         e->h_agl_m = fmaxf(0.033f, e->z_arena_m - e->terrain_z_m);
     }
@@ -946,9 +994,12 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
             float w_span = 0.0f;
             integrate_delayed_gyro_xyz(msp, mtf, delay_ms, e->gyro_bias, g_xyz, &w_span);
 
-            if (w_span > 2.2f) {
-                /* Violent angular jerk across the flow integration window: derotation timing
-                 * error dominates translational signal, so skip cleanly without dropping flow_valid. */
+            float w_xy_now = hypotf(msp->rates_rad_s[0] - e->gyro_bias[0],
+                                    msp->rates_rad_s[1] - e->gyro_bias[1]);
+            if (w_span > 1.35f || (w_xy_now > 1.60f && w_span > 0.75f)) {
+                /* Rapid angular slew across the flow integration window: small delay/scale
+                 * mismatch leaks huge rotational flow (w * h) into translational velocity,
+                 * so rely on clean tilt-thrust ESKF dynamics through the ~200 ms pitch step! */
                 e->last_flow_integ_ms = mtf->received_ms;
             } else {
                 float fx_b, fy_b;
@@ -977,7 +1028,7 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
                     float old_vy = e->flow_vel[1];
                     e->flow_vel[0] += alpha * (vx_meas - e->flow_vel[0]);
                     e->flow_vel[1] += alpha * (vy_meas - e->flow_vel[1]);
-                    if (armed && airborne) {
+                    if (armed && airborne && !e->outpost.enabled) {
                         e->ego_pos[0] += 0.5f * (old_vx + e->flow_vel[0]) * fdt;
                         e->ego_pos[1] += 0.5f * (old_vy + e->flow_vel[1]) * fdt;
                     }
@@ -990,7 +1041,7 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
 
                 /* Softened optical-flow noise with physics-based gyro-derotation uncertainty
                  * (lens scale error ~14% * |w_xy| + timing/window mismatch ~0.55 * w_span) * h_surf. */
-                float w_xy_norm = hypotf(g_xyz[0], g_xyz[1]);
+                float w_xy_norm = fmaxf(hypotf(g_xyz[0], g_xyz[1]), w_xy_now);
                 float sigma_rot = (0.14f * w_xy_norm + 0.55f * w_span) * h_surf;
                 float sigma_v = (0.34f - 0.14f * q_norm) + (e->tof_valid ? 0.0f : 0.22f) + sigma_rot;
                 float r_var = sigma_v * sigma_v;
@@ -1092,6 +1143,53 @@ void target_eskf_predict_and_fuse_sensors(TargetEskf *e, uint64_t now_ms, float 
     clamp_state_bounds(e);
 }
 
+/* Evaluate candidate Outpost plate-0 phase `phi` at `t_obs_s` with exact closed-form
+ * weighted axis center (cx, cy) and anisotropic bearing-dominant cost (e_lat^2 + 0.15*e_rad^2). */
+static float eval_outpost_phase(const OutpostTracker *ot, const unsigned *act_idx,
+                                const float *act_w, const float *act_psi_o,
+                                const float *act_sx, const float *act_sy,
+                                unsigned n_act, float mw_p, double t_obs_s,
+                                float omega, float phi,
+                                float *cx_out, float *cy_out,
+                                float *lat2_out, float *rad2_out)
+{
+    float cx_s = 0.0f, cy_s = 0.0f;
+    float dx_k[OUTPOST_OBS_CAP], dy_k[OUTPOST_OBS_CAP];
+    for (unsigned j = 0; j < n_act; ++j) {
+        const OutpostObs *ob = &ot->obs[act_idx[j]];
+        float base_ang = phi + omega * (float)(ob->t_s - t_obs_s);
+        int bk = 0;
+        float bc = -2.0f;
+        for (int k = 0; k < 3; ++k) {
+            float ang = base_ang + (float)k * OUTPOST_PLATE_STEP_RAD;
+            float c = cosf(ang - act_psi_o[j]);
+            if (c > bc) { bc = c; bk = k; }
+        }
+        float ang_b = base_ang + (float)bk * OUTPOST_PLATE_STEP_RAD;
+        dx_k[j] = OUTPOST_RADIUS_M * cosf(ang_b);
+        dy_k[j] = OUTPOST_RADIUS_M * sinf(ang_b);
+        cx_s += act_w[j] * (ob->pos_w[0] - dx_k[j]);
+        cy_s += act_w[j] * (ob->pos_w[1] - dy_k[j]);
+    }
+    float cx = cx_s / mw_p;
+    float cy = cy_s / mw_p;
+    float lat2 = 0.0f, rad2 = 0.0f;
+    for (unsigned j = 0; j < n_act; ++j) {
+        const OutpostObs *ob = &ot->obs[act_idx[j]];
+        float ex = ob->pos_w[0] - cx - dx_k[j];
+        float ey = ob->pos_w[1] - cy - dy_k[j];
+        float er = ex * act_sx[j] + ey * act_sy[j];
+        float el = -ex * act_sy[j] + ey * act_sx[j];
+        lat2 += act_w[j] * (el * el);
+        rad2 += act_w[j] * (er * er);
+    }
+    *cx_out = cx;
+    *cy_out = cy;
+    *lat2_out = lat2 / mw_p;
+    *rad2_out = rad2 / mw_p;
+    return (lat2 + 0.15f * rad2) / mw_p;
+}
+
 int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                               const MspClient *msp, const TargetMeasurement *meas)
 {
@@ -1102,7 +1200,7 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
     build_R_wb(msp->roll_deg, msp->pitch_deg, rel_yaw_rad, R_wb);
     build_R_cb(R_wb, R_cb);
 
-    /* Update Base green guide beacon bearing & filtered optical rates (works 20+ m away!) */
+    /* Update Base / Outpost green guide beacon bearing & filtered optical rates (works 20+ m away!) */
     int green_this_frame = 0;
     float green_ray_w_now[3] = {1.0f, 0.0f, 0.0f};
     if (meas->green_valid && isfinite(meas->green_norm[0]) && isfinite(meas->green_norm[1])) {
@@ -1249,15 +1347,38 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
             r_for_gate = r_cur;
     }
 
-    /* ToF-Free Primary Distractor Gate via Base Green Guide Beacon:
-     * The Base green light sits within ~1.0 m of target armor and ~10-20 cm higher (offset not fixed).
-     *  - 3D cone gate: reject armor > 1.45 m AND > 11 deg off green ray.
-     *  - Exact zero-ToF vertical consistency identity:
-     *      dz_est = r_a * (green_ray_w[2] - ray_w[2]) = (Z_g - Z_a) - (r_g - r_a) * green_ray_w[2]
-     *    With Z_g - Z_a in [0.10, 0.20] m and |r_g - r_a| <= 1.0 m, true Base armor ALWAYS satisfies
-     *    dz_est in [-0.22 - 1.05*|green_ray_w[2]|, +0.38 + 1.05*|green_ray_w[2]|], whereas mid-field
-     *    ground robots (Z=0.37 m) produce dz_est ~ +0.60..+0.85 m and are rejected with ZERO ToF! */
-    if (green_this_frame && r_geom > 1.05f) {
+    /* In Outpost mode, reject distant background Base armor (> 5.8 m, or > 1.25 m off recently
+     * locked axis) so inter-plate blind gaps NEVER pull the drone toward the far Base!
+     * Expire stale axis_valid after 3.0 s without observations so post-impact reacquisition
+     * never deadlocks against a drifted pre-bounce axis estimate. */
+    if (e->outpost.enabled) {
+        if (e->outpost.axis_valid && now_ms > e->outpost.last_obs_ms + 3000ULL) {
+            e->outpost.axis_valid = 0;
+            e->outpost.locked = 0;
+            e->outpost.has_prior_lock = 0;
+            e->outpost.obs_count = 0;
+            e->outpost.obs_head = 0;
+        }
+        int recent_axis = e->outpost.axis_valid && (now_ms <= e->outpost.last_obs_ms + 2500ULL);
+        float max_op_r = recent_axis ? 4.6f : 5.8f;
+        if (r_geom > max_op_r) {
+            ++e->vis_rejects;
+            return 0;
+        }
+        if (recent_axis) {
+            float cand_x = e->ego_pos[0] + t_bc_w[0] + r_geom * ray_w[0];
+            float cand_y = e->ego_pos[1] + t_bc_w[1] + r_geom * ray_w[1];
+            if (hypotf(cand_x - e->outpost.axis_xy[0], cand_y - e->outpost.axis_xy[1]) > 1.25f) {
+                ++e->vis_rejects;
+                return 0;
+            }
+        }
+    }
+
+    /* ToF-Free Primary Distractor Gate via Base Green Guide Beacon (Base mode only;
+     * Outpost mode uses its own axis/range/height gates so 3 stepped plates +-10 cm
+     * below the Outpost top green light are never spuriously rejected!). */
+    if (!e->outpost.enabled && green_this_frame && r_geom > 1.05f) {
         float cos_ag = clipf(ray_w[0] * green_ray_w_now[0] +
                              ray_w[1] * green_ray_w_now[1] +
                              ray_w[2] * green_ray_w_now[2], -1.0f, 1.0f);
@@ -1276,7 +1397,7 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                 return 0;
             }
         }
-    } else if (!green_this_frame && !e->target_locked && e->green_locked &&
+    } else if (!e->outpost.enabled && !green_this_frame && !e->target_locked && e->green_locked &&
                e->green_streak >= 2 && now_ms <= e->last_green_ms + 1200 && r_geom > 1.50f) {
         float cos_ag = clipf(ray_w[0] * e->green_ray_w[0] +
                              ray_w[1] * e->green_ray_w[1] +
@@ -1302,10 +1423,14 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
      * when outside close terminal range (> 0.85 m) and nominal armor height is configured. */
     if (e->aim_altitude_m >= 0.30f && r_for_gate > 0.85f && (e->tof_initialized || e->green_ever_seen)) {
         float z_proj = e->z_arena_m + t_bc_w[2] + ray_w[2] * r_for_gate;
-        float z_lo = e->tof_initialized ? fmaxf(0.68f, e->aim_altitude_m - 0.36f)
-                                        : fmaxf(0.60f, e->aim_altitude_m - 0.44f);
-        float z_hi = e->tof_initialized ? fminf(2.05f, e->aim_altitude_m + 0.78f)
-                                        : fminf(2.20f, e->aim_altitude_m + 0.92f);
+        float z_ref_gate = (e->outpost.enabled && e->outpost.mean_z_m >= 0.50f)
+                               ? e->outpost.mean_z_m
+                               : e->aim_altitude_m;
+        float z_lo_margin = e->outpost.enabled ? 0.52f : 0.36f;
+        float z_lo = e->tof_initialized ? fmaxf(0.64f, z_ref_gate - z_lo_margin)
+                                        : fmaxf(0.58f, z_ref_gate - (z_lo_margin + 0.08f));
+        float z_hi = e->tof_initialized ? fminf(2.10f, z_ref_gate + 0.78f)
+                                        : fminf(2.25f, z_ref_gate + 0.92f);
         if (z_proj < z_lo || z_proj > z_hi) {
             ++e->vis_rejects;
             return 0;
@@ -1317,6 +1442,477 @@ int target_eskf_update_vision(TargetEskf *e, uint64_t now_ms,
                 ++e->vis_rejects;
                 return 0;
             }
+        }
+    }
+
+    /* Rotating Outpost 3-plate circular phase & axis observer */
+    if (e->outpost.enabled && meas->kind == VISION_LAMP_PAIR && r_geom >= 0.35f && r_geom <= 4.6f) {
+        OutpostTracker *ot = &e->outpost;
+        /* Use true exposure timestamp when available (real hardware capture_age_ms ~30-50 ms);
+         * otherwise subtract nominal 28 ms V2 SC3336 pipeline latency for zero-lag phase lock. */
+        double t_obs_s;
+        if (isfinite(meas->t_exp_ms) && meas->t_exp_ms > 0.0 &&
+            (double)now_ms - meas->t_exp_ms >= 5.0 && (double)now_ms - meas->t_exp_ms <= 120.0) {
+            t_obs_s = meas->t_exp_ms * 0.001;
+        } else {
+            t_obs_s = (now_ms > 28ULL) ? ((double)(now_ms - 28ULL) * 0.001) : 0.0;
+        }
+        float dv_l = meas->pts_norm[1][1] - meas->pts_norm[0][1];
+        float dv_r = meas->pts_norm[3][1] - meas->pts_norm[2][1];
+        float dv_avg = 0.5f * (dv_l + dv_r);
+        float du_avg = 0.5f * ((meas->pts_norm[2][0] + meas->pts_norm[3][0]) -
+                               (meas->pts_norm[0][0] + meas->pts_norm[1][0]));
+        float cos_ob = (dv_avg > 1e-4f) ? clipf(du_avg / (dv_avg * 2.20f), 0.35f, 1.0f) : 0.6f;
+        float w_q = 0.35f + 0.65f * cos_ob * cos_ob;
+
+        /* Back-project ego_pos to exact camera exposure timestamp t_obs_s so moving
+         * approach / retreat / commit observations have zero pipeline-latency smear! */
+        float dt_cam_exp = clipf((float)((double)now_ms * 0.001 - t_obs_s), 0.0f, 0.08f);
+        float ego_exp_x = e->ego_pos[0] - e->x[3] * dt_cam_exp;
+        float ego_exp_y = e->ego_pos[1] - e->x[4] * dt_cam_exp;
+        float ego_exp_z = e->z_arena_m - e->x[5] * dt_cam_exp;
+        float p_arm[3] = {
+            ego_exp_x + t_bc_w[0] + r_geom * ray_w[0],
+            ego_exp_y + t_bc_w[1] + r_geom * ray_w[1],
+            ego_exp_z + t_bc_w[2] + r_geom * ray_w[2]
+        };
+
+        /* Direction & rotation-vs-stationary vote from consecutive same-plate sweeps (runs every frame) */
+        if (ot->has_last_vote) {
+            double dt_obs = t_obs_s - ot->last_vote_t_s;
+            if (dt_obs >= 0.008 && dt_obs <= 0.16) {
+                float dx = p_arm[0] - ot->last_vote_pos[0];
+                float dy = p_arm[1] - ot->last_vote_pos[1];
+                float dz = p_arm[2] - ot->last_vote_pos[2];
+                if (hypotf(dx, dy) < 0.16f && fabsf(dz) < 0.065f) {
+                    float sx = p_arm[0] - e->ego_pos[0];
+                    float sy = p_arm[1] - e->ego_pos[1];
+                    float sn = hypotf(sx, sy);
+                    if (sn > 0.25f) {
+                        /* Left unit vector relative to sightline from drone -> outpost */
+                        float lx = -sy / sn;
+                        float ly = sx / sn;
+                        float d_lat = dx * lx + dy * ly;
+                        if (ot->vote_dt_s > 2.2f) {
+                            ot->vote_ccw_score *= 0.85f;
+                            ot->vote_abs_lat_m *= 0.85f;
+                            ot->vote_dt_s *= 0.85f;
+                        }
+                        /* Sweeping left->right (d_lat < 0) => CCW (omega > 0) */
+                        ot->vote_ccw_score += -d_lat;
+                        ot->vote_abs_lat_m += fabsf(d_lat);
+                        ot->vote_dt_s += (float)dt_obs;
+                        if (ot->vote_dt_s >= 0.09f) {
+                            float v_lat_avg = ot->vote_ccw_score / ot->vote_dt_s;
+                            if (fabsf(v_lat_avg) >= 0.22f) {
+                                ot->omega_sign = (v_lat_avg > 0.0f) ? 1 : -1;
+                                ot->omega_rad_s = (float)ot->omega_sign * OUTPOST_OMEGA_MAG_RAD_S;
+                                ot->stationary = 0;
+                            } else if (ot->vote_dt_s >= 0.40f && fabsf(v_lat_avg) < 0.10f &&
+                                       (ot->vote_abs_lat_m / ot->vote_dt_s) < 0.14f) {
+                                ot->omega_sign = 0;
+                                ot->omega_rad_s = 0.0f;
+                                ot->stationary = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ot->last_vote_t_s = t_obs_s;
+        ot->last_vote_pos[0] = p_arm[0];
+        ot->last_vote_pos[1] = p_arm[1];
+        ot->last_vote_pos[2] = p_arm[2];
+        ot->has_last_vote = 1;
+
+        /* Push observation into ring buffer at <= ~45 Hz (22 ms spacing) so 128 slots span
+         * >= 2.8 s (> 1 full 2.5 s revolution across all 3 plates) with crisp timing resolution. */
+        int should_push = (ot->obs_count == 0) || (t_obs_s - ot->last_push_s >= 0.022) ||
+                          (t_obs_s < ot->last_push_s);
+        if (should_push) {
+            if (ot->obs_count == 0) ot->first_obs_s = t_obs_s;
+            ot->obs[ot->obs_head].t_s = t_obs_s;
+            ot->obs[ot->obs_head].pos_w[0] = p_arm[0];
+            ot->obs[ot->obs_head].pos_w[1] = p_arm[1];
+            ot->obs[ot->obs_head].pos_w[2] = p_arm[2];
+            ot->obs[ot->obs_head].ego_xy[0] = ego_exp_x;
+            ot->obs[ot->obs_head].ego_xy[1] = ego_exp_y;
+            ot->obs[ot->obs_head].weight = w_q;
+            ot->obs[ot->obs_head].r_geom_m = r_geom;
+            ot->obs[ot->obs_head].cos_ob = cos_ob;
+            ot->obs_head = (ot->obs_head + 1U) % OUTPOST_OBS_CAP;
+            if (ot->obs_count < OUTPOST_OBS_CAP) ++ot->obs_count;
+            ot->last_push_s = t_obs_s;
+        }
+        ot->last_obs_ms = now_ms;
+
+        /* Collect recent observations (<= 2.75 s = >1 full revolution).
+         * Weight by inverse range squared, time decay, AND ego-position proximity
+         * exp(-d_ego / 0.42 m) so approach / standoff frames smoothly hand off to crisp
+         * close-range frames, canceling mtf_scale odometry drift without waiting idly! */
+        unsigned act_idx[OUTPOST_OBS_CAP];
+        float act_w[OUTPOST_OBS_CAP];
+        float act_psi_o[OUTPOST_OBS_CAP];
+        float act_sx[OUTPOST_OBS_CAP], act_sy[OUTPOST_OBS_CAP];
+        unsigned n_act = 0;
+        unsigned n_near = 0;
+        double t_oldest = t_obs_s;
+        float mx_p = 0.0f, my_p = 0.0f, mz_p = 0.0f, mw_p = 0.0f;
+        float me_x = 0.0f, me_y = 0.0f;
+        for (unsigned i = 0; i < ot->obs_count; ++i) {
+            double age = t_obs_s - ot->obs[i].t_s;
+            if (age < -0.05 || age > 2.75) continue;
+            float r_ob = hypotf(ot->obs[i].pos_w[0] - ot->obs[i].ego_xy[0],
+                                ot->obs[i].pos_w[1] - ot->obs[i].ego_xy[1]);
+            float d_ego = hypotf(e->ego_pos[0] - ot->obs[i].ego_xy[0],
+                                 e->ego_pos[1] - ot->obs[i].ego_xy[1]);
+            float r_inv = 1.25f / fmaxf(0.65f, r_ob);
+            float w_ego = expf(-d_ego / 0.42f);
+            float w = ot->obs[i].weight * (r_inv * r_inv) * expf(-(float)fmax(0.0, age) / 1.75f) * w_ego;
+            act_idx[n_act] = i;
+            act_w[n_act] = w;
+            ++n_act;
+            if (ot->obs[i].t_s < t_oldest) t_oldest = ot->obs[i].t_s;
+            if (ot->obs[i].r_geom_m <= 2.40f && d_ego <= 0.70f) {
+                ++n_near;
+            }
+            mx_p += w * ot->obs[i].pos_w[0];
+            my_p += w * ot->obs[i].pos_w[1];
+            mz_p += w * ot->obs[i].pos_w[2];
+            me_x += w * ot->obs[i].ego_xy[0];
+            me_y += w * ot->obs[i].ego_xy[1];
+            mw_p += w;
+        }
+        if (n_act > 0 && mw_p > 1e-5f) {
+            mx_p /= mw_p; my_p /= mw_p; mz_p /= mw_p;
+            me_x /= mw_p; me_y /= mw_p;
+            if (!ot->layout_complete) ot->mean_z_m = mz_p;
+            float rough_ax = ot->axis_valid ? ot->axis_xy[0] : mx_p;
+            float rough_ay = ot->axis_valid ? ot->axis_xy[1] : my_p;
+            if (!ot->axis_valid) {
+                float dx_s = mx_p - me_x, dy_s = my_p - me_y;
+                float dn_s = hypotf(dx_s, dy_s);
+                if (dn_s > 0.25f) {
+                    rough_ax = mx_p + OUTPOST_RADIUS_M * (dx_s / dn_s);
+                    rough_ay = my_p + OUTPOST_RADIUS_M * (dy_s / dn_s);
+                }
+                ot->axis_xy[0] = rough_ax;
+                ot->axis_xy[1] = rough_ay;
+                ot->axis_valid = 1;
+            }
+
+            /* Two-mode 1D phase + closed-form axis solver:
+             *  - Fast post-impact local re-anchor (n_act >= 3, prior lock known): +-22 deg local
+             *    search around predicted phase absorbs mag-less yaw shock and re-locks axis_xy
+             *    in ~60-80 ms during retreat while preserving plate IDs & stepped Z layout!
+             *  - Global 1D phase search (n_act >= 6): 36-step sweep across [0, 2*pi/3) + 2-stage
+             *    fine refinement down to ~0.1 deg using bearing-dominant weighting. */
+            double obs_span = t_obs_s - t_oldest;
+            int fast_reanchor = (ot->has_prior_lock && ot->t_ref_s > 0.0 && n_act >= 4U &&
+                                 (n_act < 7U || obs_span < 0.22));
+            if (ot->omega_sign != 0 && !ot->stationary && (n_act >= 6U || fast_reanchor)) {
+                for (unsigned j = 0; j < n_act; ++j) {
+                    const OutpostObs *ob = &ot->obs[act_idx[j]];
+                    float dxs = rough_ax - ob->ego_xy[0];
+                    float dys = rough_ay - ob->ego_xy[1];
+                    float dns = fmaxf(0.25f, hypotf(dxs, dys));
+                    act_sx[j] = dxs / dns;
+                    act_sy[j] = dys / dns;
+                    act_psi_o[j] = atan2f(-act_sy[j], -act_sx[j]);
+                }
+                float omega = ot->omega_rad_s;
+                float best_phi = 0.0f;
+                float best_cx = rough_ax, best_cy = rough_ay;
+                float best_cost = 1e9f;
+                float best_lat2 = 1e9f;
+                float best_rad2 = 1e9f;
+                float fine_span = 0.0f;
+
+                if (fast_reanchor) {
+                    float pred_phi = wrap_rad(ot->phase0_rad + omega * (float)(t_obs_s - ot->t_ref_s));
+                    const float half_win = 0.26f; /* +-15 deg covers post-impact yaw shock cleanly */
+                    const int N_LOC = 24;
+                    for (int gi = -N_LOC / 2; gi <= N_LOC / 2; ++gi) {
+                        float phi = pred_phi + (float)gi * (half_win / (float)(N_LOC / 2));
+                        float cx, cy, l2, r2;
+                        float cost = eval_outpost_phase(ot, act_idx, act_w, act_psi_o, act_sx, act_sy,
+                                                        n_act, mw_p, t_obs_s, omega, phi,
+                                                        &cx, &cy, &l2, &r2);
+                        if (cost < best_cost) {
+                            best_cost = cost; best_lat2 = l2; best_rad2 = r2;
+                            best_phi = phi; best_cx = cx; best_cy = cy;
+                        }
+                    }
+                    fine_span = half_win / (float)(N_LOC / 2);
+                } else {
+                    const int N_COARSE = 36;
+                    for (int gi = 0; gi < N_COARSE; ++gi) {
+                        float phi = ((float)gi + 0.5f) * (OUTPOST_PLATE_STEP_RAD / (float)N_COARSE);
+                        float cx, cy, l2, r2;
+                        float cost = eval_outpost_phase(ot, act_idx, act_w, act_psi_o, act_sx, act_sy,
+                                                        n_act, mw_p, t_obs_s, omega, phi,
+                                                        &cx, &cy, &l2, &r2);
+                        if (cost < best_cost) {
+                            best_cost = cost; best_lat2 = l2; best_rad2 = r2;
+                            best_phi = phi; best_cx = cx; best_cy = cy;
+                        }
+                    }
+                    fine_span = OUTPOST_PLATE_STEP_RAD / (float)N_COARSE;
+                }
+
+                /* Two-stage fine refinement down to ~0.1 deg */
+                float span = fine_span;
+                for (int stage = 0; stage < 2; ++stage) {
+                    float center_phi = best_phi;
+                    for (int gi = -5; gi <= 5; ++gi) {
+                        float phi = center_phi + (float)gi * (span * 0.2f);
+                        float cx, cy, l2, r2;
+                        float cost = eval_outpost_phase(ot, act_idx, act_w, act_psi_o, act_sx, act_sy,
+                                                        n_act, mw_p, t_obs_s, omega, phi,
+                                                        &cx, &cy, &l2, &r2);
+                        if (cost < best_cost) {
+                            best_cost = cost; best_lat2 = l2; best_rad2 = r2;
+                            best_phi = phi; best_cx = cx; best_cy = cy;
+                        }
+                    }
+                    span *= 0.2f;
+                }
+
+                /* Preserve plate index continuity (0/1/2) by choosing m in {0,1,2} closest to predicted phase0 */
+                if (!fast_reanchor && ot->t_ref_s > 0.0) {
+                    float pred_phi = wrap_rad(ot->phase0_rad + omega * (float)(t_obs_s - ot->t_ref_s));
+                    float best_d = 1e9f;
+                    float aligned_phi = best_phi;
+                    for (int m = 0; m < 3; ++m) {
+                        float cand = wrap_rad(best_phi + (float)m * OUTPOST_PLATE_STEP_RAD);
+                        float d = fabsf(wrap_rad(cand - pred_phi));
+                        if (d < best_d) { best_d = d; aligned_phi = cand; }
+                    }
+                    best_phi = aligned_phi;
+                } else {
+                    best_phi = wrap_rad(best_phi);
+                }
+
+                ot->axis_xy[0] = best_cx;
+                ot->axis_xy[1] = best_cy;
+                ot->axis_valid = 1;
+                ot->phase0_rad = best_phi;
+                ot->t_ref_s = t_obs_s;
+                ot->fit_rms_m = sqrtf(fmaxf(0.0f, best_lat2));
+                float rad_rms_m = sqrtf(fmaxf(0.0f, best_rad2));
+
+                /* Stepped 3-Plate Height Layout Identification (inspired by pvision):
+                 * Retroactively project ALL valid ring-buffer observations (including approach
+                 * frames at r <= 3.35 m) into plate buckets {0, 1, 2} weighted by (1/r^2)*cos_ob^2
+                 * so 2-3 plates are identified immediately upon initial lock without wasting a
+                 * full extra 2.5 s revolution! Once confirmed, preserve layout across impacts
+                 * while gently tracking mean_z_m to absorb gradual baro/ToF drift. */
+                static const int LAYOUTS[6][3] = {
+                    {-1,  0,  1},
+                    {-1,  1,  0},
+                    { 0, -1,  1},
+                    { 0,  1, -1},
+                    { 1, -1,  0},
+                    { 1,  0, -1}
+                };
+                int n_obs_plates = 0;
+                int obs_k[3] = {0, 0, 0};
+                if (!ot->layout_confirmed && ot->fit_rms_m < 0.060f) {
+                    /* Ring-buffer-primary stepped height projection:
+                     *  - Uses 1/r^4 inverse-distance weighting across r <= 2.35 m so approach
+                     *    frames allow fast first-hit lock while standoff frames (0.75 m) outweigh
+                     *    2.2 m frames by >70x (eliminating +-1.5 deg camera-tilt Z error!).
+                     *  - Separately tracks strict near-range counts (r <= 1.65 m) for persistent
+                     *    layout_confirmed = 1 so far-range tilt bias can never lock a wrong layout. */
+                    float buf_z_sum[3] = {0.0f, 0.0f, 0.0f};
+                    float buf_w_sum[3] = {0.0f, 0.0f, 0.0f};
+                    unsigned buf_cnt[3] = {0U, 0U, 0U};
+                    unsigned near_cnt[3] = {0U, 0U, 0U};
+                    for (unsigned j = 0; j < n_act; ++j) {
+                        const OutpostObs *ob = &ot->obs[act_idx[j]];
+                        if (ob->r_geom_m > 2.35f || ob->cos_ob < 0.50f) continue;
+                        float base_ang = best_phi + omega * (float)(ob->t_s - t_obs_s);
+                        int bk = 0;
+                        float bc = -2.0f;
+                        for (int k = 0; k < 3; ++k) {
+                            float ang = base_ang + (float)k * OUTPOST_PLATE_STEP_RAD;
+                            float c = cosf(ang - act_psi_o[j]);
+                            if (c > bc) { bc = c; bk = k; }
+                        }
+                        if (bc < 0.65f) continue;
+                        float rz = 1.25f / fmaxf(0.60f, ob->r_geom_m);
+                        float rz2 = rz * rz;
+                        float age_z = (float)fmax(0.0, t_obs_s - ob->t_s);
+                        float wz = (rz2 * rz2) * (ob->cos_ob * ob->cos_ob) * bc * expf(-age_z / 2.20f);
+                        buf_z_sum[bk] += wz * ob->pos_w[2];
+                        buf_w_sum[bk] += wz;
+                        ++buf_cnt[bk];
+                        if (ob->r_geom_m <= 1.65f) ++near_cnt[bk];
+                    }
+
+                    float z_use[3] = {mz_p, mz_p, mz_p};
+                    int n_strong_plates = 0;
+                    int n_near_strong = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        if (buf_cnt[k] > 0U && buf_w_sum[k] > 1e-5f) {
+                            ot->plate_z_meas[k] = buf_z_sum[k] / buf_w_sum[k];
+                            ot->plate_hits[k] = (buf_cnt[k] < OUTPOST_HEIGHT_WINDOW)
+                                                    ? buf_cnt[k] : OUTPOST_HEIGHT_WINDOW;
+                        } else if (!ot->locked) {
+                            ot->plate_hits[k] = 0U;
+                        }
+                        if (ot->plate_hits[k] >= OUTPOST_MIN_PLATE_Z_OBS) {
+                            z_use[k] = ot->plate_z_meas[k];
+                            obs_k[n_obs_plates++] = k;
+                            if (ot->plate_hits[k] >= 3U) ++n_strong_plates;
+                            if (near_cnt[k] >= 3U) ++n_near_strong;
+                        }
+                    }
+
+                    int layout_unique = 0;
+                    if (n_obs_plates == 3) {
+                        float z_mn = fminf(z_use[0], fminf(z_use[1], z_use[2]));
+                        float z_mx = fmaxf(z_use[0], fmaxf(z_use[1], z_use[2]));
+                        if (z_mx - z_mn >= 1.45f * OUTPOST_HEIGHT_STEP_M &&
+                            z_mx - z_mn <= 2.65f * OUTPOST_HEIGHT_STEP_M)
+                            layout_unique = 1;
+                    } else if (n_obs_plates == 2 && n_strong_plates == 2) {
+                        /* Only infer the 3rd plate from 2 plates when BOTH plates have >= 3
+                         * hits and separation clearly exceeds 1.68*STEP! */
+                        float dz_ab = fabsf(z_use[obs_k[0]] - z_use[obs_k[1]]);
+                        if (dz_ab >= 1.68f * OUTPOST_HEIGHT_STEP_M && dz_ab <= 2.38f * OUTPOST_HEIGHT_STEP_M)
+                            layout_unique = 1;
+                    }
+                    if (layout_unique) {
+                        int best_li = 0;
+                        float best_lcost = 1e9f;
+                        float best_zmid = mz_p;
+                        for (int li = 0; li < 6; ++li) {
+                            float zmid = 0.0f;
+                            for (int oi = 0; oi < n_obs_plates; ++oi) {
+                                int k = obs_k[oi];
+                                zmid += z_use[k] - (float)LAYOUTS[li][k] * OUTPOST_HEIGHT_STEP_M;
+                            }
+                            zmid /= (float)n_obs_plates;
+                            float lcost = 0.0f;
+                            for (int oi = 0; oi < n_obs_plates; ++oi) {
+                                int k = obs_k[oi];
+                                float err = z_use[k] - (zmid + (float)LAYOUTS[li][k] * OUTPOST_HEIGHT_STEP_M);
+                                lcost += err * err;
+                            }
+                            if (lcost < best_lcost) {
+                                best_lcost = lcost;
+                                best_li = li;
+                                best_zmid = zmid;
+                            }
+                        }
+                        float rms_z = sqrtf(best_lcost / (float)n_obs_plates);
+                        if (rms_z < 0.032f) {
+                            ot->layout_index = best_li;
+                            ot->layout_complete = 1;
+                            ot->mean_z_m = best_zmid;
+                            for (int k = 0; k < 3; ++k) {
+                                ot->plate_z[k] = best_zmid + (float)LAYOUTS[best_li][k] * OUTPOST_HEIGHT_STEP_M;
+                            }
+                            /* Confirm persistent layout ONLY when ALL 3 plates have >= 3 close-range
+                             * (r <= 1.65 m) observations and tight 6-permutation residual! */
+                            if (n_obs_plates == 3 && n_near_strong == 3 && rms_z < 0.025f) {
+                                ot->layout_confirmed = 1;
+                                ot->z_mismatch_streak = 0;
+                            }
+                        }
+                    }
+                    if (!ot->layout_complete) {
+                        for (int k = 0; k < 3; ++k) {
+                            ot->plate_z[k] = (ot->plate_hits[k] > 0U) ? ot->plate_z_meas[k] : mz_p;
+                        }
+                    }
+                } else if (ot->layout_confirmed) {
+                    n_obs_plates = 3;
+                    /* Self-healing verification & close-range mean_z_m tracking (r <= 1.35 m):
+                     * close-range frames minimize +-1.5 deg camera tilt bias (< 2 cm)! */
+                    if (should_push && r_geom <= 1.35f && cos_ob >= 0.55f && ot->fit_rms_m < 0.050f) {
+                        float psi_cur = atan2f(e->ego_pos[1] - best_cy, e->ego_pos[0] - best_cx);
+                        int cur_k = 0;
+                        float cur_c = -2.0f;
+                        for (int k = 0; k < 3; ++k) {
+                            float ang = best_phi + (float)k * OUTPOST_PLATE_STEP_RAD;
+                            float c = cosf(ang - psi_cur);
+                            if (c > cur_c) { cur_c = c; cur_k = k; }
+                        }
+                        if (cur_c >= 0.72f) {
+                            float z_err_pl = p_arm[2] - ot->plate_z[cur_k];
+                            if (fabsf(z_err_pl) > 0.085f && cos_ob >= 0.60f) {
+                                ++ot->z_mismatch_streak;
+                                if (ot->z_mismatch_streak >= 6U) {
+                                    ot->layout_confirmed = 0;
+                                    ot->layout_complete = 0;
+                                    ot->plate_hits[0] = ot->plate_hits[1] = ot->plate_hits[2] = 0U;
+                                    ot->z_mismatch_streak = 0;
+                                }
+                            } else if (fabsf(z_err_pl) <= 0.075f) {
+                                ot->z_mismatch_streak = 0;
+                                float zmid_obs = p_arm[2] - (float)LAYOUTS[ot->layout_index][cur_k] * OUTPOST_HEIGHT_STEP_M;
+                                float dz_m = clipf(zmid_obs - ot->mean_z_m, -0.05f, 0.05f);
+                                float alpha_z = (r_geom <= 0.95f) ? 0.25f : 0.15f;
+                                ot->mean_z_m += alpha_z * dz_m;
+                                for (int k = 0; k < 3; ++k) {
+                                    ot->plate_z[k] = ot->mean_z_m + (float)LAYOUTS[ot->layout_index][k] * OUTPOST_HEIGHT_STEP_M;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < 3; ++k) {
+                        if (ot->plate_hits[k] >= OUTPOST_MIN_PLATE_Z_OBS) ++n_obs_plates;
+                    }
+                }
+
+                int any_plate_ready = ot->layout_complete || (n_obs_plates >= 1);
+                if (ot->has_prior_lock) {
+                    /* Require >= 5 frames / 110 ms sweep after impact to break (phase, axis_lat)
+                     * collinearity so post-impact strikes never launch with a 15 deg phase bias! */
+                    if (n_near >= 5U && obs_span >= 0.11 &&
+                        ot->fit_rms_m < 0.055f && rad_rms_m < 0.25f && any_plate_ready) {
+                        ot->locked = 1;
+                    }
+                } else {
+                    if (n_near >= 4U && obs_span >= 0.28 &&
+                        ot->fit_rms_m < 0.055f && rad_rms_m < 0.25f && any_plate_ready) {
+                        ot->locked = 1;
+                        ot->has_prior_lock = 1;
+                    }
+                }
+            }
+        }
+
+        /* When rotating Outpost is detected, anchor ESKF target state cleanly to the fixed
+         * rotation axis front point. CRITICAL: clear off-diagonal P[0..2][*] cross-covariances
+         * before resetting P[0..2][0..2] so P stays strictly positive-definite! */
+        if (!ot->stationary && ot->axis_valid) {
+            float dx_a = ot->axis_xy[0] - e->ego_pos[0];
+            float dy_a = ot->axis_xy[1] - e->ego_pos[1];
+            float d_a = hypotf(dx_a, dy_a);
+            float ux = (d_a > 0.1f) ? (dx_a / d_a) : 1.0f;
+            float uy = (d_a > 0.1f) ? (dy_a / d_a) : 0.0f;
+            float r_front = fmaxf(0.10f, d_a - OUTPOST_RADIUS_M);
+            e->x[0] = r_front * ux;
+            e->x[1] = r_front * uy;
+            e->x[2] = ot->mean_z_m - e->z_arena_m;
+            e->armor_yaw_rad = atan2f(-uy, -ux);
+            e->x[9] = e->armor_yaw_rad;
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < ESKF_DIM; ++j)
+                    e->P[i][j] = e->P[j][i] = 0.0f;
+                e->P[i][i] = 0.01f;
+            }
+            e->target_locked = 1;
+            e->last_vis_ms = now_ms;
+            e->last_vis_range_m = r_geom;
+            e->last_vis_kind = meas->kind;
+            ++e->vis_updates;
+            ++e->vis_streak;
+            return 1;
         }
     }
 
@@ -1707,18 +2303,21 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
         e->flow_vel[1] = e->x[4];
     }
 
+    float z_imp_ref = (e->outpost.enabled && e->outpost.mean_z_m >= 0.50f)
+                          ? e->outpost.mean_z_m
+                          : e->aim_altitude_m;
     if (!e->tof_valid) {
         /* Post-impact bounce impulse is unobservable without ToF; clear any corrupted
          * vertical velocity spike and gently anchor height to the armor we just struck. */
         e->vz_m_s = 0.0f;
         e->x[5] *= 0.20f;
-        if (e->aim_altitude_m >= 0.30f) {
-            e->z_arena_m = 0.40f * e->z_arena_m + 0.60f * e->aim_altitude_m;
+        if (z_imp_ref >= 0.30f) {
+            e->z_arena_m = 0.40f * e->z_arena_m + 0.60f * z_imp_ref;
             e->ego_pos[2] = e->z_arena_m;
         }
     }
-    if (e->aim_altitude_m >= 0.30f) {
-        e->x[2] = clipf(e->aim_altitude_m - e->z_arena_m, -0.35f, 0.35f);
+    if (z_imp_ref >= 0.30f) {
+        e->x[2] = clipf(z_imp_ref - e->z_arena_m, -0.35f, 0.35f);
     }
     /* Inflate target relative position & velocity covariance generously so first
      * post-impact flow/visual frames immediately lock true bounce state, while
@@ -1749,6 +2348,109 @@ void target_eskf_on_impact(TargetEskf *e, float yaw_cw_deg)
     e->target_world_anchor[0] = e->ego_pos[0] + e->x[0];
     e->target_world_anchor[1] = e->ego_pos[1] + e->x[1];
     e->target_world_anchor[2] = e->z_arena_m + e->x[2];
+    if (e->outpost.enabled && e->outpost.axis_valid && !e->outpost.stationary) {
+        /* Preserve learned rotation direction, phase continuity, AND stepped Z layout
+         * across impact (physical constants of the rigid Outpost!), while clearing only
+         * pre-impact XY observations so post-bounce ego_pos re-anchors cleanly in 3-4 frames. */
+        e->outpost.axis_xy[0] = e->ego_pos[0] + (OUTPOST_RADIUS_M + 0.08f) * fx;
+        e->outpost.axis_xy[1] = e->ego_pos[1] + (OUTPOST_RADIUS_M + 0.08f) * fy;
+        e->outpost.obs_count = 0;
+        e->outpost.obs_head = 0;
+        e->outpost.has_last_vote = 0;
+        e->outpost.locked = 0;
+        if (!e->outpost.layout_confirmed) {
+            e->outpost.layout_complete = 0;
+            e->outpost.plate_hits[0] = 0;
+            e->outpost.plate_hits[1] = 0;
+            e->outpost.plate_hits[2] = 0;
+        }
+    }
+}
+
+void target_eskf_set_outpost_mode(TargetEskf *e, int enabled)
+{
+    if (!e) return;
+    int en = enabled ? 1 : 0;
+    if (e->outpost.enabled != en) {
+        memset(&e->outpost, 0, sizeof(e->outpost));
+        e->outpost.enabled = en;
+    }
+}
+
+void target_eskf_outpost_axis_frame(const TargetEskf *e, float atk_yaw_rad,
+                                    float *r_axis_m, float *lat_axis_m,
+                                    float *v_fwd_m_s, float *v_left_m_s, float *v_z_m_s)
+{
+    if (!e) return;
+    float ax = cosf(atk_yaw_rad), ay = sinf(atk_yaw_rad);
+    float lx = -ay, ly = ax;
+    float dx = e->outpost.axis_xy[0] - e->ego_pos[0];
+    float dy = e->outpost.axis_xy[1] - e->ego_pos[1];
+    if (r_axis_m)   *r_axis_m   = dx * ax + dy * ay;
+    if (lat_axis_m) *lat_axis_m = dx * lx + dy * ly;
+    if (v_fwd_m_s)  *v_fwd_m_s  = e->x[3] * ax + e->x[4] * ay;
+    if (v_left_m_s) *v_left_m_s = e->x[3] * lx + e->x[4] * ly;
+    if (v_z_m_s)    *v_z_m_s    = e->x[5];
+}
+
+int target_eskf_outpost_next_intercept(const TargetEskf *e, uint64_t now_ms,
+                                       float atk_yaw_rad, float min_tgo_s,
+                                       int *plate_idx_out, float *tgo_out, float *plate_z_out)
+{
+    if (!e || !e->outpost.enabled || !e->outpost.locked || e->outpost.omega_sign == 0)
+        return 0;
+    const OutpostTracker *ot = &e->outpost;
+    double t_now = (double)now_ms * 0.001;
+    float omega = ot->omega_rad_s;
+    float abs_w = fabsf(omega);
+    if (abs_w < 0.5f) return 0;
+    float period_s = 6.28318531f / abs_w;
+    /* Outward angle from outpost axis toward drone */
+    float psi_out = wrap_rad(atk_yaw_rad + 3.14159265f);
+
+    int best_k = -1;
+    float best_tgo = 1e9f;
+    for (int k = 0; k < 3; ++k) {
+        if (!ot->layout_complete && ot->plate_hits[k] < OUTPOST_MIN_PLATE_Z_OBS) continue;
+        float phi_k = wrap_rad(ot->phase0_rad + omega * (float)(t_now - ot->t_ref_s) +
+                               (float)k * OUTPOST_PLATE_STEP_RAD);
+        float dphi = (omega > 0.0f) ? (psi_out - phi_k) : (phi_k - psi_out);
+        while (dphi < 0.0f) dphi += 6.28318531f;
+        while (dphi >= 6.28318531f) dphi -= 6.28318531f;
+        float tgo = dphi / abs_w;
+        while (tgo < min_tgo_s) tgo += period_s;
+        if (tgo < best_tgo) {
+            best_tgo = tgo;
+            best_k = k;
+        }
+    }
+    if (best_k < 0) return 0;
+    if (plate_idx_out) *plate_idx_out = best_k;
+    if (tgo_out)       *tgo_out       = best_tgo;
+    if (plate_z_out)   *plate_z_out   = ot->plate_z[best_k];
+    return 1;
+}
+
+int target_eskf_outpost_plate_state(const TargetEskf *e, uint64_t now_ms,
+                                    float atk_yaw_rad, int plate_idx,
+                                    float *tgo_out, float *dphi_rad_out, float *plate_z_out)
+{
+    if (!e || !e->outpost.enabled || e->outpost.omega_sign == 0 ||
+        plate_idx < 0 || plate_idx > 2)
+        return 0;
+    const OutpostTracker *ot = &e->outpost;
+    double t_now = (double)now_ms * 0.001;
+    float omega = ot->omega_rad_s;
+    if (fabsf(omega) < 0.5f) return 0;
+    float psi_out = wrap_rad(atk_yaw_rad + 3.14159265f);
+    float phi_k = wrap_rad(ot->phase0_rad + omega * (float)(t_now - ot->t_ref_s) +
+                           (float)plate_idx * OUTPOST_PLATE_STEP_RAD);
+    float dphi = wrap_rad(phi_k - psi_out);
+    float tgo = -dphi / omega;
+    if (tgo_out)      *tgo_out      = tgo;
+    if (dphi_rad_out) *dphi_rad_out = dphi;
+    if (plate_z_out)  *plate_z_out  = ot->plate_z[plate_idx];
+    return 1;
 }
 
 void target_eskf_rel_in_attack_frame(const TargetEskf *e, float *range_fwd_m,
