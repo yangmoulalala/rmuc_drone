@@ -39,11 +39,12 @@ from tools.live_preview import (
 
 ROOT = Path(__file__).resolve().parents[1]
 HW_CFG_PATH = ROOT / "cfg" / "hardware-current.json"
+HW_V2_CFG_PATH = ROOT / "cfg" / "hardware-v2.json"
 SIM_PROFILE_PATH = ROOT / "cfg" / "drone-sim-profile.json"
 WORK_CALIB_DIR = ROOT / "work" / "calibration"
 
 DEFAULT_V4L2_SUBDEV = "/dev/v4l-subdev2"
-DEFAULT_RAW10_CTRLS = {"exposure": 70, "vertical_blanking": 56, "analogue_gain": 284}
+DEFAULT_RAW10_CTRLS = {"exposure": 70, "vertical_blanking": 40, "analogue_gain": 284}
 DEFAULT_NV12_CTRLS = {"exposure": 408, "vertical_blanking": 336, "analogue_gain": 543}
 
 DEFAULT_RUNTIME_PARAMS: dict[str, Any] = {
@@ -2118,8 +2119,9 @@ class RealDroneManager:
             raise RuntimeError(f"写入板端模型失败: {err.strip() or code}")
 
         synced_hw = False
-        if sync_local_hw and HW_CFG_PATH.is_file():
-            hw = json.loads(HW_CFG_PATH.read_text(encoding="utf-8"))
+        hw_target = HW_V2_CFG_PATH if (w == 1152 and HW_V2_CFG_PATH.is_file()) else HW_CFG_PATH
+        if sync_local_hw and hw_target.is_file():
+            hw = json.loads(hw_target.read_text(encoding="utf-8"))
             cam = hw.setdefault("cam", {})
             cam["width"] = w
             cam["height"] = h
@@ -2130,7 +2132,9 @@ class RealDroneManager:
             cam["cy"] = result["cy"]
             cam["distortion"] = result["distortion"]
             cam["hfov_deg"] = result["hfov_deg"]
-            HW_CFG_PATH.write_text(json.dumps(hw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            if "vfov_deg" in result:
+                cam["vfov_deg"] = result["vfov_deg"]
+            hw_target.write_text(json.dumps(hw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             synced_hw = True
         if sync_local_hw and SIM_PROFILE_PATH.is_file():
             prof = json.loads(SIM_PROFILE_PATH.read_text(encoding="utf-8"))
@@ -2146,7 +2150,7 @@ class RealDroneManager:
 
         self._log(f"标定模型已写入板端 {remote_path}，存档至 {out_dir.relative_to(ROOT)}", "ok")
         if synced_hw:
-            self._log("已同步更新本地 cfg/hardware-current.json", "ok")
+            self._log(f"已同步更新本地 {hw_target.relative_to(ROOT)}", "ok")
         if restart_policy:
             self.policy_service_action("restart")
         self.refresh_board_info()
@@ -2596,6 +2600,14 @@ class RealDroneManager:
             sn_mtf["flow_delay_ms"] = float(result["flow_delay_ms"])
             SIM_PROFILE_PATH.write_text(json.dumps(prof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             synced_profile = True
+        if sync_local_profile and HW_V2_CFG_PATH.is_file():
+            hw = json.loads(HW_V2_CFG_PATH.read_text(encoding="utf-8"))
+            mtf_v2 = hw.setdefault("mtf02p", {})
+            mtf_v2["alignment"] = int(result["alignment"])
+            mtf_v2["rotation_deg"] = float(result["rotation_deg"])
+            mtf_v2["flow_scale"] = float(result["flow_scale"])
+            mtf_v2["flow_delay_ms"] = float(result["flow_delay_ms"])
+            HW_V2_CFG_PATH.write_text(json.dumps(hw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         with self._lock:
             self.flow_cfg = {
