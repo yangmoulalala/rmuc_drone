@@ -27,7 +27,7 @@ V2 默认飞控为 Betaflight 2026.6.2 / API 1.48 / `LYIF722DUAL`（STM32F722 + 
 
 ## 相机与运行参数
 
-V2 默认采用 SC3336 `1152×320` RAW10 @ 92.6 FPS（2× 横向 / 4× 纵向全视场抽样，`VISION_Y_SCALE=2.0`，`HTS=1350 / VTS=360 / VBLANK=40`，行周期 30.0 µs，CIF `/dev/video0`，曝光 70、增益 284；需安装 `onboard/build/arm/sc3336-widefov.ko`）。V2 相机倒装 `CAMERA_SENSOR_ROLL_DEG=180`、上仰 14°（V1 为 0° 正装）；MTF02P 位于质心正后方 5 cm（`MTF02_OFFSET_X_M=-0.05`，ESKF 自动补偿俯仰 ToF 高度差与偏航角速率横向杠杆臂速度）；Viewer 显示旋转独立于控制坐标。目标板 135×125 mm、灯条 56 mm，V2 硬件参数位于 `cfg/hardware-v2.json`（V1 参数保留在 `cfg/hardware-current.json`）。
+V2 默认采用 SC3336 `1152×320` RAW10 @ 92.6 FPS（2× 横向 / 4× 纵向全视场抽样，`VISION_Y_SCALE=2.0`，`HTS=1350 / VTS=360 / VBLANK=40`，行周期 30.0 µs，CIF `/dev/video0`，曝光 70、增益 284；需安装 `onboard/build/arm/sc3336-widefov.ko`）。V2 相机正装 `CAMERA_SENSOR_ROLL_DEG=0`、上仰 12°、光心位于飞控前 50 mm / 上 20 mm（V1 为 0° 正装、上仰 14°）；总重 108 g（2S 520 mAh），MTF02P 位于机腹质心正中（`MTF02_OFFSET_X_M=0.0`）；Viewer 显示旋转独立于控制坐标。目标板 135×125 mm、灯条 56 mm，V2 硬件参数位于 `cfg/hardware-v2.json`（V1 参数保留在 `cfg/hardware-current.json`）。
 
 `camera_config.sh` 从 `/oem/drone/camera_mode`、`/oem/drone/camera_model_<mode>_1152x320`、`/oem/drone/runtime_params` 和 `/oem/drone/mtf_calib` 加载全部运行参数：
 - `takeoff_altitude`、`aim_altitude`、`mission_profile`（`local_floor` / `same_side_pad1` / `cross_arena_pad2` / `cross_arena_20m`）、`route_waypoints`

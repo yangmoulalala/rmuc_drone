@@ -1300,10 +1300,10 @@ static void test_v2_inverted_camera_and_mtf_lever_arm(void)
     assert(tm.pts_norm[0][1] < tm.pts_norm[1][1]);
     assert(tm.pts_norm[2][1] < tm.pts_norm[3][1]);
 
-    /* 2. MTF02P longitudinal lever-arm compensation (V2: -5 cm aft of COM):
-     *    a) Pitch nose-down +20 deg raises aft sensor by -R_wb[6]*(-0.05) = +1.71 cm;
-     *       COM AGL must recover 1.000 m from raw 1082 mm ToF reading.
-     *    b) Pure in-place CCW yaw at wz=+2.5 rad/s sweeps aft sensor right at -0.125 m/s;
+    /* 2. MTF02P longitudinal lever-arm compensation (uses MTF02_OFFSET_X_M; 0 cm when centered):
+     *    a) Pitch nose-down +20 deg shifts sensor by -R_wb[6]*MTF02_OFFSET_X_M;
+     *       COM AGL must recover 1.000 m from raw ToF reading.
+     *    b) Pure in-place CCW yaw at wz=+2.5 rad/s sweeps sensor by wz*MTF02_OFFSET_X_M;
      *       lever-arm subtraction must cancel phantom lateral flow velocity to ~0 m/s! */
     TargetEskf e;
     target_eskf_init(&e, 0.0f, 1.00f, 1.05f);

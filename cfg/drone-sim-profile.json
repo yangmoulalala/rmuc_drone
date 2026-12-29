@@ -1,6 +1,6 @@
 {
   "_comment": "RMUC 2027 V2 真实飞机硬件参数、2S 520mAh 电池动力学、DPS310 气压计、2S 高频振动底噪、4 电机混控饱和/脱步与安装随机化配置文件。已对齐 2026-12-15 V2 真机日志与 1 kHz 黑盒（Bugs #008-#011）。",
-  "profile_name": "whoop_v2_105g_2s520mah_sc3336_mtf02p_dps310",
+  "profile_name": "whoop_v2_108g_2s520mah_sc3336_mtf02p_dps310",
   "calibrated_from": [
     "cfg/hardware-v2.json",
     "work/v2-logs/v2_blackbox.bbl (24.30s manual flight, 14901 airborne samples, bin RMSE 0.0245 N @ 7.6 V)",
@@ -10,7 +10,7 @@
     "work/v2-logs/v2_flight_4.jsonl + bb_v2_4.bbl (Bug #011: 14.9g armor impacts, 768-877 deg/s impulse, 2047 ESC desync)"
   ],
   "airframe": {
-    "mass_kg": 0.105,
+    "mass_kg": 0.108,
     "wheelbase_m": 0.095,
     "prop_dia_m": 0.051,
     "thickness_m": 0.065,
@@ -28,7 +28,7 @@
     "physics_substeps": 12
   },
   "propulsion": {
-    "_comment": "V2 2S 105g 黑盒拟合推力曲线（7.6V 满推 2.92N）+ 4 电机混控限幅（推荐 CLI motor_output_limit=85, yaw_spin_recovery=OFF）与 2047 电调脱步风险模型",
+    "_comment": "V2 2S 108g 黑盒拟合推力曲线（7.6V 满推 2.92N）+ 4 电机混控限幅（推荐 CLI motor_output_limit=85, yaw_spin_recovery=OFF）与 2047 电调脱步风险模型",
     "max_thrust_n": 2.92,
     "tau_thrust_s": 0.02,
     "tau_rate_s": 0.023,
@@ -51,7 +51,7 @@
     "impact_fwd_default_g": 2.8
   },
   "battery": {
-    "_comment": "实测 V2 2S 520mAh LiPo（105g 总重，v2_flight_3/4 实飞怠速 8.34V 悬停压降至 7.98~8.06V，ΔV≈0.32V，对应 P_hover≈40W、单芯内阻 32mΩ + 低电附加 28mΩ + 极化 8mΩ）",
+    "_comment": "实测 V2 2S 520mAh LiPo（108g 总重，v2_flight_3/4 实飞怠速 8.34V 悬停压降至 7.98~8.06V，ΔV≈0.32V，对应 P_hover≈40W、单芯内阻 32mΩ + 低电附加 28mΩ + 极化 8mΩ）",
     "cells": 2,
     "capacity_mah": 520.0,
     "full_voltage_v": 8.4,
@@ -60,7 +60,7 @@
     "hard_cutoff_v": 6.4,
     "idle_current_a": 0.55,
     "hover_power_w": 40.0,
-    "hover_thrust_ref_n": 1.03005,
+    "hover_thrust_ref_n": 1.05948,
     "max_current_a": 24.0,
     "r_int_nominal_ohm": 0.032,
     "r_int_low_soc_extra_ohm": 0.028,
@@ -116,21 +116,21 @@
     ]
   },
   "mounting": {
-    "_comment": "V2 各传感器相对质心 FLU（前X/左Y/上Z）安装参数：相机倒装 180° 上仰 14°；MTF02P 位于质心正后方 5 cm、航向标定 1.412°",
+    "_comment": "V2 各传感器相对质心 FLU（前X/左Y/上Z）安装参数：相机位于飞控前 50 mm、正装 0° 上仰 12°；MTF02P 位于质心正中、航向标定 1.412°",
     "camera": {
       "offset_m": [
-        0.025,
+        0.05,
         0.0,
         0.02
       ],
-      "tilt_up_deg": 14.0,
-      "sensor_roll_deg": 180.0,
+      "tilt_up_deg": 12.0,
+      "sensor_roll_deg": 0.0,
       "roll_deg": 0.0,
       "yaw_deg": 0.0
     },
     "mtf02p": {
       "offset_m": [
-        -0.05,
+        0.0,
         0.0,
         -0.015
       ],
@@ -186,7 +186,7 @@
       "ground_effect_height_m": 0.25
     },
     "camera": {
-      "_comment": "V2 SC3336 RAW10 1152x320@92.6Hz（2x横向/4x纵向抽样，VISION_Y_SCALE=2.0，倒装180°），实测 capture_age_ms=21.1ms（约 2 帧管线延迟）",
+      "_comment": "V2 SC3336 RAW10 1152x320@92.6Hz（2x横向/4x纵向抽样，VISION_Y_SCALE=2.0，正装0°），实测 capture_age_ms=21.1ms（约 2 帧管线延迟）",
       "width": 1152,
       "height": 320,
       "fx": 876.383702,
@@ -217,7 +217,7 @@
       "motion_blur_rate_thresh_rad_s": 2.2
     },
     "mtf02p": {
-      "_comment": "V2 MTF02P UART3 Micolink 49Hz（已同步实飞标定：delay=31.5ms、yaw=1.412°、offset_x=-5cm、室内有效质量中位 96，含暗地面间歇性 fq=0 丢光流）",
+      "_comment": "V2 MTF02P UART3 Micolink 49Hz（已同步实飞标定：delay=31.5ms、yaw=1.412°、offset_x=0cm、室内有效质量中位 96，含暗地面间歇性 fq=0 丢光流）",
       "period_ms": 20.4,
       "jitter_ms": 3.0,
       "flow_delay_ms": 31.5,

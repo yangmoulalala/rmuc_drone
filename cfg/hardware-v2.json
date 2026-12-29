@@ -1,8 +1,8 @@
 {
   "version": "v2",
-  "description": "V2 2S 105g 120x120mm drone (LYIF722DUAL STM32F722 + ICM42688P + DPS310 baro, SC3336 1152x320@92.6fps, MTF02P)",
+  "description": "V2 2S 108g 120x120mm drone (LYIF722DUAL STM32F722 + ICM42688P + DPS310 baro, SC3336 1152x320@92.6fps pitch +12deg offset +50mm, MTF02P centered)",
   "body": {
-    "mass": 0.105,
+    "mass": 0.108,
     "frame_size_mm": [120.0, 120.0],
     "wheelbase": 0.095,
     "prop_dia": 0.051,
@@ -57,7 +57,7 @@
     "host_uart": "/dev/ttyS3",
     "baud": 115200,
     "protocol": "micolink",
-    "offset_x_m": -0.05,
+    "offset_x_m": 0.0,
     "alignment": 8,
     "rotation_deg": 1.412,
     "flow_scale": 69.23489,
@@ -75,9 +75,9 @@
     "y_scale": 2.0,
     "hfov_deg": 66.63,
     "vfov_deg": 40.19,
-    "sensor_roll_deg": 180,
-    "tilt_deg": 14.0,
-    "offset_x": 0.025,
+    "sensor_roll_deg": 0,
+    "tilt_deg": 12.0,
+    "offset_x": 0.05,
     "offset_z": 0.02,
     "proc_width": 1152,
     "px_noise": 1.5,
@@ -100,7 +100,7 @@
       -0.001092789,
       0.0
     ],
-    "intrinsics_note": "Bench-calibrated on V2 SC3336 1152x320 RAW10 (sensor mounted inverted 180 deg).",
+    "intrinsics_note": "V2 SC3336 1152x320 RAW10 (sensor mounted upright 0 deg; recalibrate via WebUI for new lens).",
     "target_width": 0.135,
     "target_height": 0.125,
     "lamp_length": 0.056
@@ -177,8 +177,8 @@
     "tail_full_thrust": 2.92,
     "measured_hover_u_at_8v0": 0.459,
     "measured_hover_u_at_7v6": 0.495,
-    "measured_twr_at_7v6": 2.83,
-    "measured_twr_at_8v0": 3.14,
+    "measured_twr_at_7v6": 2.76,
+    "measured_twr_at_8v0": 3.05,
     "measured_rate_lag_ms": {
       "roll": 25.0,
       "pitch": 21.0

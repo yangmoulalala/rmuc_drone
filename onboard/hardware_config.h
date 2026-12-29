@@ -1,6 +1,7 @@
 /* Current measured hardware.
- *  - DRONE_HW_VERSION == 2 (default): V2 2S 520mAh 105g 120x120mm (cfg/hardware-v2.json),
- *    SC3336 RAW10 1152x320 @ 92.6 FPS (2x H-skip / 4x V-skip, VISION_Y_SCALE=2.0).
+ *  - DRONE_HW_VERSION == 2 (default): V2 2S 520mAh 108g 120x120mm (cfg/hardware-v2.json),
+ *    SC3336 RAW10 1152x320 @ 92.6 FPS (2x H-skip / 4x V-skip, VISION_Y_SCALE=2.0),
+ *    camera pitch +12 deg, offset +50 mm fwd / +20 mm up, upright 0 deg, MTF02P centered.
  *  - DRONE_HW_VERSION == 1: V1 1S 550mAh 110g 90mm (cfg/hardware-current.json),
  *    SC3336 RAW10 800x424 @ 75.0 FPS (2x H-skip / 3x V-skip, VISION_Y_SCALE=1.5).
  * o_b is camera->target in body axes: do not add the camera translation here.
@@ -13,22 +14,21 @@
 #define DRONE_HW_VERSION 2
 #endif
 
-#define CAMERA_TILT_DEG 14.0f
-#define CAMERA_TILT_SIN 0.2419218956f
-#define CAMERA_TILT_COS 0.9702957263f
-#define CAMERA_OFFSET_X_M 0.025f
-#define CAMERA_OFFSET_Z_M 0.020f
 #define CAMERA_TARGET_WIDTH_M 0.135f
 #define CAMERA_TARGET_HEIGHT_M 0.125f
 #define CAMERA_LAMP_LENGTH_M 0.056f
 
 #if DRONE_HW_VERSION == 2
-/* V2 camera is physically mounted upside-down (180 deg roll); keep raw K/D
- * in sensor coordinates and rotate rectified rays/uv once in camera_model.c. */
-#define CAMERA_SENSOR_ROLL_DEG 180
-/* V2 MTF02P optical flow/ToF is mounted 5 cm behind the vehicle COM (-X in FLU). */
-#define MTF02_OFFSET_X_M (-0.050f)
-#define HARDWARE_MASS_KG 0.105f
+#define CAMERA_TILT_DEG 12.0f
+#define CAMERA_TILT_SIN 0.2079116908f
+#define CAMERA_TILT_COS 0.9781476007f
+#define CAMERA_OFFSET_X_M 0.050f
+#define CAMERA_OFFSET_Z_M 0.020f
+/* Camera RAW image is upright with the FC/body level (0 deg sensor roll). */
+#define CAMERA_SENSOR_ROLL_DEG 0
+/* MTF02P optical flow/ToF is mounted at the vehicle center (0 mm X offset). */
+#define MTF02_OFFSET_X_M 0.0f
+#define HARDWARE_MASS_KG 0.108f
 #define HARDWARE_BATTERY_CELLS 2
 #define HARDWARE_VBAT_MIN_V 6.0f
 #define HARDWARE_VBAT_MAX_V 8.75f
@@ -53,6 +53,11 @@
 #define CAMERA_P2 (-0.001092789f)
 #define CAMERA_K3 (0.0f)
 #else
+#define CAMERA_TILT_DEG 14.0f
+#define CAMERA_TILT_SIN 0.2419218956f
+#define CAMERA_TILT_COS 0.9702957263f
+#define CAMERA_OFFSET_X_M 0.025f
+#define CAMERA_OFFSET_Z_M 0.020f
 /* V1 RAW image is upright with the FC/body level (confirmed in Viewer at 0 deg). */
 #define CAMERA_SENSOR_ROLL_DEG 0
 #define MTF02_OFFSET_X_M 0.0f

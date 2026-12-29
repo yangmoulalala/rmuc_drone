@@ -26,7 +26,7 @@ static void test_adaptive_standoff_and_tw_cap(void)
     int cap_low = 0;
 #if DRONE_HW_VERSION == 2
     (void)autopilot_compute_standoff(2.8f, 0.85f, 6.20f, &v_low, &cap_low, &tw_low);
-    assert(tw_low > 1.5f && v_low <= 2.8f);
+    assert(tw_low > 1.45f && v_low <= 2.8f);
 #else
     (void)autopilot_compute_standoff(2.8f, 0.85f, 3.05f, &v_low, &cap_low, &tw_low);
     assert(cap_low == 1 && v_low < 2.8f);
@@ -972,6 +972,11 @@ static void test_v2_impact_arrest_headroom_and_early_wall_cut(void)
     msp.rates_rad_s[0] = -2.0f;
     msp.rates_rad_s[1] = 4.5f;
     msp.rates_rad_s[2] = 2.0f;
+    {
+        float cos_t1 = cosf(msp.roll_deg * 0.0174532925f) * cosf(msp.pitch_deg * 0.0174532925f);
+        float h_s1 = 1.05f + (-sinf(msp.pitch_deg * 0.0174532925f)) * MTF02_OFFSET_X_M;
+        mtf.distance_mm = (int32_t)lroundf((h_s1 / cos_t1) * 1000.0f);
+    }
     msp.last_mission_ms = 2060;
     mtf.range_received_ms = 2060;
     mtf.received_ms = 2060;
@@ -983,6 +988,7 @@ static void test_v2_impact_arrest_headroom_and_early_wall_cut(void)
      *    (2.1*mg) thrust that pins M2=2047 and desyncs ESC: cap <= 1.15*mg while cos_tilt < 0.65! */
     msp.roll_deg = -53.0f;
     msp.pitch_deg = -13.0f;
+    mtf.distance_mm = 1050;
     msp.rates_rad_s[0] = -2.7f;
     msp.rates_rad_s[1] = -5.5f;
     msp.rates_rad_s[2] = 3.1f;
